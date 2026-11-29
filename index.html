@@ -7464,7 +7464,7 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_VER = 106;
+        const RAID_RECO_VER = 107;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -13011,6 +13011,15 @@
             const save = () => { try { localStorage.setItem(RAID_SPLIT_PLAN_KEY, JSON.stringify(Object.fromEntries(m))); } catch (e) {} };
             return { get: (k) => m.get(k), set: (k, v) => { m.set(k, { ...v, at: Date.now() }); save(); }, delete: (k) => { m.delete(k); save(); }, clear: () => { m.clear(); save(); } }; })();   /* 存在手機：重新整理後也照原本的分配扣，不會重新估、又多排一組給這隻王 */   // 玩家 → { boss, n, m }：換王那輪排好的「這隻王打 m 組」（之後出刀照這個扣，不重新估）   // 玩家 → 上次留幾組給這隻王（緩衝：差不多就維持，不要每刀都跳）
         const RAID_SPLIT_ETA_MIN = 60;   // 預計幾分鐘內換王才保留組給下一隻王
+        /* 下一隻王的禁打：開打中遊戲給的 titan_target ＞ 預告時公會在遊戲裡設好的（bansByName）＞ 網頁依傷害效率算的最佳禁法
+           （預告期間 titan_target 是空的，之前直接掉到最佳禁法：例 M-52 Terro 遊戲禁右腳，推薦卻照左肩＋右手算） */
+        function raidNextBansOf(t, sr, tt) {
+            if (tt === undefined) { const eid = RAID_ENEMY_INDEX[t.n] ? 'Enemy' + RAID_ENEMY_INDEX[t.n] : null; tt = eid && (apiTitanTarget || []).find(x => x.enemy_id === eid); }
+            if (tt && Array.isArray(tt.state)) return tt.state.filter(x => String(x.state) === '1').map(x => x.id);
+            const pv = raidPreview && !raidPreview.predicted && raidPreview.bansByName && raidPreview.bansByName[t.n];
+            if (Array.isArray(pv) && pv.length) return pv.slice();
+            return ticketBestBansAuto(t, sr);
+        }
         async function raidNextBossSplit(n, who) {
             if (!raidState || !raidState.parts || n < 1) return null;
             /* 下一場還沒開打（預估）：一樣照第一輪全公會打得到多少，算第一隻王會不會在第一輪就死、要留幾組給第二隻王
@@ -13044,7 +13053,7 @@
             const sr = pending ? raidPreviewSeedRaid() : typeof bossHpSeedRaid === 'function' ? bossHpSeedRaid() : null, cur = raidState.bossOrdinal || 0;   // 預估的下一場：用下一場那一關的出王順序（bossHpSeedRaid 是上一場的）
             const name = sr && cur ? sr.seq[cur] : null, t = name && sr.titans.find(x => x.n === name); if (!t) return null;   // 最後一隻：沒有下一隻
             const eid = RAID_ENEMY_INDEX[name] ? 'Enemy' + RAID_ENEMY_INDEX[name] : null, tt = eid && (apiTitanTarget || []).find(x => x.enemy_id === eid);
-            const bans = tt && Array.isArray(tt.state) ? tt.state.filter(x => String(x.state) === '1').map(x => x.id) : ticketBestBansAuto(t, sr);   // 公會在遊戲裡標的禁打；沒有就用網頁算的最佳禁法
+            const bans = raidNextBansOf(t, sr, tt);   // 公會在遊戲裡標的禁打（開打中的 titan_target ＞ 預告的 bansByName）；都沒有才用網頁算的最佳禁法
             const env = await raidSimEnv(), board = {}, hp = {}, hpA = {};
             Object.keys(t.p).forEach(k => { const e = t.p[k], a = Number(e[1]) || 0, b = Number(e[2]) || 0, cu = !!e[3];
                 board[k] = bans.includes(k) ? { layer: 'banned', cursed: cu, under: a > 0 ? 'armor' : 'body' } : a > 0 ? { layer: 'armor', cursed: cu } : { layer: 'body' }; hp[k] = a + b; hpA[k] = a; });
@@ -17789,7 +17798,7 @@
                 return out.join('、');
             };
             const cursed = Object.entries(t.p).filter(([, e]) => e[3]).map(([k]) => k);
-            el.innerHTML = `下一隻 <b>${escapeHtml(nextName)}</b>｜詛 <b style="color:#6a3d9a;">${short(cursed) || '無'}</b><br>禁 <b>${short(ticketBestBansAuto(t, sr)) || '不禁'}</b>`;   // 禁打放第二行（整齊）；照傷害效率
+            el.innerHTML = `下一隻 <b>${escapeHtml(nextName)}</b>｜詛 <b style="color:#6a3d9a;">${short(cursed) || '無'}</b><br>禁 <b>${short(raidNextBansOf(t, sr)) || '不禁'}</b>`;   // 禁打放第二行（整齊）；照傷害效率
             el.style.display = 'block';
         }
         function refreshBossHpIfOpen() {

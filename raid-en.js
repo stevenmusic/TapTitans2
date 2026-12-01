@@ -363,11 +363,11 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
 符合「=Matching "
 第一隻=First boss
 約幾刀=Approx. hits
-總傷害=Total damage
+總傷害=Total dmg
 肚手肩=Chest/Hands/Shoulders
 計算中=Calculating
 詛咒甲=Cursed armor
-誤傷率=Miss rate
+誤傷率=Miss%
 讀取中=Loading
 載入中=Loading
 輪數）=rounds)
@@ -386,7 +386,7 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
 不用門票=Without tickets
 個詛咒甲= cursed armor
 儲存圖片=Save image
-全部展開=Expand all
+全部展開=Expand
 全部牌組=All decks
 全部設為=Set all to
 其他肉體=Other body
@@ -401,7 +401,7 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
 士氣 +=Morale +
 天體靜態=Celestial Static
 存成圖片=Save as image
-實際傷害=Actual damage
+實際傷害=Actual
 實際打了=Actually dealt
 寶石研究=Gemstone research
 尚未出刀=Not attacked yet
@@ -410,12 +410,12 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
 已經打完=Finished
 已複製。=Copied.
 已還原（=Restored (
-平均傷害=Avg damage
-平均次數=Avg attacks
+平均傷害=Avg dmg
+平均次數=Avg hits
 平均每刀=Avg per hit
 張；現在= ; now
 打法順序=Play order
-打王進度=Boss progress
+打王進度=Progress
 打王階段=Boss phase
 技能配點=Skill points
 拉入卡片=Drag cards here
@@ -423,10 +423,10 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
 換王再打=Hit after boss change
 換王組數=Sets after boss change
 支援傷害=Support damage
-攻擊次數=Attacks
+攻擊次數=Hits
 攻擊紀錄=Attack log
 整場要打=Total to deal
-時間增益=Time bonus
+時間增益=Time Bonus
 最近攻擊=Recent attacks
 期望均傷=Expected average
 未偵測到=Not detected
@@ -437,13 +437,13 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
 水晶計時=Crystal timer
 沒有加成=No bonus
 無詛咒甲=No cursed armor
-爆發傷害=Burst damage
-爆裂傷害=Burst damage
+爆發傷害=Burst Dmg
+爆裂傷害=Burst Dmg
 爆裂機率=Burst chance
-爆裂機會=Burst chance
-苦痛傷害=Affliction damage
+爆裂機會=Burst Chance
+苦痛傷害=Aff. Dmg
 苦痛機率=Affliction chance
-苦痛機會=Affliction chance
+苦痛機會=Aff. Chance
 狀態變了=State changed
 瘋狂開關=Void switch
 凱旋開關=March switch
@@ -465,7 +465,7 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
 肉體算）=body parts)
 舊的推薦=Old reco
 要打的血=HP to deal
-詛咒盔甲=Cursed armor
+詛咒盔甲=Cursed
 載入失敗=Load failed
 輪打完要= rounds needs
 輪打完（= rounds (
@@ -545,7 +545,7 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
 期望=Expected
 梭哈=All-in
 模擬=Simulation
-次數=Attacks
+次數=Hits
 水晶=Crystal
 沒卡=No card
 沿用=Reused
@@ -657,14 +657,14 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
         [/應打\s*([\d.]+[KMBT])/g, 'Exp. $1'],
         [/打法\s*(\d+)%/g, 'Play $1%'],
         [/配卡\s*(\d+)%/g, 'Deck $1%'],
-        [/([\d.]+[KMBT]?)\/(\d+)次/g, '$1/$2 hits'],
+        [/([\d.]+[KMBT]?)\/(\d+)次/g, '$1/$2x'],
         [/(\d+)\s*次・/g, '$1 hits · '],
         [/計算下一場\s*(\d+)%/g, 'Calculating next raid $1%'],
         [/重新計算中\s*(\d+)%/g, 'recalculating $1%'],
         [/計算中\s*(\d+)%/g, 'Calculating $1%'],
         [/排隊中（前面還有\s*(\d+)\s*個）/g, 'Queued ($1 ahead)'],
-        [/（(\d+)\s*筆攻擊）/g, '($1 attacks)'],
-        [/（(\d+)\s*筆）/g, '($1 records)'],
+        [/（(\d+)\s*筆攻擊）/g, '($1)'],
+        [/（(\d+)\s*筆）/g, '($1)'],
         [/共\s*(\d+)\s*位玩家（依總傷害排序）/g, '$1 players (sorted by total damage)'],
         [/共\s*(\d+)\s*輪（由左到右照時間排列）/g, '$1 rounds (left to right by time)'],
         [/共\s*(\d+)\s*人/g, '$1 players'],
@@ -701,6 +701,7 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
         [/^甲肉$/, 'Arm+Body'], [/^詛咒甲$/, 'Cursed'], [/^全部位$/, 'All'], [/^肚手肩$/, 'Chest/Arms'], [/^頭肚$/, 'Head+Chest'],
         [/^瘋狂無效\s*[丨｜・]\s*(\d+)\s*肉體再打$/, 'Void · at $1 body'], [/^凱旋行軍\s*[丨｜・]\s*(\d+)\s*骨架再打$/, 'March · at $1 skel.'],
         [/^防空高砲\s*[丨｜・]\s*(\d+)\s*(個)?肉體再打$/, 'Flak · at $1 body'], [/^帶刺的晨星\s*[丨｜・]\s*(\d+)\s*肉體再打盔甲$/, 'Morningstar · armor at $1 body'],
+        [/^進行中$/, 'Live'], [/^目前$/, 'Now'], [/^禁打\s*(\d+)$/, 'Ban $1'],
         [/^帶刺的晨星\s*[丨｜・]\s*現在打$/, 'Morningstar · now'], [/^瘋狂無效\s*[丨｜・]\s*現在打$/, 'Void · now'],
         [/^(.+?)剩血最多（([^，]+)，其他部位平均\s*([^）]+)）：集中用單體牌組打(.*)$/, (m, a, b, c) => tr(a) + ' has the most HP (' + b + '; other parts avg ' + c + '): focus it with single-part decks'],
         [/^💧\s*盔甲全破，建議集火：?$/, '💧 Armor all broken, focus on:'],
@@ -762,17 +763,33 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
     /* 卡片圖上的小標籤（疊在卡片圖底部，寬度只有一張卡）：用縮寫。
        部位：Hd 頭、Ch 肚、Sh 肩、Hn 手、Lg 腳（只有一個部位就寫完整），層別：Armor、Body */
     const BADGE_PART = { '頭': ['Hd', 'Head'], '肚': ['Ch', 'Chest'], '肩': ['Sh', 'Shldr'], '手': ['Hn', 'Hand'], '腳': ['Lg', 'Leg'] };
-    const BADGE_FIX = { '盔甲': 'Armor', '肉體': 'Body', '詛咒甲': 'Curse', '四肢': 'Limbs', '肉體≥6': 'B≥6', '骨架≥6': 'S≥6', '頭肚觸發': 'Hd/Ch', '甲肉': 'A+B', '全部位': 'All', '肚手肩': 'Ch+Arm', '手肩': 'Arms', '頭肚': 'Hd+Ch', '頭腳': 'Hd+Lg' };
+    const BADGE_FIX = { '左肩': 'L.Sh', '右肩': 'R.Sh', '左手': 'L.Hn', '右手': 'R.Hn', '左腳': 'L.Lg', '右腳': 'R.Lg', '頭部': 'Head', '肚子': 'Chest', '盔甲': 'Armor', '肉體': 'Body', '詛咒甲': 'Curse', '四肢': 'Limbs', '肉體≥6': 'B≥6', '骨架≥6': 'S≥6', '頭肚觸發': 'Hd/Ch', '甲肉': 'A+B', '全部位': 'All', '肚手肩': 'Ch+Arm', '手肩': 'Arms', '頭肚': 'Hd+Ch', '頭腳': 'Hd+Lg' };
     function badgeTr(x) {
         x = x.trim(); if (BADGE_FIX[x]) return BADGE_FIX[x];
         const cs = [...x]; if (cs.length && cs.every(c => BADGE_PART[c])) return cs.length === 1 ? BADGE_PART[cs[0]][1] : cs.map(c => BADGE_PART[c][0]).join('+');
+        return null;
+    }
+    /* 王的部位格子（寬度跟中文一樣，不能被英文撐開）：部位、狀態用短寫 */
+    const GRID_FIX = { '頭部': 'Head', '頭': 'Head', '肚子': 'Chest', '肚': 'Chest', '左肩': 'L.Sh', '右肩': 'R.Sh', '左手': 'L.Hand', '右手': 'R.Hand', '左腳': 'L.Leg', '右腳': 'R.Leg',
+        '🦴 骨架（無法攻擊）': '🦴 Skeleton', '骨架（無法攻擊）': 'Skeleton', '骨架': 'Skeleton', '詛咒甲': 'Cursed', '詛咒盔甲': 'Cursed', '盔甲': 'Armor', '肉體': 'Body', '禁打': 'Banned' };
+    const inGrid = (n) => { const el = n.parentElement; return !!(el && el.closest('#raid-parts-grid')); };
+    /* 層別小標籤（最近攻擊那排）：跟遊戲一樣用 AP（盔甲）、HP（肉體） */
+    const LAYER_FIX = { '盔甲': 'AP', '肉體': 'HP', '甲肉': 'AP+HP', '詛咒甲': 'Curse', '詛咒盔甲': 'Curse', '骨架': 'Skel' };
+    function ctxTr(n, o) {
+        const el = n.parentElement; if (!el) return null; const x = o.trim(); let m;
+        if (el.closest('#raid-parts-grid')) return GRID_FIX[x] != null ? GRID_FIX[x] : null;
+        if (el.closest('.raid-layer-badge')) return LAYER_FIX[x] != null ? LAYER_FIX[x] : null;
+        if (el.closest('.raid-recent-part')) return badgeTr(x);
+        if ((m = /^第\s*(\d+)\s*輪$/.exec(x)) && el.closest('table')) return 'R' + m[1];
+        if ((m = /^(\d+)\s*輪$/.exec(x)) && el.closest('button')) return m[1] + 'R';
+        if (x === '輪' && el.closest('table')) return 'Rd';
         return null;
     }
     const isBadge = (n) => { const el = n.parentElement; return !!(el && el.style && el.style.position === 'absolute' && n.nodeValue.trim().length <= 6); };
     const lastSet = new WeakMap();
     function doText(n) {
         if (!CJK.test(n.nodeValue) || lastSet.get(n) === n.nodeValue || !inScope(n)) return;
-        const o = n.nodeValue, b = isBadge(n) ? badgeTr(o) : null, t = b != null ? b : tr(o);
+        const o = n.nodeValue, g = ctxTr(n, o), b = g == null && isBadge(n) ? badgeTr(o) : null, t = g != null ? g : b != null ? b : tr(o);
         if (t !== o) { origText.set(n, o); lastSet.set(n, t); n.nodeValue = t; if (b != null && n.parentElement) { const st = n.parentElement.style; st.letterSpacing = '-0.03em'; st.setProperty('white-space', 'nowrap', 'important'); st.fontSize = (t.length <= 4 ? 11 : t.length <= 5 ? 10 : 9) + 'px'; } }
     }
     function doAttrs(el) {

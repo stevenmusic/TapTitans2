@@ -759,10 +759,21 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
         return typeof currentView === 'undefined' || currentView === 'raidStatus';
     }
     const origText = new WeakMap(), ATTRS = ['title', 'placeholder', 'aria-label'];
+    /* 卡片圖上的小標籤（疊在卡片圖底部，寬度只有一張卡）：用縮寫。
+       部位：Hd 頭、Ch 肚、Sh 肩、Hn 手、Lg 腳（只有一個部位就寫完整），層別：Armor、Body */
+    const BADGE_PART = { '頭': ['Hd', 'Head'], '肚': ['Ch', 'Chest'], '肩': ['Sh', 'Shldr'], '手': ['Hn', 'Hand'], '腳': ['Lg', 'Leg'] };
+    const BADGE_FIX = { '盔甲': 'Armor', '肉體': 'Body', '詛咒甲': 'Curse', '四肢': 'Limbs', '肉體≥6': 'B≥6', '骨架≥6': 'S≥6', '頭肚觸發': 'Hd/Ch', '甲肉': 'A+B', '全部位': 'All', '肚手肩': 'Ch+Arm', '手肩': 'Arms', '頭肚': 'Hd+Ch', '頭腳': 'Hd+Lg' };
+    function badgeTr(x) {
+        x = x.trim(); if (BADGE_FIX[x]) return BADGE_FIX[x];
+        const cs = [...x]; if (cs.length && cs.every(c => BADGE_PART[c])) return cs.length === 1 ? BADGE_PART[cs[0]][1] : cs.map(c => BADGE_PART[c][0]).join('+');
+        return null;
+    }
+    const isBadge = (n) => { const el = n.parentElement; return !!(el && el.style && el.style.position === 'absolute' && n.nodeValue.trim().length <= 6); };
     const lastSet = new WeakMap();
     function doText(n) {
         if (!CJK.test(n.nodeValue) || lastSet.get(n) === n.nodeValue || !inScope(n)) return;
-        const o = n.nodeValue, t = tr(o); if (t !== o) { origText.set(n, o); lastSet.set(n, t); n.nodeValue = t; }
+        const o = n.nodeValue, b = isBadge(n) ? badgeTr(o) : null, t = b != null ? b : tr(o);
+        if (t !== o) { origText.set(n, o); lastSet.set(n, t); n.nodeValue = t; if (b != null && n.parentElement) { const st = n.parentElement.style; st.letterSpacing = '-0.03em'; st.setProperty('white-space', 'nowrap', 'important'); st.fontSize = (t.length <= 4 ? 11 : t.length <= 5 ? 10 : 9) + 'px'; } }
     }
     function doAttrs(el) {
         ATTRS.forEach(a => { const v = el.getAttribute && el.getAttribute(a); if (v && CJK.test(v) && inScope(el)) { if (!el.hasAttribute('data-zh-' + a)) el.setAttribute('data-zh-' + a, v); const t = tr(v); if (t !== v) el.setAttribute(a, t); } });

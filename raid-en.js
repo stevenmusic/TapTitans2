@@ -729,7 +729,9 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
         try { if (typeof raidClanData !== 'undefined' && raidClanData && raidClanData.byCode) raidClanData.byCode.forEach(v => { if (v && v.raw && v.raw.name) s.add(v.raw.name); }); } catch (e) {}
         try { if (typeof serverAttackLogCache !== 'undefined' && Array.isArray(serverAttackLogCache)) serverAttackLogCache.forEach(a => { if (a && a.player) s.add(a.player); }); } catch (e) {}
         const short = [...s].map(n => n.replace(/^《[^》]*》\s*\.?/, '')).filter(n => n && CJK.test(n));
-        names = [...new Set([...s, ...short])].filter(n => CJK.test(n)).sort((a, b) => b.length - a.length); namesAt = Date.now(); return names;
+        const nn = [...new Set([...s, ...short])].filter(n => CJK.test(n)).sort((a, b) => b.length - a.length);
+        if (nn.length !== names.length) cache.clear();   // 名字清單變了（剛載入）：之前翻過的可能把名字當成一般字翻了，重來
+        names = nn; namesAt = nn.length ? Date.now() : 0; return names;
     }
     const cache = new Map();
     function tr(s) {
@@ -777,6 +779,10 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
     const LAYER_FIX = { '盔甲': 'AP', '肉體': 'HP', '甲肉': 'AP+HP', '詛咒甲': 'Curse', '詛咒盔甲': 'Curse', '骨架': 'Skel' };
     function ctxTr(n, o) {
         const el = n.parentElement; if (!el) return null; const x = o.trim(); let m;
+        // 玩家名字的位置一律不翻（排行榜、最近攻擊、表格第一欄的名字）
+        if (el.closest('.rl-name, .raid-recent-name, [data-player-name], td[style*="position:sticky"]') || (el.closest('.raid-report-table') && el.closest('td') && !el.closest('td').previousElementSibling)) return o;
+        if (playerNames().includes(x) || playerNames().includes(x.replace(/^\d+\.\s*/, ''))) return o;
+        if ((x === '支援' || x === '輔助') && el.closest('.raid-log-card-tap')) return 'Supp';
         if (el.closest('#raid-parts-grid')) return GRID_FIX[x] != null ? GRID_FIX[x] : null;
         if (el.closest('.raid-layer-badge')) return LAYER_FIX[x] != null ? LAYER_FIX[x] : null;
         if (el.closest('.raid-recent-part')) return badgeTr(x);

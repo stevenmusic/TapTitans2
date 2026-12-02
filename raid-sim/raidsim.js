@@ -186,7 +186,7 @@ function simAttack(opt, P = P0) {
       let fire = false;
       if (id === 'Haymaker') { if (!bonus || P.haymakerBonus) { haymaker++; if (haymaker >= 70) { haymaker = 0; fire = true; } } }
       else if (id === 'CelestialStatic') { charge = Math.min(100, charge + 1); if (charge >= 8) { charge -= 8; fire = true; } }   // 每下點擊 +1 充能（不分部位），滿 8 放一次（攻擊紀錄：只打肚子、頭也有約 100M，舊的「只有四肢充能」會算成 0）
-      else if (id === 'WhipOfLightning') { const n = P.whipStacks ? Object.keys(stacks[loc]).reduce((x, c) => x + liveCount(loc, c, t), 0) : P.whipOpen ? Math.max(afflictedParts(t), LOCS.filter(l => board[l] && board[l].layer !== 'banned' && board[l].layer !== 'skeleton').length) : afflictedParts(t); fire = R() < (0.02 + Math.min(0.10, 0.02 * n)) * burstChanceMult * chMul; }
+      else if (id === 'WhipOfLightning') { const n = P.whipStacks ? Object.keys(stacks[loc]).reduce((x, c) => x + liveCount(loc, c, t), 0) : P.whipOpen && hasAffCard ? Math.max(afflictedParts(t), LOCS.filter(l => board[l] && board[l].layer !== 'banned' && board[l].layer !== 'skeleton').length) : afflictedParts(t); /* 沒帶苦痛卡：只有基本 2%（junjin 雷霆之鞭＋船舷砲雨＋先祖加護：雷霆之鞭 7～10M、船舷砲雨 55～59M） */ fire = R() < (0.02 + Math.min(0.10, 0.02 * n)) * burstChanceMult * chMul; }
       // P.burstRandom（淨化爆裂）：真正隨機觸發（每下獨立機率）。規律觸發時苦痛平均只活半個間隔就被清掉，隨機觸發（無記憶性）平均活一整個間隔——
       // 攻擊紀錄：強酸侵蝕 1.47→0.99、暴食蜂擁 1.66→1.21（再加係數）、淨化爆裂本身不變，不用補丁
       else if (P.burstJitter != null && !bonus && !(P.burstRandom || []).includes(id)) {   // 觸發比較平均（類似保底）：累積機率，超過門檻才觸發，門檻在 1±jitter 之間隨機

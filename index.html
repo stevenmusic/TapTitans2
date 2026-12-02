@@ -7474,7 +7474,7 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_VER = 112;
+        const RAID_RECO_VER = 113;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -15581,8 +15581,8 @@
         function raidSimLoad() {
             if (raidSimReady) return raidSimReady.then(P => { raidDeckCalApply(P); return P; });
             raidSimReady = (async () => {
-                if (!window.RaidSim) await new Promise((ok, ng) => { const sc = document.createElement('script'); sc.src = 'raid-sim/raidsim.js?v=32'; sc.onload = ok; sc.onerror = ng; document.head.appendChild(sc); });
-                const [sk, cal] = await Promise.all([fetch('raid-sim/skills.json?v=1').then(r => r.json()), fetch('raid-sim/calibration.json?v=23').then(r => r.json())]);
+                if (!window.RaidSim) await new Promise((ok, ng) => { const sc = document.createElement('script'); sc.src = 'raid-sim/raidsim.js?v=33'; sc.onload = ok; sc.onerror = ng; document.head.appendChild(sc); });
+                const [sk, cal] = await Promise.all([fetch('raid-sim/skills.json?v=1').then(r => r.json()), fetch('raid-sim/calibration.json?v=24').then(r => r.json())]);
                 RaidSim.init(sk);
                 { /* 校正要用的場次（上一場、最近一場同樣場次加成的）先載好，不然第一次算推薦時校正資料不夠 */
                   const SS = serverSessionsSummary || [], cur0 = SS[0], same = cur0 && SS.slice(1).find(x => x && x.buffType && x.buffType === cur0.buffType && (x.attackCount || 0) >= 300);
@@ -15617,7 +15617,7 @@
             const ebOf = (a) => { const k = raidSimExpKey(a), sx = raidSimExpMap.get(k); if (sx && sx.v >= 3 && sx.by) return { t: sx.t || 0, b: sx.by, v: sx.v }; const e = raidCsExpBy.get(k); return e ? { ...e, v: 0 } : null; };
             /* 伺服器升版只重算用到改動卡片的刀（跟 raid-relay/simexp.js 的 VER_CARDS 一樣），其他刀版本號不變但結果一樣：
                只排除「版本比較舊、而且用到之後改過的卡」的刀（還是舊模擬器的應打） */
-            const VER_CARDS = { 5: ['DecayingAttack'], 6: ['PlagueAttack'], 7: ['InnerTruth'], 8: ['TriangleSupport'], 10: ['WhipOfLightning'] };
+            const VER_CARDS = { 5: ['DecayingAttack'], 6: ['PlagueAttack'], 7: ['InnerTruth'], 8: ['TriangleSupport'], 10: ['WhipOfLightning'], 11: ['WhipOfLightning', 'PowerBubble'] };
             let vMax = 0; atks.forEach(a => { const e = ebOf(a); if (e && e.v > vMax) vMax = e.v; });
             const stale = (a, v) => { if (!(v >= 3)) return true; const cs = a.cards.map(c => c.name); for (let x = v + 1; x <= vMax; x++) if ((VER_CARDS[x] || []).some(c => cs.includes(c))) return true; return false; };
             const ebMap = new Map(); atks.forEach(a => { const e = ebOf(a); if (e && (!vMax || !stale(a, e.v))) ebMap.set(raidSimExpKey(a), e); });
@@ -15700,8 +15700,8 @@
             return base * raidDeckFactorOf(a.cards) * raidPlayerTauOf(who);
         }
         // 推薦快取要跟著校正換（舊的校正算的推薦不能再用）：卡片校正＋剩下的整組偏差，取到小數兩位
-        function raidCalSig() { const r = (o) => Object.entries(o || {}).map(([k, v]) => k + (Math.round(v * 100) / 100)).sort().join(','); return r(raidCardCal) + '/' + r(raidDeckCal || raidDeckCalBase) + '/t' + raidTapCal + '/s' + r(raidSupCal) + '/p' + r(raidPairCal) + '/u' + r(raidPlayerCal.tap) + Object.keys(raidPlayerCal.card).length; }
-        const RAID_PLAYER_TAU_ON = false;   // 第 0 層：每個人的整體強度（點擊量出來，整組都乘）
+        function raidCalSig() { const r = (o) => Object.entries(o || {}).map(([k, v]) => k + (Math.round(v * 100) / 100)).sort().join(','); return r(raidCardCal) + '/' + r(raidDeckCal || raidDeckCalBase) + '/t' + raidTapCal + '/s' + r(raidSupCal) + '/p' + r(raidPairCal) + '/u' + r(raidPlayerCal.tap) + Object.keys(raidPlayerCal.card).length + '/pt' + r(raidPlayerTau); }
+        const RAID_PLAYER_TAU_ON = !window.RAID_PLAYER_TAU_OFF;   // 第 0 層：每個人的整體強度（點擊量出來，整組都乘）
         let raidPlayerTau = {};
         function raidPlayerTauOf(who) { return (who && raidPlayerTau[who]) || 1; }
         const RAID_PLAYER_CAL_ON = false;   /* 個人係數（第 5 層）關掉：M-51 比對 16 刀，有個人係數誤差中位 3.9%、沒有 2.3%；只往上修、用上一場的資料，換了場次加成容易偏高（mfchen 應打 1.05B、實測約 950M） */
@@ -15997,6 +15997,7 @@
         function raidSimPlayerNow(v, env) {
             const me = raidSimPlayer(v, env.morale, env.season);
             const code = v && v.raw && v.raw.player_code, latest = serverSessionsSummary && serverSessionsSummary[0] && serverSessionsSummary[0].startedAt;
+            if (code || (v && v.raw && v.raw.name)) me.tau *= raidPlayerTauOf(code) !== 1 ? raidPlayerTauOf(code) : raidPlayerTauOf(v && v.raw && v.raw.name);   // 個人整體強度（點擊量出來，推薦、牌組頁跟攻擊紀錄同一個係數）
             if (!code) return me;
             const seen = {};
             (Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []).forEach(a => {
@@ -16177,7 +16178,7 @@
                 const n = window.RAID_SIM_WORKERS || Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 2) - 2))   /* 留 2 個核心給畫面和其他程式，最多 8 個（4 核→2、6 核→4、8 核→6） */;   // RAID_SIM_WORKERS：後台批次用滿全部核心   // 前景（按推薦）用多個 Worker 全速算、留一個核心給畫面；背景只用其中 1 個並節流
                 const pool = { ws: [], wait: new Map(), seq: 0, n };   /* 用到才開：載入時只開 1 個（背景只用 1 個），按推薦才補到 n 個——一次開十幾個 Worker 記憶體會瞬間衝高 */
                 pool.add = () => {
-                    const w = new Worker('raid-sim/simworker.js?v=38');
+                    const w = new Worker('raid-sim/simworker.js?v=39');
                     w.onmessage = (e) => { const cb = pool.wait.get(e.data.id); if (!cb) return; pool.wait.delete(e.data.id); if (e.data.error) cb.ng(new Error(e.data.error)); else cb.ok(e.data.out); };
                     w.onerror = (e) => { e.preventDefault && e.preventDefault(); console.error('simworker', e && e.message); if (raidSimPool === pool) raidSimPool = null; try { pool.ws.forEach(x => x.terminate()); } catch (e2) {} pool.wait.forEach(cb => cb.ng(new Error('worker'))); pool.wait.clear(); };
                     pool.ws.push(w);

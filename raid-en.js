@@ -701,6 +701,8 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
         [/^甲肉$/, 'Arm+Body'], [/^詛咒甲$/, 'Cursed'], [/^全部位$/, 'All'], [/^肚手肩$/, 'Chest/Arms'], [/^頭肚$/, 'Head+Chest'],
         [/^瘋狂無效\s*[丨｜・]\s*(\d+)\s*肉體再打$/, 'Void · at $1 body'], [/^凱旋行軍\s*[丨｜・]\s*(\d+)\s*骨架再打$/, 'March · at $1 skel.'],
         [/^防空高砲\s*[丨｜・]\s*(\d+)\s*(個)?肉體再打$/, 'Flak · at $1 body'], [/^帶刺的晨星\s*[丨｜・]\s*(\d+)\s*肉體再打盔甲$/, 'Morningstar · armor at $1 body'],
+        // 詛咒那一條（王卡片下方紫色橫條）：跟中文一樣一行
+        [/^詛咒：每個詛咒甲\s*(\S+)\s*([−+-]\d+%)(?:\s*目前\s*(\d+)\s*個詛咒甲\s*→\s*([−+-]?\d+%))?$/, (m, l, p, n, t) => 'Curse: ' + ({ '肉體傷害': 'Body dmg', '爆發傷害': 'Burst dmg', '爆裂傷害': 'Burst dmg', '苦痛傷害': 'Aff. dmg' }[l] || tr(l)) + ' ' + p + ' each' + (n ? ' · ' + n + ' now → ' + t : '')],
         [/^進行中$/, 'Live'], [/^目前$/, 'Now'], [/^禁打\s*(\d+)$/, 'Ban $1'],
         [/^帶刺的晨星\s*[丨｜・]\s*現在打$/, 'Morningstar · now'], [/^瘋狂無效\s*[丨｜・]\s*現在打$/, 'Void · now'],
         [/^(.+?)剩血最多（([^，]+)，其他部位平均\s*([^）]+)）：集中用單體牌組打(.*)$/, (m, a, b, c) => tr(a) + ' has the most HP (' + b + '; other parts avg ' + c + '): focus it with single-part decks'],
@@ -783,6 +785,13 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
         if (el.closest('.rl-name, .raid-recent-name, [data-player-name], td[style*="position:sticky"]') || (el.closest('.raid-report-table') && el.closest('td') && !el.closest('td').previousElementSibling)) return o;
         if (playerNames().includes(x) || playerNames().includes(x.replace(/^\d+\.\s*/, ''))) return o;
         if ((x === '支援' || x === '輔助') && el.closest('.raid-log-card-tap')) return 'Supp';
+        // 王卡片下面「下一隻 ○○｜詛 頭、雙肩…／禁 …」：跟中文一樣兩行，部位用縮寫
+        if (el.closest('#raid-next-boss')) {
+            if (x === '下一隻') return 'Next'; if (/^｜\s*詛$/.test(x)) return ' | Curse '; if (x === '禁') return 'Ban'; if (x === '不禁' || x === '無') return 'None';
+            const PS = { '頭': 'Hd', '肚': 'Ch', '雙肩': 'Sh×2', '左肩': 'L.Sh', '右肩': 'R.Sh', '雙手': 'Hn×2', '左手': 'L.Hn', '右手': 'R.Hn', '雙腳': 'Lg×2', '左腳': 'L.Lg', '右腳': 'R.Lg' };
+            const PL = { '頭': 'Head', '肚': 'Chest', '雙肩': 'Shoulders', '雙手': 'Hands', '雙腳': 'Legs' };
+            const its = x.split('、'); if (its.every(i => PS[i])) return its.length === 1 && PL[its[0]] ? PL[its[0]] : its.map(i => PS[i]).join(', ');
+        }
         if (el.closest('#raid-parts-grid')) return GRID_FIX[x] != null ? GRID_FIX[x] : null;
         if (el.closest('.raid-layer-badge')) return LAYER_FIX[x] != null ? LAYER_FIX[x] : null;
         if (el.closest('.raid-recent-part')) return badgeTr(x);
@@ -795,7 +804,7 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
     const lastSet = new WeakMap();
     function doText(n) {
         if (!CJK.test(n.nodeValue) || lastSet.get(n) === n.nodeValue || !inScope(n)) return;
-        const o = n.nodeValue, g = ctxTr(n, o), b = g == null && isBadge(n) ? badgeTr(o) : null, t = g != null ? g : b != null ? b : tr(o);
+        const o = n.nodeValue, g0 = ctxTr(n, o), g = g0 == null || g0 === o ? g0 : o.match(/^\s*/)[0] + g0 + o.match(/\s*$/)[0], b = g == null && isBadge(n) ? badgeTr(o) : null, t = g != null ? g : b != null ? b : tr(o);
         if (t !== o) { origText.set(n, o); lastSet.set(n, t); n.nodeValue = t; if (b != null && n.parentElement) { const st = n.parentElement.style; st.letterSpacing = '-0.03em'; st.setProperty('white-space', 'nowrap', 'important'); st.fontSize = (t.length <= 4 ? 11 : t.length <= 5 ? 10 : 9) + 'px'; } }
     }
     function doAttrs(el) {

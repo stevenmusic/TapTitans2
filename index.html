@@ -6962,7 +6962,11 @@
             if (cb && !cb.preview && 'raidStartedAt' in cb) raidLiveInfo = { startedAt: cb.raidStartedAt || null, ended: !!cb.raidEnded };
             if (raidSimActive) return;
             // 剛開打還沒人出刀：伺服器還沒有王的部位血量，先用 seed 的第一隻王（開場狀態）顯示，推薦按鈕才按得到；第一刀進來就換成即時資料
-            if (cb && !cb.preview && cb.raidStartedAt && !cb.raidEnded && !cb.hasReceivedAttack && !apiHasReceivedAttack) { raidSeedOpening(cb, silent); return; }
+            /* 伺服器說「已經有人出刀」，但這一場其實還沒有任何攻擊紀錄（伺服器重開後留著上一場最後一隻王的狀態，M-54 開打時顯示 M-52 的 Terro、推薦以為王死了）：一樣當成剛開打 */
+            const sNow = cb && cb.raidStartedAt && (serverSessionsSummary || []).find(x => x.startedAt === cb.raidStartedAt);
+            const staleStart = !!(cb && cb.hasReceivedAttack && cb.raidStartedAt && !apiHasReceivedAttack && sNow && !(sNow.attackCount > 0) && Date.now() - Date.parse(cb.raidStartedAt) < 3 * 3600 * 1000
+                && !(Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []).some(a => a && !a.placeholder && a.raidStartedAt === cb.raidStartedAt));
+            if (cb && !cb.preview && cb.raidStartedAt && !cb.raidEnded && (!cb.hasReceivedAttack || staleStart) && !apiHasReceivedAttack) { raidSeedOpening(cb, silent); return; }
             if (!cb || !cb.hasReceivedAttack || !cb.parts || Object.keys(cb.parts).length === 0) return;
             // 最後一隻王打死了、下一場還沒開啟：換成預估的下一場（算不出來才照原本顯示打死的王）
             if (!cb.preview && typeof cb.bossCurrentHp === 'number' && cb.bossCurrentHp <= 0 && cb.ordinal && cb.total && cb.ordinal === cb.total && raidNextLevelPredict()) { raidPredictOpening(silent); return; }

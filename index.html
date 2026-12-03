@@ -19910,7 +19910,36 @@
            主頁重新整理後，小窗會自己重新接上。 */
         let raidBossPopupWin = null, raidBossPopupObs = null, raidBossPopupTimer = null;
         const RAID_BOSS_POPUP_SEL = ['#raid-parts-grid'];   // 使用者要求：小窗只看各部位剩的血（王卡片、詛咒、圖例、最近攻擊都不要）
+        /* 手機（iPhone／Android）開新視窗會變成全螢幕的新分頁、回不來：改成同一頁浮一個小框（可以拖、右上角 ✕ 關），內容一樣是部位血量 */
+        const raidBossFloatMobile = () => (window.matchMedia && matchMedia('(pointer: coarse)').matches) || window.innerWidth < 700;
+        let raidBossFloatEl = null, raidBossFloatObs = null, raidBossFloatTimer = null;
+        function raidBossFloatToggle() {
+            if (raidBossFloatEl) { raidBossFloatEl.remove(); raidBossFloatEl = null; if (raidBossFloatObs) { raidBossFloatObs.disconnect(); raidBossFloatObs = null; } try { localStorage.removeItem('tt2_boss_float'); } catch (e) {} return; }
+            const el = document.createElement('div'); el.id = 'raid-boss-float';
+            let pos = null; try { pos = JSON.parse(localStorage.getItem('tt2_boss_float_pos') || 'null'); } catch (e) {}
+            const W = 214;
+            el.style.cssText = `position:fixed; z-index:9998; width:${W}px; left:${pos ? Math.min(Math.max(0, pos.x), window.innerWidth - W) : window.innerWidth - W - 8}px; top:${pos ? Math.min(Math.max(0, pos.y), window.innerHeight - 60) : 70}px; background:rgba(253,246,240,0.96); border:1px solid #e3c3c9; border-radius:10px; box-shadow:0 4px 16px rgba(0,0,0,.25); overflow:hidden; touch-action:none;`;
+            el.innerHTML = `<div class="rbf-bar" style="display:flex; align-items:center; justify-content:space-between; padding:2px 4px 2px 8px; background:#8b263e; color:#fff; font-size:11px; font-weight:800; cursor:move; user-select:none;"><span>部位血量（拖這裡移動）</span><button class="rbf-x" style="border:none; background:none; color:#fff; font-size:16px; line-height:1; padding:2px 6px; cursor:pointer;" aria-label="關閉">✕</button></div><div class="rbf-body" style="padding:4px; overflow:hidden;"><div class="rbf-in" style="width:${(W - 8) / 0.58}px; transform:scale(0.58); transform-origin:0 0;"></div></div>`;
+            document.body.appendChild(el); raidBossFloatEl = el;
+            el.querySelector('.rbf-x').onclick = (e) => { e.stopPropagation(); raidBossFloatToggle(); };
+            const bar = el.querySelector('.rbf-bar'); let drag = null;
+            bar.addEventListener('pointerdown', (e) => { if (e.target.closest('.rbf-x')) return; drag = { dx: e.clientX - el.offsetLeft, dy: e.clientY - el.offsetTop }; bar.setPointerCapture(e.pointerId); });
+            bar.addEventListener('pointermove', (e) => { if (!drag) return; el.style.left = Math.min(Math.max(0, e.clientX - drag.dx), window.innerWidth - W) + 'px'; el.style.top = Math.min(Math.max(0, e.clientY - drag.dy), window.innerHeight - 40) + 'px'; });
+            bar.addEventListener('pointerup', () => { if (!drag) return; drag = null; try { localStorage.setItem('tt2_boss_float_pos', JSON.stringify({ x: el.offsetLeft, y: el.offsetTop })); } catch (e) {} });
+            raidBossFloatObs = new MutationObserver(() => { if (raidBossFloatTimer) return; raidBossFloatTimer = setTimeout(() => { raidBossFloatTimer = null; raidBossFloatRender(); }, 400); });
+            const g = document.getElementById('raid-parts-grid'); if (g) raidBossFloatObs.observe(g, { subtree: true, childList: true, attributes: true, characterData: true });
+            try { localStorage.setItem('tt2_boss_float', '1'); } catch (e) {}
+            raidBossFloatRender();
+        }
+        function raidBossFloatRender() {
+            if (!raidBossFloatEl) return; const inn = raidBossFloatEl.querySelector('.rbf-in'), body = raidBossFloatEl.querySelector('.rbf-body'); const g = document.getElementById('raid-parts-grid');
+            if (!g || !g.children.length) { inn.innerHTML = '<div style="padding:20px; text-align:center; font-size:20px; color:#8a7a6a;">目前沒有突襲資料</div>'; }
+            else { const c = g.cloneNode(true); c.removeAttribute('id'); c.querySelectorAll('[id]').forEach(x => x.removeAttribute('id')); c.querySelectorAll('[onclick]').forEach(x => x.removeAttribute('onclick')); c.style.pointerEvents = 'none'; c.style.margin = '0'; inn.replaceChildren(c); }
+            requestAnimationFrame(() => { body.style.height = Math.ceil(inn.scrollHeight * 0.58) + 8 + 'px'; });
+        }
+        document.addEventListener('DOMContentLoaded', () => { try { if (localStorage.getItem('tt2_boss_float') === '1' && raidBossFloatMobile()) setTimeout(() => { if (!raidBossFloatEl) raidBossFloatToggle(); }, 1500); } catch (e) {} });   // 開著的話，重新整理後照樣開著
         function openRaidBossPopup() {
+            if (raidBossFloatMobile()) { raidBossFloatToggle(); return; }
             if (raidBossPopupWin && !raidBossPopupWin.closed) { try { raidBossPopupWin.focus(); } catch (e) {} return; }
             const w = window.open('', 'tt2-boss-popup', 'popup=yes,width=420,height=300');
             if (!w) { alert(document.documentElement.classList.contains('raid-en') ? 'Popup was blocked. Please allow popups for this site.' : '小窗被瀏覽器擋下了，請允許這個網站開啟彈出視窗'); return; }
@@ -19921,7 +19950,7 @@
             const d = w.document;
             const css = [...document.querySelectorAll('style')].map(x => x.textContent).join('\n');
             d.open();
-            d.write(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><base href="${location.href.replace(/"/g, '&quot;')}"><title>王狀態</title><style>${css.replace(/<\/style/gi, '<\\/style')}</style><style>html,body{margin:0;} body{padding:8px; min-width:0;} #bp-root{width:100%; max-width:520px; margin:0 auto;} #bp-root *{pointer-events:none;} #bp-root .bosshp-open-btn{display:none !important;} #bp-empty{padding:20px; text-align:center; color:#8a7a6a; font-size:13px;}</style></head><body><div id="bp-root"><div id="bp-empty">等待主頁資料…</div></div><script>
+            d.write(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><base href="${location.href.replace(/"/g, '&quot;')}"><title>王狀態</title><style>${css.replace(/<\/style/gi, '<\\/style')}</style><style>html,body{margin:0;} body{padding:8px; min-width:0;} #bp-root{width:100%; max-width:520px; margin:0 auto;} #bp-root *{pointer-events:none;} #bp-root .bosshp-open-btn{display:none !important;} #bp-empty{padding:20px; text-align:center; color:#8a7a6a; font-size:13px;} #bp-close{position:fixed; top:4px; right:4px; z-index:5; border:none; border-radius:6px; background:#8b263e; color:#fff; font-size:13px; font-weight:800; padding:3px 8px; cursor:pointer; opacity:.85;}</style></head><body><button id="bp-close" onclick="window.close()">✕ 關閉</button><div id="bp-root" style="margin-top:24px;"><div id="bp-empty">等待主頁資料…</div></div><script>
 setInterval(function(){ try { var o = window.opener; if (o && !o.closed && o.raidBossPopupWin !== window && o.raidBossPopupAttach) o.raidBossPopupAttach(window); } catch (e) {} }, 2000);
 <\/script></body></html>`);
             d.close();
@@ -21297,7 +21326,7 @@ setInterval(function(){ try { var o = window.opener; if (o && !o.closed && o.rai
         });
     </script>
 
-    <script src="raid-en.js?v=10"></script>
+    <script src="raid-en.js?v=11"></script>
     <script src="dark-theme.js?v=1"></script>
 </body>
 </html>

@@ -837,7 +837,7 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
         while ((n = w.nextNode())) { const o = origText.get(n); if (o != null) n.nodeValue = o; }
         ATTRS.forEach(a => document.querySelectorAll('[data-zh-' + a + ']').forEach(el => { el.setAttribute(a, el.getAttribute('data-zh-' + a)); el.removeAttribute('data-zh-' + a); }));
     }
-    function syncBtn() { document.querySelectorAll('.raid-lang-btn').forEach(b => { b.textContent = lang === 'en' ? '中文' : 'EN'; b.title = lang === 'en' ? '切換成中文' : 'Switch to English'; }); }
+    function syncBtn() { document.querySelectorAll('.raid-lang-btn').forEach(b => { b.textContent = lang === 'en' ? '中文' : 'EN'; b.title = lang === 'en' ? '切換成中文' : 'Switch to English'; }); if (typeof renderAppNav === 'function') try { renderAppNav(); } catch (e) {} }
     window.raidLangToggle = function () {
         lang = lang === 'en' ? 'zh' : 'en';
         try { localStorage.setItem(LANG_KEY, lang); } catch (e) {}

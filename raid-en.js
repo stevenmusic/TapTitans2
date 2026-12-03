@@ -312,6 +312,9 @@
 （已算進總傷害）=(included in total damage)
 ；每輪刀數＝公會=; hits per round = guild
 今天=Today
+深色模式=Dark mode
+淺色模式=Light mode
+門票試算=Ticket Calculator
 昨天=Yesterday
 前天=2 days ago
 已複製到剪貼簿=Copied to clipboard

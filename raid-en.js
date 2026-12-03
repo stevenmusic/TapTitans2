@@ -202,6 +202,7 @@
 沒有上傳。=Nothing uploaded.
 沒有這張卡=Doesn't own this card
 浮動小工具=Floating widget
+小窗=Popup
 照即時資料=From live data
 狀態變了：=State changed:
 瘋狂無效：=Insanity Void:

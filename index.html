@@ -2479,6 +2479,7 @@
         .bosshp-open-btn { position: relative; margin-left: auto; flex-shrink: 0; align-self: center; font-size: 13px; font-weight: 800; color: #fff; background: #8b263e; border: none; border-radius: 8px; padding: 6px 11px; box-shadow: 0 2px 6px rgba(139,38,62,0.35); z-index: 1; font-family: inherit; cursor: pointer; }
         .bosshp-open-btn::after { content: ''; position: absolute; inset: -8px -4px; }
         .bosshp-open-btn:active { filter: brightness(0.9); }
+        .bosshp-open-btn.bp-popup-btn { margin-left: 6px; background: #fff; color: #8b263e; border: 1px solid #e3c3c9; box-shadow: none; padding: 5px 9px; }
         .bosshp-modal { position: fixed; inset: 0; z-index: 2000; background: rgba(0,0,0,0.45); overflow-y: auto; padding: calc(env(safe-area-inset-top, 0px) + 60px) 12px calc(env(safe-area-inset-bottom, 0px) + 24px); box-sizing: border-box; }
         .bosshp-modal-box { max-width: 500px; margin: 0 auto; background: #fdf9f3; border-radius: 14px; padding: 12px; box-sizing: border-box; }
         .raid-boss-card {
@@ -3596,6 +3597,7 @@
                                 <span class="raid-boss-name" id="raid-boss-name">—</span>
                                 <span class="raid-boss-ordinal" id="raid-boss-ordinal"></span>
                                 <button class="bosshp-open-btn" onclick="openBossHp()">打王進度</button>
+                                <button class="bosshp-open-btn bp-popup-btn" onclick="openRaidBossPopup()" id="raid-boss-popup-btn" title="另開小視窗顯示王的狀態（小窗不計算推薦）">小窗</button>
                             </div>
                             <div id="raid-unconfirmed-hint" style="display:none; font-size:12px; color:#987171; margin-bottom:4px;">
                                 ⏳ 尚未收到真實攻擊資料，以下可能不是目前正在打的王
@@ -13386,11 +13388,12 @@
             const need = {}, needA = {};
             rows.slice(0, Math.max(RAID_ATTACKS_PER_CYCLE, n)).forEach(x => { if (x.voidLater || x.finLater || x.msLater || x.nextBoss) return; const tg = (x.targets || []).map(t => t.part).filter(Boolean); const d = (x.simDmg && x.simDmg.avg) || 0; if (!tg.length || !(d > 0)) return; const A = raidArmorDeck(x.rawCards || x.cards); tg.forEach(k => { need[k] = (need[k] || 0) + d / tg.length; if (A) needA[k] = (needA[k] || 0) + d / tg.length; }); });
             const P = (raidState && raidState.parts) || {};
-            const short = Object.entries(need).some(([k, d]) => { const pt = P[k] || {}; const hp = Math.max(0, Number(pt.armor) || 0) + Math.max(0, Number(pt.body) || 0), mx = (Number(pt.armorMax) || 0) + (Number(pt.bodyMax) || 0) || hp, h0 = (L.hpAt || {})[k]; return d * 0.9 > hp && (h0 == null || raidHpBucket(h0, mx) !== raidHpBucket(hp, mx)); })   /* 部位剩的血吃不下：也要跨過血量分段才算（剩血少的時候每刀都在變，不然每刀都重算） */
-                || Object.entries(needA).some(([k, d]) => d * 0.9 > Math.max(0, Number((P[k] || {}).armor) || 0))   // 盔甲卡的組：盔甲快不夠了就重算（模擬會照剩的盔甲算）
-                // 別人把盔甲打掉：某個部位從「盔甲夠打完整刀」變成「打到一半會破甲」（或反過來），模擬出來的傷害會變，要重算
-                || Object.entries(need).some(([k, d]) => { const a0 = (L.armorAt || {})[k] || 0, a1 = Math.max(0, Number((P[k] || {}).armor) || 0), mx = Number((P[k] || {}).armorMax) || a0; return a0 > 0 && (d > a0) !== (d > a1) && raidHpBucket(a0, mx) !== raidHpBucket(a1, mx); });   /* 跨過血量分段才算（例：盔甲從 2% 掉到 1% 以下），不是少 1M 就重算 */
-            if (short) { raidRecoReuse.why = '部位剩的血吃不下，或別人把盔甲打掉（破甲時機變了）'; return null; }
+            /* 三種情況都要「跨過血量分段」才重算（剩的血少的時候每刀都在變，不然每刀都重算）；算的時候就已經吃不下的，模擬已經照剩的血算過了，只有掉到下一段才重算 */
+            const shortHp = Object.entries(need).find(([k, d]) => { const pt = P[k] || {}; const hp = Math.max(0, Number(pt.armor) || 0) + Math.max(0, Number(pt.body) || 0), mx = (Number(pt.armorMax) || 0) + (Number(pt.bodyMax) || 0) || hp, h0 = (L.hpAt || {})[k]; if (!(d * 0.9 > hp)) return false; if (h0 == null) return true; if (d * 0.9 > h0) return hp < h0 * 0.5;   /* 算的時候就吃不下（模擬已經照剩的血算，多的打到骨架）：剩血掉到一半以下才重算，不然最後幾百 M 的小部位每刀都在跨分段 */ return raidHpBucket(h0, mx) !== raidHpBucket(hp, mx); });
+            const shortA = Object.entries(needA).find(([k, d]) => { const a0 = (L.armorAt || {})[k], a1 = Math.max(0, Number((P[k] || {}).armor) || 0), mx = Number((P[k] || {}).armorMax) || a1; return d * 0.9 > a1 && (a0 == null || raidHpBucket(a0, mx) !== raidHpBucket(a1, mx)); });   // 盔甲卡的組：盔甲快不夠了
+            // 別人把盔甲打掉：某個部位從「盔甲夠打完整刀」變成「打到一半會破甲」（或反過來），模擬出來的傷害會變
+            const shortB = Object.entries(need).find(([k, d]) => { const a0 = (L.armorAt || {})[k] || 0, a1 = Math.max(0, Number((P[k] || {}).armor) || 0), mx = Number((P[k] || {}).armorMax) || a0; return a0 > 0 && (d > a0) !== (d > a1) && raidHpBucket(a0, mx) !== raidHpBucket(a1, mx); });
+            if (shortHp || shortA || shortB) { raidRecoReuse.why = shortHp ? `部位剩的血吃不下（${raidPartLabel ? raidPartLabel(shortHp[0]) : shortHp[0]}）` : shortA ? `盔甲不夠盔甲組打（${shortA[0]}）` : `別人把盔甲打掉、破甲時機變了（${shortB[0]}）`; return null; }
             if (lvNow && rows.some(x => (x.rawCards || x.cards || []).some(c => (lvNow[c] || 0) !== (L.lv[c] || 0)))) { raidRecoReuse.why = '卡片等級變了（換水晶／升級）'; return null; }   // 要沿用的組，卡片等級變了
             return rows;
         }
@@ -19882,6 +19885,68 @@
             }
         }
 
+        /* 王狀態小窗：另開一個小視窗，只顯示主頁上王的狀態（王卡片、詛咒、部位、最近攻擊）。
+           小窗不載入整個網站、不算推薦，內容是主頁畫面複製過去的（主頁更新它就跟著更新），所以不會兩個網頁一起算到卡死。
+           主頁重新整理後，小窗會自己重新接上。 */
+        let raidBossPopupWin = null, raidBossPopupObs = null, raidBossPopupTimer = null;
+        const RAID_BOSS_POPUP_SEL = ['.raid-boss-card', '#raid-curse-tag', '.raid-parts-legend', '#raid-parts-grid', '.raid-recent-title', '#raid-recent-list', '#raid-updated-at'];
+        function openRaidBossPopup() {
+            if (raidBossPopupWin && !raidBossPopupWin.closed) { try { raidBossPopupWin.focus(); } catch (e) {} return; }
+            const w = window.open('', 'tt2-boss-popup', 'popup=yes,width=440,height=680');
+            if (!w) { alert(document.documentElement.classList.contains('raid-en') ? 'Popup was blocked. Please allow popups for this site.' : '小窗被瀏覽器擋下了，請允許這個網站開啟彈出視窗'); return; }
+            raidBossPopupAttach(w);
+        }
+        function raidBossPopupAttach(w) {
+            raidBossPopupWin = w; window.raidBossPopupWin = w;
+            const d = w.document;
+            const css = [...document.querySelectorAll('style')].map(x => x.textContent).join('\n');
+            d.open();
+            d.write(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><base href="${location.href.replace(/"/g, '&quot;')}"><title>王狀態</title><style>${css.replace(/<\/style/gi, '<\\/style')}</style><style>html,body{margin:0;} body{padding:8px; min-width:0;} #bp-root{width:100%; max-width:520px; margin:0 auto;} #bp-root *{pointer-events:none;} #bp-root .bosshp-open-btn{display:none !important;} #bp-empty{padding:20px; text-align:center; color:#8a7a6a; font-size:13px;}</style></head><body><div id="bp-root"><div id="bp-empty">等待主頁資料…</div></div><script>
+setInterval(function(){ try { var o = window.opener; if (o && !o.closed && o.raidBossPopupWin !== window && o.raidBossPopupAttach) o.raidBossPopupAttach(window); } catch (e) {} }, 2000);
+<\/script></body></html>`);
+            d.close();
+            if (raidBossPopupObs) raidBossPopupObs.disconnect();
+            raidBossPopupObs = new MutationObserver(raidBossPopupSchedule);
+            const wrap = document.getElementById('raid-live-wrap');
+            RAID_BOSS_POPUP_SEL.forEach(q => { const el = document.querySelector('#raid-live-wrap ' + q); if (el) raidBossPopupObs.observe(el, { subtree: true, childList: true, attributes: true, characterData: true }); });
+            if (wrap) raidBossPopupObs.observe(wrap, { attributes: true, attributeFilter: ['style'] });
+            raidBossPopupObs.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] });
+            raidBossPopupRender();
+        }
+        function raidBossPopupSchedule() {
+            if (raidBossPopupTimer) return;
+            raidBossPopupTimer = setTimeout(() => { raidBossPopupTimer = null; raidBossPopupRender(); }, 400);
+        }
+        function raidBossPopupRender() {
+            const w = raidBossPopupWin;
+            if (!w || w.closed) { if (raidBossPopupObs) { raidBossPopupObs.disconnect(); raidBossPopupObs = null; } raidBossPopupWin = null; window.raidBossPopupWin = null; return; }
+            let d, root; try { d = w.document; root = d.getElementById('bp-root'); } catch (e) { return; }
+            if (!root) return;
+            const he = document.documentElement;
+            d.documentElement.className = he.className;
+            d.documentElement.setAttribute('style', he.getAttribute('style') || '');
+            d.body.style.background = getComputedStyle(document.body).backgroundColor;
+            d.body.style.color = getComputedStyle(document.body).color;
+            d.body.style.fontFamily = getComputedStyle(document.body).fontFamily;
+            const wrap = document.getElementById('raid-live-wrap');
+            const en = he.classList.contains('raid-en');
+            d.title = en ? 'Boss status' : '王狀態';
+            if (!wrap || wrap.style.display === 'none') { root.innerHTML = `<div id="bp-empty">${en ? 'No raid in progress (or main page not connected)' : '目前沒有突襲資料（或主頁還沒連線）'}</div>`; return; }
+            const frag = d.createDocumentFragment();
+            RAID_BOSS_POPUP_SEL.forEach(q => {
+                const el = document.querySelector('#raid-live-wrap ' + q); if (!el) return;
+                const c = el.cloneNode(true);
+                c.querySelectorAll('[onclick]').forEach(x => x.removeAttribute('onclick'));
+                c.removeAttribute('onclick');
+                if (q === '#raid-recent-list') [...c.children].slice(5).forEach(x => x.remove());
+                frag.appendChild(d.importNode(c, true));
+            });
+            const y = w.scrollY;
+            root.replaceChildren(frag);
+            try { w.scrollTo(0, y); } catch (e) {}
+        }
+        window.openRaidBossPopup = openRaidBossPopup; window.raidBossPopupAttach = raidBossPopupAttach;
+
         function openRaidPip() {
             if (!('documentPictureInPicture' in window)) {
                 alert(t('raidPipUnsupported'));
@@ -21212,7 +21277,7 @@
         });
     </script>
 
-    <script src="raid-en.js?v=9"></script>
+    <script src="raid-en.js?v=10"></script>
     <script src="dark-theme.js?v=1"></script>
 </body>
 </html>

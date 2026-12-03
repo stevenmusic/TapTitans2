@@ -7862,7 +7862,9 @@
             raidClanDataLoading = true;
             try {
                 const relayUrl = (localStorage.getItem(RAID_RELAY_URL_KEY) || RAID_DEFAULT_RELAY_URL).replace(/\/$/, '');
-                const j = await (await fetch(`${relayUrl}/clan-data`)).json();
+                /* 伺服器 12 小時才跟官方更新一次：手機上存 2 小時內的就直接用（每次打開網頁省約 80KB） */
+                let j = null; const cc = await ncGet('clan-data'); if (cc && cc.j && Date.now() - cc.at < 2 * 3600 * 1000) j = cc.j;
+                if (!j) { j = await (await fetch(`${relayUrl}/clan-data`)).json(); if (j && j.data) ncPut('clan-data', { at: Date.now(), j }); }
                 const list = j && j.data && Array.isArray(j.data.players_data) ? j.data.players_data : null;
                 if (list) {
                     const m = new Map();
@@ -8028,6 +8030,15 @@
         const raidBannedUnder = (u, i) => { const ch = u && u[i]; return ch === 'B' ? 'body' : ch === 'S' ? 'skeleton' : 'armor'; };
         const raidSimExpKey = (a) => `${a.attackDatetime || a.ts}_${a.player}`;
         let raidSimExpFullAt = 0, raidSimExpMaxTs = 0;
+        /* 省 Render 流量：常用的大份資料存在這台裝置（IndexedDB），下次打開網頁先用存的、只跟伺服器要新增的部分 */
+        const NC_DB = 'tt2_net_cache';
+        let ncDbP = null;
+        function ncOpen() { if (!ncDbP) ncDbP = new Promise((ok, ng) => { try { const q = indexedDB.open(NC_DB, 1); q.onupgradeneeded = () => q.result.createObjectStore('kv', { keyPath: 'k' }); q.onsuccess = () => ok(q.result); q.onerror = () => ng(q.error); } catch (e) { ng(e); } }); return ncDbP; }
+        async function ncGet(k) { try { const db = await ncOpen(); return await new Promise((ok) => { const r = db.transaction('kv').objectStore('kv').get(k); r.onsuccess = () => ok(r.result ? r.result.v : null); r.onerror = () => ok(null); }); } catch (e) { return null; } }
+        async function ncPut(k, v) { try { const db = await ncOpen(); await new Promise((ok) => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put({ k, v }); tx.oncomplete = ok; tx.onerror = ok; }); } catch (e) {} }
+        const NC_SIM_VER = 'sim33-' + RAID_RECO_VER;   // 模擬器、推薦換版就整包重抓（伺服器升版會重算舊刀，舊的存檔不能用）
+        let raidSimExpSaveT = null;
+        function raidSimExpSave() { clearTimeout(raidSimExpSaveT); raidSimExpSaveT = setTimeout(() => { ncPut('attack-sim', { ver: NC_SIM_VER, at: raidSimExpFullAt, maxTs: raidSimExpMaxTs, sim: Object.fromEntries(raidSimExpMap) }); }, 5000); }
         async function raidSimExpLoad() {
             if (raidSimExpLoading || raidLogDemoActive || Date.now() - raidSimExpAt < 60 * 1000) return;
             raidSimExpLoading = true;
@@ -8036,6 +8047,8 @@
                 // 省流量（Render 每月只有 5GB）：完整的一包約 1MB（壓縮後約 170KB），只在打開網頁第一次抓；
                 //   之後只抓最近 15 分鐘的刀（since＝攻擊時間，留 15 分鐘給伺服器晚算好的刀），每次只有幾 KB。
                 //   伺服器升版重算舊刀時一定會一起更新網頁，網頁偵測到新版本重新整理，就會重抓完整的
+                /* 手機上存的那份（同一版模擬器、24 小時內整包抓過）：先拿來用，只抓之後新增的（每次打開網頁省約 0.5MB） */
+                if (!raidSimExpFullAt) { const c = await ncGet('attack-sim'); if (c && c.ver === NC_SIM_VER && c.sim && Date.now() - (c.at || 0) < 24 * 3600 * 1000 && c.maxTs > 0) { Object.entries(c.sim).forEach(([k, v]) => { if (!raidSimExpMap.has(k)) raidSimExpMap.set(k, v); }); raidSimExpMaxTs = Math.max(raidSimExpMaxTs, c.maxTs); raidSimExpFullAt = c.at; } }
                 const full = !raidSimExpFullAt || !(raidSimExpMaxTs > 0);
                 const j = await (await fetch(`${relayUrl}/attack-sim` + (full ? '' : `?since=${Math.max(0, raidSimExpMaxTs - 15 * 60 * 1000)}`))).json();
                 if (full) raidSimExpFullAt = Date.now();
@@ -8043,6 +8056,7 @@
                 const before = raidSimExpMap.size;
                 Object.entries((j && j.sim) || {}).forEach(([k, v]) => raidSimExpMap.set(k, v));
                 raidSimExpAt = Date.now();
+                if (raidSimExpMap.size !== before || full) raidSimExpSave();
                 if (raidSimExpMap.size !== before && typeof renderRaidLogQueryResult === 'function' && raidLogPanelShown()) renderRaidLogQueryResult();
             } catch (e) {} finally {
                 raidSimExpLoading = false;
@@ -8579,8 +8593,10 @@
             raidMissCtxLoading = true;
             try {
                 const relayUrl = (localStorage.getItem(RAID_RELAY_URL_KEY) || RAID_DEFAULT_RELAY_URL).replace(/\/$/, '');
-                const r = await fetch(`${relayUrl}/attack-context?since=${Date.parse(sa) || 0}`);
-                if (r.ok) { raidMissCtx = { sa, at: Date.now(), map: (await r.json()).ctx || {} }; raidMissCache = null; if (raidLogPanelShown()) renderRaidLogQueryResult(); }
+                /* 同一場：只抓上次之後新增的（往前多留 10 分鐘重疊），不用每 2 分鐘整場重抓（每次約 0.5MB） */
+                const same = raidMissCtx.sa === sa && raidMissCtx.at > 0, fetchedAt = Date.now();
+                const r = await fetch(`${relayUrl}/attack-context?since=${same ? raidMissCtx.at - 10 * 60 * 1000 : (Date.parse(sa) || 0)}`);
+                if (r.ok) { const got = (await r.json()).ctx || {}; raidMissCtx = { sa, at: fetchedAt, map: same ? Object.assign(raidMissCtx.map, got) : got }; raidMissCache = null; if (raidLogPanelShown()) renderRaidLogQueryResult(); }
             } catch (e) {} finally { raidMissCtxLoading = false; }
         }
         let raidMissCache = null;
@@ -17171,9 +17187,14 @@
                 try { const c = JSON.parse(localStorage.getItem(TC_SEED_KEY)); if (c && c.seed && raidSeedCovers(c.seed, at) && Date.now() - c.at < 6 * 3600 * 1000) return c.seed; } catch (e) {}
             }
             const relayUrl = (localStorage.getItem(RAID_RELAY_URL_KEY) || RAID_DEFAULT_RELAY_URL).replace(/\/$/, '');
+            /* 每週的 seed 存在手機：已經過期的那週不會再變，永遠用存的；這週的 6 小時內不重抓（每次打開網頁省約 0.2MB） */
+            const sc = (await ncGet('seeds')) || [];
+            const hit = sc.find(x => x && x.seed && raidSeedCovers(x.seed, at) && (Date.parse(x.seed.expire_at || '') < Date.now() || Date.now() - x.at < 6 * 3600 * 1000));
+            if (hit) { if (auto) { try { localStorage.setItem(TC_SEED_KEY, JSON.stringify({ at: hit.at, seed: hit.seed })); } catch (e) {} } return hit.seed; }
             const r = await fetch(`${relayUrl}/raid-seed?at=${encodeURIComponent(at)}`);
             const seed = r.ok ? (await r.json()).seed : null;
             if (auto && seed) { try { localStorage.setItem(TC_SEED_KEY, JSON.stringify({ at: Date.now(), seed })); } catch (e) {} }
+            if (seed) ncPut('seeds', [{ at: Date.now(), seed }, ...sc.filter(x => x && x.seed && x.seed.valid_from !== seed.valid_from)].slice(0, 8));
             return seed;
         }
         async function ticketSeedUpload(file) {

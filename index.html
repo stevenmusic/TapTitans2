@@ -7509,7 +7509,7 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_VER = 122;
+        const RAID_RECO_VER = 123;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -15069,7 +15069,7 @@
         /* 部位血量權重（使用者 12/4 定的規則）：挑牌組、挑打哪個部位時，價值＝傷害 ×（1 ＋ 權重 × 這組打的部位佔能打部位總剩血的比例）。
            例：權重 0.5，頭佔 90%、四肢佔 10%：打頭 100M → 145M；打四肢 140M → 147M → 還是打四肢。頭 50%、肚 30%、四肢 20% → 頭 +25%、肚 +15%、四肢 +10%。
            一組打好幾個部位：比例是傷害分到的那幾個部位的平均。比例照現在的剩血算（動態平衡）。只影響「挑」，顯示的應打還是實際傷害 */
-        const RAID_SIM_PART_W = window.RAID_SIM_PART_W_OFF ? 0 : 0.5;   // RAID_SIM_PART_W_OFF：檢查工具比較用
+        const RAID_SIM_PART_W = window.RAID_SIM_PART_W_OFF ? 0 : 0.1;   // RAID_SIM_PART_W_OFF：檢查工具比較用
         function raidSimPartShareW(env, tg) {
             if (!RAID_SIM_PART_W || !env || !env.hp || !tg || !tg.length) return 1;
             const open = (env.open || Object.keys(env.hp)).filter(k => (env.hp[k] || 0) > 0), sum = open.reduce((t, k) => t + env.hp[k], 0); if (!(sum > 0)) return 1;
@@ -15911,7 +15911,8 @@
                 if (raidSimBaseLevel(v.raw, 'CrushingVoid') > 0 && !ci.used.has('CrushingVoid')) voidLeft++;
                 if (raidSimBaseLevel(v.raw, 'FinisherAttack') > 0 && !ci.used.has('FinisherAttack')) finLeft++;
             });
-            return { burstShare: L.length > 30 ? (cat.Burst || 0) / allDmg : 0.75, affShare: L.length > 30 ? (cat.Affliction || 0) / allDmg : 0.2, voidLeft, finLeft, voidDmg: avgWith('CrushingVoid'), finDmg: avgWith('FinisherAttack') };
+            const bodyDmg = L.reduce((t, a) => t + (a.parts || []).reduce((u, pp) => u + (pp.layer === 'body' ? (Number(pp.damage) || 0) : 0), 0), 0);
+            return { bodyShare: L.length > 30 ? Math.max(0.3, bodyDmg / allDmg) : 0.6, burstShare: L.length > 30 ? (cat.Burst || 0) / allDmg : 0.75, affShare: L.length > 30 ? (cat.Affliction || 0) / allDmg : 0.2, voidLeft, finLeft, voidDmg: avgWith('CrushingVoid'), finDmg: avgWith('FinisherAttack') };
         }
         // 挑牌組時就照打王階段：打優先部位（掉不到容忍值）的組照打優先部位的傷害比；打不到或會掉太多的組價值 ×(1−容忍值)。顯示的應打不變
         function raidAvoidAdj(pool, ph, env) {
@@ -16012,11 +16013,11 @@
             const finOK = raidFinViable().ok;   // 凱旋行軍要 6 骨架＋一個留著打的部位（禁打最多 1 個），而且清完其他部位時最厚的部位還剩夠打的血
             const big = finOK ? open.slice().sort((a, b) => hpQ(b) - hpQ(a))[0] || null : null;
             const reserve = big ? g.finLeft * g.finDmg : 0;
-            const cu = env.curse && (env.curse.type === 'Burst' || env.curse.type === 'Afflicted') ? env.curse : null;
+            const cu = env.curse && (env.curse.type === 'Burst' || env.curse.type === 'Afflicted' || env.curse.type === 'Body') ? env.curse : null;   // 肉體詛咒（每個詛咒甲 肉體傷害 −6%）也要先拆詛咒甲
             const cursed = cu ? armor.filter(k => B[k].cursed) : [];
             const lbl = (k) => raidPartLabel(k), M = (x) => formatNumAlwaysM(x);
             if (cursed.length) {
-                const share = cu.type === 'Burst' ? g.burstShare : g.affShare;
+                const share = cu.type === 'Burst' ? g.burstShare : cu.type === 'Body' ? g.bodyShare : g.affShare;   /* 肉體詛咒：之後打在肉體的傷害都被扣，比例用這場打在肉體的傷害佔比（至少 3 成） */
                 const tol = Math.min(0.15, 2 * (cu.per || 0.06) * share);
                 const order = cursed.slice().sort((a, b) => armorQ(a) - armorQ(b));
                 return { phase: 1, order, ok: (k) => cursed.includes(k), tol, big, reserve, g, line: `拆詛咒甲：先打${order.map(lbl).join('→')}（剩血少的先拆）` };

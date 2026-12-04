@@ -203,7 +203,7 @@
 沒有這張卡=Doesn't own this card
 浮動小工具=Floating widget
 小窗=Popup
-部位血量（拖這裡移動）=Part HP (drag)
+部位血量（按住拖動）=Part HP (drag)
 目前沒有突襲資料=No raid data
 照即時資料=From live data
 狀態變了：=State changed:

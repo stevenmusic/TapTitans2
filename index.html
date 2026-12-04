@@ -7509,7 +7509,7 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_VER = 120;
+        const RAID_RECO_VER = 121;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -15066,6 +15066,16 @@
                 : env.strategy === 'clear' ? `平均打完其他部位，最後用凱旋行軍打${big}（${big}佔 ${Math.round(env.bigShare * 100)}%）` : '照各部位血量平均打';
             return `<div style="font-size:12px; font-weight:800; color:#6b5a4a; text-align:center; margin:0 0 4px;">${t}</div>`;
         }
+        /* 部位血量權重（使用者 12/4 定的規則）：挑牌組、挑打哪個部位時，價值＝傷害 ×（1 ＋ 權重 × 這組打的部位佔能打部位總剩血的比例）。
+           例：權重 0.5，頭佔 90%、四肢佔 10%：打頭 100M → 145M；打四肢 140M → 147M → 還是打四肢。頭 50%、肚 30%、四肢 20% → 頭 +25%、肚 +15%、四肢 +10%。
+           一組打好幾個部位：比例是那幾個部位加起來（全部位＝100%）。比例照現在的剩血算（動態平衡）。只影響「挑」，顯示的應打還是實際傷害 */
+        const RAID_SIM_PART_W = window.RAID_SIM_PART_W_OFF ? 0 : 0.5;   // RAID_SIM_PART_W_OFF：檢查工具比較用
+        function raidSimPartShareW(env, tg) {
+            if (!RAID_SIM_PART_W || !env || !env.hp || !tg || !tg.length) return 1;
+            const open = (env.open || Object.keys(env.hp)).filter(k => (env.hp[k] || 0) > 0), sum = open.reduce((t, k) => t + env.hp[k], 0); if (!(sum > 0)) return 1;
+            const sh = Math.min(1, tg.reduce((t, k) => t + (open.includes(k) ? env.hp[k] : 0), 0) / sum);
+            return 1 + RAID_SIM_PART_W * sh;
+        }
         const RAID_SIM_OVERFLOW = 0.3;   // 超過份額的傷害還算 3 成價值（份額是軟的：不會為了份額把一組牌硬改到很差的打法）
         function raidSimBudgets(env, T) {
             const open = (env.open || Object.keys(env.hp)).filter(k => env.hp[k] > 0);
@@ -15104,7 +15114,7 @@
                 // 只能換到每張卡都打得到的部位（例如破碎本能只能打頭、肚子）
                 const partOk = () => true;   /* 不寫死卡片能打哪裡：換部位時傷害交給模擬器算 */
                 let best = null;
-                alts.filter(a => a.tg.join() === o.tg.join() || a.tg.every(partOk)).forEach(a => { const est = a.raw * scale, v = capOf(a.tg, est), isCur = a.tg.join() === o.tg.join();
+                alts.filter(a => a.tg.join() === o.tg.join() || a.tg.every(partOk)).forEach(a => { const est = a.raw * scale, v = capOf(a.tg, est) * raidSimPartShareW(env, a.tg), isCur = a.tg.join() === o.tg.join();   // 部位血量權重
                     if (!best || v > best.v * 1.02 || (isCur && v >= best.v * 0.98)) best = { a, est, v }; });   // 差 2% 內維持原本的打法
                 if (!best) return;
                 const f = raw0 > 0 ? best.est / raw0 : 1;
@@ -16461,6 +16471,16 @@
                     const a = o.alts.filter(x => x.tg.length <= 2).map(x => ({ x, v: Math.min(x.raw * sc, x.tg.reduce((t, k) => t + (hpL[k] != null ? hpL[k] : Infinity), 0)) })).sort((p1, p2) => p2.v - p1.v)[0]; if (!a || !(a.v > 0)) return;
                     const cap = a.x.tg.reduce((t, k) => t + (hpL[k] || 0), 0);
                     add.push({ ...o, tg: a.x.tg, plan: a.x.plan, raw: a.x.raw * sc, avg: a.v, cap: cap > 0 ? cap : undefined, final: false, lo: undefined, hi: undefined, q25: undefined, q75: undefined, _single: true }); });
+                add.forEach(x => pool.push(x)); }
+            /* 部位血量權重：同一組換打別的部位，加權後比較高的，也放一個那個打法的版本進來比（挑中再補精算） */
+            if (RAID_SIM_PART_W && env && env.hp && !pool._wDone) { pool._wDone = true; const hpL = env.hp, add = [];
+                pool.forEach(o => { if (!o || o._single || o._wvar || !(o.alts && o.alts.length > 1)) return; const curA = o.alts.find(a => a.tg.join() === (o.tg || []).join()); const sc = curA && curA.raw > 0 ? (o.raw || o.avg) / curA.raw : 1;
+                    const cv = (a) => { const per = a.raw * sc / a.tg.length; return a.tg.reduce((t, k) => t + Math.min(per, hpL[k] != null ? hpL[k] : Infinity), 0); };
+                    const base = Math.min(o.avg, o.cap || Infinity) * raidSimPartShareW(env, o.tg);
+                    const b = o.alts.filter(a => a.tg.join() !== (o.tg || []).join() && !(multi({ ...o, tg: a.tg }) && !multi(o))).map(a => ({ a, v: cv(a), w: cv(a) * raidSimPartShareW(env, a.tg) })).sort((x, y) => y.w - x.w)[0];
+                    if (!b || !(b.v > 0) || b.w <= base * 1.005) return;
+                    const cap = b.a.tg.reduce((t, k) => t + (hpL[k] || 0), 0);
+                    add.push({ ...o, tg: b.a.tg, plan: b.a.plan, raw: b.a.raw * sc, avg: b.v, cap: cap > 0 ? cap : undefined, final: false, lo: undefined, hi: undefined, q25: undefined, q75: undefined, _wvar: true }); });
                 add.forEach(x => pool.push(x)); }   // noFin：只拿來比合計（瘋狂、晨星各種搭配），不補跑 100 次
             // 挑牌組時就照部位份額算價值：只打得到小部位的牌組，價值只算到那些部位分到的份額（份額＝這幾刀的傷害照能打部位剩下血量的比例，多 3 成彈性），
             // 這樣會優先挑打得到血多部位（例如頭）的牌組，之後 raidSimDeplete 再照份額分配部位
@@ -16479,7 +16499,7 @@
             const valMemo = new Map();   // 同一組的價值只算一次（搜尋時會被問上百萬次）；補精算後物件換新，自然重算
             let popStr = 0; const usesM0 = raidDeckUsesMap(), popMemo = new Map();
             const popW = (o) => { if (!popStr) return 1; const k = o.cards.slice().sort().join('+') + '|' + popStr; let w = popMemo.get(k); if (w === undefined) { w = raidUseW(o.cards, usesM0, popStr); popMemo.set(k, w); } return w; };
-            const val = (o) => { let v = valMemo.get(o); if (v === undefined) { v = budVal(o) * raidSimDeckFactor(o.cards) * (o.selW || 1); valMemo.set(o, v); } return popStr ? v * popW(o) : v; };   // selW：打王階段的挑選權重（沒打優先部位的組打折）
+            const val = (o) => { let v = valMemo.get(o); if (v === undefined) { v = budVal(o) * raidSimDeckFactor(o.cards) * (o.selW || 1) * raidSimPartShareW(env, o.tg); valMemo.set(o, v); } return popStr ? v * popW(o) : v; };   // selW：打王階段的挑選權重（沒打優先部位的組打折）
             pool.sort((a, b) => val(b) - val(a));
             // 搜尋：先求組數最多，再求加總最高（依傷害排序，剩下的格子最多再加 現在這組 × 剩餘組數，超不過目前最佳就剪掉）
             let best = [], bestSum = -1, steps = 0, poolD = pool, pre = [0];
@@ -16487,7 +16507,7 @@
             // 傷害效率：6 組合計，每個部位最多只算到它剩下的血（好幾組打同一個快沒血的部位，多的打不出來）
             const left = env && env.hp ? { ...env.hp } : null;
             const take = (o) => { if (!left) return { g: val(o), d: null }; const tg = o.tg && o.tg.length ? o.tg : []; const per = (o.raw || o.avg || 0) * raidSimDeckFactor(o.cards) * (o.selW || 1) * popW(o) / Math.max(1, tg.length); let g = 0; const d = {};
-                tg.forEach(k => { const u = Math.min(per, left[k] || 0); g += u; d[k] = u; left[k] = (left[k] || 0) - u; }); return { g, d }; };
+                tg.forEach(k => { const u = Math.min(per, left[k] || 0); g += u; d[k] = u; left[k] = (left[k] || 0) - u; }); return { g: g * raidSimPartShareW(env, tg), d }; };   // 部位血量權重
             const untake = (t) => { if (t.d) Object.entries(t.d).forEach(([k, u]) => { left[k] += u; }); };
             const dfs = (i, sum) => {
                 if (++steps > RAID_SIM_DFS_STEPS) return;

@@ -13794,7 +13794,7 @@
                         if (simPick && msRow) simPick = simPick.concat([msRow]);
                         if (split && simPick && simPick.length) raidSplitPlan.set(r.player, { boss: raidBossId(), n: n0, m: simPick.filter(x => !x.nextBoss).length });   // 記住這次排的「這隻王打幾組」，之後出刀照這個扣
                       }
-                      if (simPick && simPick.length && !quick) { const prevL = reuse ? raidRecoLast.get(r.player + raidRecoModeKey()) : null; raidRecoLast.set(r.player + raidRecoModeKey(), { at: Date.now(), sig: reuseSig, used: new Set(info.used || []), n: n0, rows: simPick, lv: { ...lvNow }, armorAt: Object.fromEntries(Object.entries(raidState.parts || {}).map(([k, x]) => [k, Math.max(0, Number(x.armor) || 0)])), hpAt: Object.fromEntries(Object.entries(raidState.parts || {}).map(([k, x]) => [k, Math.max(0, Number(x.armor) || 0) + Math.max(0, Number(x.body) || 0)])), ...(prevL ? { sig: prevL.sig, armorAt: prevL.armorAt, hpAt: prevL.hpAt, calcAt: prevL.calcAt || prevL.at } : { calcAt: Date.now() }) /* 沿用時保留真正算的那次的時間和盤面：2 分鐘從真的算的時候起算，之後跟算的那時候比 */ }); { const ent = raidRecoLast.get(r.player + raidRecoModeKey()); if (finBg && ent) setTimeout(() => raidRecoFinBgRun(r, finBg, ent, msRow, runKey, data, simFns).catch(() => {}), 0); if (runKey && ent) kvSet(runKey, { ...ent, used: [...(ent.used || [])], rows: (ent.rows || []).map(x => ({ ...x, simDmg: x.simDmg ? Object.fromEntries(Object.entries(x.simDmg).filter(([k2]) => !/^(alts|plansFull|by)$/.test(k2))) : x.simDmg })) }); }   /* 存到伺服器，別的裝置、無痕打開同狀態直接用 */ raidRecoLastSave(); }   // armorAt：算的時候每個部位剩的盔甲
+                      if (simPick && simPick.length && !quick) { const prevL = reuse ? raidRecoLast.get(r.player + raidRecoModeKey()) : null; raidRecoLast.set(r.player + raidRecoModeKey(), { at: Date.now(), sig: reuseSig, used: new Set(info.used || []), n: n0, rows: simPick, lv: { ...lvNow }, armorAt: Object.fromEntries(Object.entries(raidState.parts || {}).map(([k, x]) => [k, Math.max(0, Number(x.armor) || 0)])), hpAt: Object.fromEntries(Object.entries(raidState.parts || {}).map(([k, x]) => [k, Math.max(0, Number(x.armor) || 0) + Math.max(0, Number(x.body) || 0)])), ...(prevL ? { sig: prevL.sig, armorAt: prevL.armorAt, hpAt: prevL.hpAt, calcAt: prevL.calcAt || prevL.at } : { calcAt: Date.now() }) /* 沿用時保留真正算的那次的時間和盤面：2 分鐘從真的算的時候起算，之後跟算的那時候比 */ }); { const ent = raidRecoLast.get(r.player + raidRecoModeKey()); if (finBg && ent) { if (finBg.nP <= RAID_FIN_INLINE_N) { await raidRecoFinBgRun(r, finBg, ent, msRow, runKey, data, simFns, true).catch(() => {}); simPick = ent.rows; } else setTimeout(() => raidRecoFinBgRun(r, finBg, ent, msRow, runKey, data, simFns).catch(() => {}), 0); }   /* 剩 3 刀以內：凱旋行軍要不要留直接在推薦裡比完（刀數少很快），不然先顯示沒留凱旋的推薦、背景比完才換，容易看到沒留 */ if (runKey && ent) kvSet(runKey, { ...ent, used: [...(ent.used || [])], rows: (ent.rows || []).map(x => ({ ...x, simDmg: x.simDmg ? Object.fromEntries(Object.entries(x.simDmg).filter(([k2]) => !/^(alts|plansFull|by)$/.test(k2))) : x.simDmg })) }); }   /* 存到伺服器，別的裝置、無痕打開同狀態直接用 */ raidRecoLastSave(); }   // armorAt：算的時候每個部位剩的盔甲
                     } finally { if (!reuse && !quick) { raidRecoLogAdd({ p: r.player, ev: '算完', ms: Date.now() - recoT0 }); raidRecoLastDone.set(r.player, Date.now()); raidRecoOwnSig.set(r.player, sig0); } if (held) { held = false; raidRecoRelease(); } if (raidRecoProg.has(r.player)) raidRecoDoneAt.set(r.player, Date.now()); raidRecoProgDone(r.player); const w = (raidRecoDoneAt.get(r.player) || 0) + 250 - Date.now(); if (w > 0) await new Promise(res => setTimeout(res, w)); }
                     if (raidRecoGen.get(r.player) !== gen) return;   // 算的期間又重畫了：舊的結果不要蓋掉新的
                     if (simPick) { const seen = new Set(); simPick = simPick.filter(x => { const cs = x.rawCards || x.cards; if (cs.some(c => seen.has(c))) { raidRecoLogAdd({ p: r.player, ev: '少一組', why: '卡片重複被拿掉：' + cs.join('+') }); return false; } cs.forEach(c => seen.add(c)); return true; }); }   /* 被拿掉就記在 #recolog（這是前面挑牌有漏洞，要追） */   // 總檢查：卡片不能重複（外面加的凱旋行軍、下一隻王也算）
@@ -16348,7 +16348,8 @@
         const raidRecoFinBgBusy = new Set();
         /* 背景比凱旋行軍：凱旋組前 3 名都試（最強那組撞卡時，換一組合計可能更高），留一組凱旋＋其他刀重挑，合計比一般推薦高才換上。
            算完時推薦已經換了（他出刀、盤面變了）就丟掉 */
-        async function raidRecoFinBgRun(r, fb, ent, msRow, runKey, data, simFns) {
+        const RAID_FIN_INLINE_N = 3;
+        async function raidRecoFinBgRun(r, fb, ent, msRow, runKey, data, simFns, inline) {
             if (raidRecoFinBgBusy.has(r.player)) return; raidRecoFinBgBusy.add(r.player);
             try {
                 const F = await raidSimFinisherBest(r, fb.infoP, data).catch(() => null); if (!F) return;
@@ -16362,7 +16363,8 @@
                 const Fx = bestF.Fx; let rows = bestF.others.concat([{ cards: byPartOrderCards(Fx.cards), rawCards: Fx.cards, targets: [{ part: Fx.big, layer: 'body', cursed: false }], allParts: false, simDmg: Fx, finLater: true }]);
                 if (msRow) rows = rows.concat([msRow]);
                 ent.rows = rows; ent.at = Date.now();
-                raidRecoLogAdd({ p: r.player, ev: '凱旋', why: '背景比完：留一組凱旋行軍合計比較高，換上' });
+                raidRecoLogAdd({ p: r.player, ev: '凱旋', why: (inline ? '' : '背景') + '比完：留一組凱旋行軍合計比較高，換上' });
+                if (inline) return;
                 if (runKey) kvSet(runKey, { ...ent, used: [...(ent.used || [])], rows: rows.map(x => ({ ...x, simDmg: x.simDmg ? Object.fromEntries(Object.entries(x.simDmg).filter(([k]) => k !== 'alts')) : x.simDmg })) });
                 const r2 = (raidLogLastRanked || []).find(x => x && x.player === r.player); if (r2) raidLogRenderPlayerReco(r2);
             } finally { raidRecoFinBgBusy.delete(r.player); }

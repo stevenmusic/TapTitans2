@@ -12908,15 +12908,20 @@
         /* 手動重算（只重算這個帳號）：不沿用、不等 2 分鐘 */
         function raidRecoReload(name) { const r = (raidLogLastRanked || []).find(x => x && x.player === name); if (!r) return; raidRecoForce.add(name); raidRecoLastDone.delete(name); raidLogRecoOpen.add(name); raidRecoLogAdd({ p: name, ev: '手動重算' }); raidLogRenderPlayerReco(r); }
         /* 伺服器上這個帳號上次算好的推薦：先找這個版本，沒有再往前找 5 版。這個版本的也放進「上次的推薦」，讓 2 分鐘規則可以直接沿用 */
+        const raidRecoOldLoading = new Set();   // 正在跟伺服器拿上次推薦的玩家（框裡寫「載入上次的推薦…」，不寫計算中）
         async function raidRecoServerLast(r) {
+            raidRecoServerLast.why = '';
             if (!raidClanData) { await raidLoadClanData().catch(() => null); for (let i = 0; i < 40 && !raidClanData && raidClanDataLoading; i++) await new Promise(res => setTimeout(res, 300)); }
-            const k0 = raidRecoRunKey(r); if (!k0) return null;
+            const k0 = raidRecoRunKey(r); if (!k0) { raidRecoServerLast.why = raidClanData ? '沒有帳號代碼（或水晶模擬中）' : '帳號資料沒載到'; return null; }
             const vers = [0, 1, 2, 3, 4, 5].map(d => RAID_RECO_VER - d), keys = vers.map(v => k0.replace(`recorun_v${RAID_RECO_VER}_`, `recorun_v${v}_`));
-            const got = await kvGetMany(keys);
+            let got = await kvGetMany(keys, true);
+            if (got === null) { await new Promise(res => setTimeout(res, 1500)); got = await kvGetMany(keys, true); }   // 連線失敗：等一下再試一次
+            if (got === null) { raidRecoServerLast.why = '伺服器連不上'; return null; }
             for (let i = 0; i < keys.length; i++) { const rem = got[keys[i]]; if (rem && Array.isArray(rem.rows) && rem.rows.length) {
                 const ent = { ...rem, used: new Set(rem.used || []), calcAt: rem.calcAt || rem.at };
                 const lk = r.player + raidRecoModeKey(); if (vers[i] === RAID_RECO_VER && !raidRecoLast.has(lk)) raidRecoLast.set(lk, ent);
                 return { ver: vers[i], rows: rem.rows }; } }
+            raidRecoServerLast.why = '伺服器上沒有這個帳號最近 6 版的推薦';
             return null;
         }
         function raidRecoReloadBtnHtml(r) { return `<button data-p="${escapeHtml(r.player)}" onclick="event.stopPropagation(); raidRecoReload(this.dataset.p)" title="重新計算這個帳號的推薦" style="flex-shrink:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px; padding:2px 4px; border:none; border-radius:7px; background:none; cursor:pointer; font-family:inherit; color:#8a5a2a;"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg><span style="font-size:10px; font-weight:800;">重算</span></button>`; }
@@ -13517,7 +13522,7 @@
                 const box = raidLogRecoBox(r.player);
                 if (box) box.style.display = 'block';
                 if (box && !box.innerHTML.trim()) { const pg = raidRecoProg.get(r.player);
-                    box.innerHTML = raidRecoStaleHtml(r.player, pg && pg.shown) || raidRecoWrap(r, `<div style="font-size:12px; color:#5a4a3a;">計算中 ${Math.max(1, pg ? pg.shown : 1)}%</div>`); }
+                    box.innerHTML = raidRecoStaleHtml(r.player, pg && pg.shown) || raidRecoWrap(r, raidRecoOldLoading.has(r.player) ? '<div style="font-size:12px; color:#5a4a3a;">載入上次的推薦…</div>' : `<div style="font-size:12px; color:#5a4a3a;">計算中 ${Math.max(1, pg ? pg.shown : 1)}%</div>`); }
                 return;
             }
             const me = { sig, pending: false }; raidRecoBusy.set(r.player, me);
@@ -13525,8 +13530,9 @@
                標「快速估算・完整計算中」，接著照原本的完整算法算，算完自動換掉 */
             /* 這支手機什麼都沒有（無痕、換裝置、第一次開）：先拿伺服器上這個帳號上次算好的推薦（不管多久以前、哪個版本）畫出來，標「上次的推薦」，
                再照規則決定要不要重算（2 分鐘內、部位層別沒變就直接沿用，不重算） */
-            if (!raidLogRecoHtml.get(r.player) && !raidLogRecoStale.get(r.player)) { try { const old = await raidRecoServerLast(r);
-                if (old && !raidLogRecoHtml.get(r.player) && !raidLogRecoStale.get(r.player)) { raidRecoLogAdd({ p: r.player, ev: '先顯示上次', why: `伺服器 v${old.ver}` }); await raidLogRenderPlayerRecoRun(r, 'old', old.rows); } } catch (e) { console.error('reco old', e); } }
+            if (!raidLogRecoHtml.get(r.player) && !raidLogRecoStale.get(r.player)) { raidRecoOldLoading.add(r.player); { const bx = raidLogRecoBox(r.player); if (bx) { bx.style.display = 'block'; bx.innerHTML = raidRecoWrap(r, '<div style="font-size:12px; color:#5a4a3a;">載入上次的推薦…</div>'); } }
+              try { const old = await raidRecoServerLast(r); if (!old) raidRecoLogAdd({ p: r.player, ev: '沒有上次', why: raidRecoServerLast.why || '' });
+                if (old && !raidLogRecoHtml.get(r.player) && !raidLogRecoStale.get(r.player)) { raidRecoLogAdd({ p: r.player, ev: '先顯示上次', why: `伺服器 v${old.ver}` }); await raidLogRenderPlayerRecoRun(r, 'old', old.rows); } } catch (e) { console.error('reco old', e); raidRecoLogAdd({ p: r.player, ev: '沒有上次', why: '出錯：' + (e && e.message || e) }); } finally { raidRecoOldLoading.delete(r.player); } }
             if (!raidLogRecoHtml.get(r.player) && !raidLogRecoStale.get(r.player) && RAID_RECO_QUICK_ON) { try { await raidLogRenderPlayerRecoRun(r, true); } catch (e) { console.error('quick reco', e); } }
             try { return await raidLogRenderPlayerRecoRun(r); }
             finally {
@@ -13978,18 +13984,18 @@
         // 首頁推薦：照目前部位狀態，用標準玩家模擬出卡片不重複、加總最高的 6 組（部位狀態沒變就用上次算好的）
         // 伺服器上的通用暫存（/kv）：存什麼由網頁決定，推薦牌組是其中一項；之後要存別的資料只要換個名稱，不用改伺服器
         // 一次拿多個名稱（伺服器一次最多 50 個）：回傳 { 名稱: data }
-        async function kvGetMany(keys) {
-            const out = {};
+        async function kvGetMany(keys, nullOnFail) {
+            const out = {}; let fail = false;
             for (let i = 0; i < keys.length; i += 50) {
                 try {
                     const base = (localStorage.getItem(RAID_RELAY_URL_KEY) || RAID_DEFAULT_RELAY_URL).replace(/\/$/, '');
                     const r = await fetch(`${base}/kv?keys=${keys.slice(i, i + 50).map(encodeURIComponent).join(',')}`, { cache: 'no-store' });
-                    if (!r.ok) continue;
+                    if (!r.ok) { fail = true; continue; }
                     const items = ((await r.json()) || {}).items || {};
                     Object.entries(items).forEach(([k, v]) => { if (v && v.data != null) out[k] = v.data; });
-                } catch (e) {}
+                } catch (e) { fail = true; }
             }
-            return out;
+            return nullOnFail && fail ? null : out;   // nullOnFail：連線失敗回傳 null（跟「伺服器上沒有」分開）
         }
         // 玩家推薦先拿好：攻擊紀錄出現在畫面上時，一次把所有人的推薦從伺服器拿下來放在手機上（最多每分鐘一次），點下去直接用
         const raidRecoKvMem = new Map();   // 伺服器暫存名稱 -> { sig, rows }

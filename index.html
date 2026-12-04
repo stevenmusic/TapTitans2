@@ -15284,15 +15284,19 @@
                 /* 晨星組不只試最強的一組：最強那組的卡常跟別組撞（例：晨星＋爆擊增強＋爆擊次數 vs 爆擊增強＋爆擊次數＋虛弱），前 8 名都試，取合計最高（跟瘋狂無效一樣） */
                 /* 晨星組各種搭配同時算，再照原本順序取合計最高 */
                 const mres = await Promise.all((info.msCand.alts && info.msCand.alts.length ? info.msCand.alts : [info.msCand]).map(async (Mc) => {
-                    if (reservedO().some(o => o.cards.some(c => Mc.cards.includes(c))) || Mc.cards.some(c => used.has(c))) return null;   // 晨星組的卡這次不能用（例如凱旋行軍那組已經拿走）
-                    const resC = new Set(reservedO().flatMap(o => o.cards)), rest = (poolAll || []).filter(o => o && !o.cards.some(c => Mc.cards.includes(c) || resC.has(c)));   /* 也要避開已經保留的組（瘋狂無效）的卡：不然挑出來跟瘋狂組撞卡，最後總檢查會把一組整個拿掉，少一組 */
-                    const others = pick0.length > 1 ? await raidSimPickPool(P, env, me, rest, pick0.length - 1, false, true, voidO ? 0 : RAID_SIM_ALLPART_MAX) : [];
-                    if (others.length !== pick0.length - 1) return null;
-                    return { sm: wvM(Mc) + sumA(others), Mc, others, decks: [Mc].concat(others) }; }));
+                    /* 晨星組裡有瘋狂無效、而且已經保留了一組瘋狂：可以把那組瘋狂換成這組（晨星＋瘋狂同一組），空出來的一刀再挑一組 */
+                    const vIn = !!(voidO && Mc.cards.includes(VOID)), resL = vIn ? [] : reservedO();
+                    if (resL.some(o => o.cards.some(c => Mc.cards.includes(c))) || Mc.cards.some(c => used.has(c))) return null;   // 晨星組的卡這次不能用（例如凱旋行軍那組已經拿走）
+                    const resC = new Set(resL.flatMap(o => o.cards)), rest = (poolAll || []).filter(o => o && !o.cards.some(c => Mc.cards.includes(c) || resC.has(c)));   /* 也要避開已經保留的組（瘋狂無效）的卡：不然挑出來跟瘋狂組撞卡，最後總檢查會把一組整個拿掉，少一組 */
+                    const kO = vIn ? pick0.length : pick0.length - 1;
+                    const others = kO > 0 ? await raidSimPickPool(P, env, me, rest, kO, false, true, voidO && !vIn ? 0 : RAID_SIM_ALLPART_MAX) : [];
+                    if (others.length !== kO) return null;
+                    return { sm: wvM(Mc) + sumA(others) + (voidO && !vIn ? wvM(voidO) : 0), Mc, others, vIn, decks: [Mc].concat(others) }; }));   // 合計都含瘋狂那組（換掉瘋狂的不含），才比得公平
                 const mfin = [];   /* 留晨星組的各種搭配＋不留，合計差不到 1% 的挑常打的 */
-                const chM = raidPopChoose(mres.concat([{ sm: base0, decks: pick0, base: true }])); if (chM && !chM.base) bestM = chM;
-                mfin.forEach(x => { if (x && x.sm >= base0 && (!bestM || x.sm > bestM.sm)) bestM = x; });
-                if (bestM) { pick0 = bestM.others; msO = bestM.Mc; }
+                const baseV = base0 + (voidO ? wvM(voidO) : 0);
+                const chM = raidPopChoose(mres.concat([{ sm: baseV, decks: pick0, base: true }])); if (chM && !chM.base) bestM = chM;
+                mfin.forEach(x => { if (x && x.sm >= baseV && (!bestM || x.sm > bestM.sm)) bestM = x; });
+                if (bestM) { pick0 = bestM.others; msO = bestM.Mc; if (bestM.vIn) voidO = null; }   // 晨星＋瘋狂同一組：原本保留的瘋狂組拿掉
             }
             if (progress) progress('計算中 92%');   // 挑好了：接著換打法、扣部位剩血
             const phaseNow = phaseK;

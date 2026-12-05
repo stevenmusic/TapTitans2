@@ -16723,12 +16723,61 @@
             });
             return out;
         }
+        /* 公會總覽「均傷成長」：10/05 起每場每人的均傷（總傷 ÷ 刀數），近 3 場平均 ÷ 最早 3 場平均 − 1。
+           打完的場次不會再變，每場只抓一次、算成每人 [刀數, 均傷] 存在這台瀏覽器；還在打的那場不算。
+           直接跟伺服器要那場的攻擊紀錄，不放進攻擊紀錄的快取和備份（只讀，不影響收攻擊紀錄） */
+        const RAID_GROWTH_FROM = '2026-10-05', RAID_GROWTH_KEY = 'tt2_sess_avg_v1', RAID_GROWTH_MIN = 6;
+        let raidGrowthSess = (() => { try { const v = JSON.parse(localStorage.getItem(RAID_GROWTH_KEY)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } })();
+        let raidGrowthBusy = null;
+        function raidGrowthDone() {
+            const ss = (serverSessionsSummary || []).filter(x => x && x.startedAt >= RAID_GROWTH_FROM && x.startedAt.slice(0, 10) >= RAID_GROWTH_FROM);
+            const top = (serverSessionsSummary || [])[0];
+            const liveOk = top && raidLiveInfo && raidLiveInfo.startedAt === top.startedAt && raidLiveInfo.ended;
+            return ss.filter(x => x !== top || liveOk).map(x => x.startedAt).sort();
+        }
+        function raidGrowthPrep() {
+            if (raidGrowthBusy) return raidGrowthBusy;
+            const need = raidGrowthDone().filter(s => !raidGrowthSess[s]);
+            if (!need.length || raidLogDemoActive) return Promise.resolve(false);
+            raidGrowthBusy = (async () => {
+                const relayUrl = (localStorage.getItem(RAID_RELAY_URL_KEY) || RAID_DEFAULT_RELAY_URL).replace(/\/$/, '');
+                let added = false;
+                for (const s of need) {
+                    try {
+                        let atks = sessionAttacksCache.get(s);
+                        if (!atks) { const resp = await fetch(`${relayUrl}/full-attack-log?session=${encodeURIComponent(s)}`); if (!resp.ok) continue; const d = await resp.json(); atks = Array.isArray(d.attacks) ? d.attacks : []; }
+                        const per = {};
+                        atks.forEach(a => { if (!a || a.placeholder || !(a.totalDamage > 0)) return; const k = a.playerCode || a.player; const o = per[k] = per[k] || [0, 0]; o[0]++; o[1] += a.totalDamage; });
+                        if (!Object.keys(per).length) continue;
+                        raidGrowthSess[s] = Object.fromEntries(Object.entries(per).map(([k, o]) => [k, [o[0], Math.round(o[1] / o[0])]]));
+                        added = true;
+                    } catch (e) {}
+                }
+                if (added) try { localStorage.setItem(RAID_GROWTH_KEY, JSON.stringify(raidGrowthSess)); } catch (e) {}
+                return added;
+            })().finally(() => { raidGrowthBusy = null; });
+            return raidGrowthBusy;
+        }
+        function raidGrowthMap() {
+            const ss = raidGrowthDone().filter(s => raidGrowthSess[s]), map = new Map();
+            if (ss.length < RAID_GROWTH_MIN) return { map, guild: null };
+            const avg = (a) => a.reduce((x, y) => x + y, 0) / a.length;
+            const med = (a) => { a = a.slice().sort((x, y) => x - y); const n = a.length; return n % 2 ? a[(n - 1) / 2] : (a[n / 2 - 1] + a[n / 2]) / 2; };
+            const meds = ss.map(s => med(Object.values(raidGrowthSess[s]).map(x => x[1])));
+            const guild = avg(meds.slice(-3)) / avg(meds.slice(0, 3)) - 1;
+            const by = {};
+            ss.forEach(s => Object.entries(raidGrowthSess[s]).forEach(([c, x]) => (by[c] = by[c] || []).push(x[1])));
+            Object.entries(by).forEach(([c, v]) => { if (v.length >= RAID_GROWTH_MIN) map.set(c, { g: avg(v.slice(-3)) / avg(v.slice(0, 3)) - 1, last: avg(v.slice(-3)), n: v.length }); });
+            return { map, guild, from: ss[0] };
+        }
+        const RAID_GUILD_EXP_SHOW = false;   // 「期望均傷」欄先藏起來，改顯示均傷成長
         function raidAccountSortBy(key) { raidAccountSort = key; if (document.getElementById('cardlv-guild')) cardLevelsGuild(); }
         function raidAccountGuildHtml() {
             if (!raidClanData) return '';
             const med = raidAccountNecroMedian();
             const exp = raidExpectedByCode();
             const nx = raidNecroNextMap();
+            const gr = raidGrowthMap();
             // 點欄名就照那一欄從高到低排（預設死靈熊）
             const sortVal = {
                 necro: (a) => a.necroLv,
@@ -16738,6 +16787,7 @@
                 soul: (a) => Number(a.p.titan_souls) || 0,
                 nx: (a) => { const x = nx.get(a.p.player_code); return x ? -Math.max(0, x.gap) : -1e9; },   // 差越少排越前面
                 exp: (a) => { const e = exp.get(a.p.player_code); return e ? e.expected : -1; },
+                dmg: (a) => { const x = gr.map.get(a.p.player_code); return x ? x.g : -1e9; },
             };
             const sk = sortVal[raidAccountSort] ? raidAccountSort : 'necro';
             const list = [...raidClanData.byCode.values()].map(v => raidAccountSummary(v)).sort((x, y) => sortVal[sk](y) - sortVal[sk](x));
@@ -16747,8 +16797,9 @@
             const g7 = list.map(a => raidNecroGrowth7(a.p.player_code)).find(Boolean);
             const g7Head = !g7 || g7.days >= 7 ? '7天' : `${g7.from.slice(5).replace('-', '/')}起`;
             return `<div style="margin-top:4px; font-size:12.5px; font-weight:800; color:#5a3a2a;">帳號資料（官方，每 12 小時更新）${raidClanData.at ? `<span style="font-weight:700; color:#8a7a6a; font-size:12px;">　最後更新 ${(() => { const d = new Date(raidClanData.at); const z = (n) => String(n).padStart(2, '0'); return `${d.getMonth() + 1}/${d.getDate()} ${z(d.getHours())}:${z(d.getMinutes())}`; })()}</span>` : ''}</div>
-                <div style="overflow-x:auto;"><table style="width:100%; border-collapse:collapse;"><tr><th style="padding:4px 3px; font-size:12px; color:#8a7a6a; text-align:left;">玩家</th>${th('死靈熊', 'necro')}${th(g7Head, 'grow')}${RAID_NECRO_NEXT_SHOW ? th('下一階', 'nx') : ''}${th('突襲', 'raid')}${th('卡片', 'card')}${th('靈魂', 'soul')}${th('期望均傷', 'exp')}</tr>
-                ${list.map((a, i) => `<tr style="border-top:${i > 0 && i % 10 === 0 ? '2px solid #c9a876' : '1px solid #f0e6d4'}; cursor:pointer;" onclick="cardLevelsTab('me'); cardLevelsShow(${escapeHtml(JSON.stringify(a.p.name)).replace(/"/g, '&quot;')})"><td style="padding:3px 3px; font-size:14px; white-space:nowrap;" title="${escapeHtml(a.p.name)}">${escapeHtml(raidShortName(a.p.name))}</td>${td(a.necroLv, a.necroLv < med / 2 ? 'color:#c0392b; font-weight:800;' : 'font-weight:700;')}${(() => { const g = raidNecroGrowth7(a.p.player_code); return g ? td(g.gain > 0 ? '+' + g.gain : '0', g.gain > 0 ? 'color:#2e7d32; font-weight:700;' : 'color:#c0392b; font-weight:800;') : td('—', 'color:#857a6b;'); })()}${!RAID_NECRO_NEXT_SHOW ? '' : (() => { const x = nx.get(a.p.player_code); if (!x) return td('最高', 'color:#857a6b;'); return td(x.gap > 0 ? `差 ${x.gap} 等` : '可點', x.gap > 0 ? 'font-weight:700;' : 'color:#d35400; font-weight:800;') .replace('</td>', `<div style="font-size:12px; color:#2e7d32;">+${(x.gain * 100).toFixed(1)}%</div></td>`); })()}${td(a.p.player_raid_level)}${td(a.p.total_card_level)}${(() => { const n = Number(a.p.titan_souls) || 0; return td(n >= 10000 ? Math.round(n / 1000) + 'k' : (n / 1000).toFixed(1) + 'k', 'color:#6a5a4a;'); })()}${(() => { const e = exp.get(a.p.player_code); if (!e) return td('—'); const low = e.actual && e.actual < e.expected * RAID_LOG_OVERALL_LOW; return td(escapeHtml(formatNumAlwaysM(e.expected)) + (e.actual ? `<div style="font-size:12px; color:${low ? '#d35400' : '#857a6b'}; font-weight:${low ? 800 : 400};">實際 ${Math.round(e.actual / e.expected * 100)}%</div>` : '')); })()}</tr>`).join('')}</table></div>`;
+                <div style="overflow-x:auto;"><table style="width:100%; border-collapse:collapse;"><tr><th style="padding:4px 3px; font-size:12px; color:#8a7a6a; text-align:left;">玩家</th>${th('死靈熊', 'necro')}${th(g7Head, 'grow')}${RAID_NECRO_NEXT_SHOW ? th('下一階', 'nx') : ''}${th('突襲', 'raid')}${th('卡片', 'card')}${th('靈魂', 'soul')}${RAID_GUILD_EXP_SHOW ? th('期望均傷', 'exp') : ''}${th('均傷成長', 'dmg')}</tr>
+                ${list.map((a, i) => `<tr style="border-top:${i > 0 && i % 10 === 0 ? '2px solid #c9a876' : '1px solid #f0e6d4'}; cursor:pointer;" onclick="cardLevelsTab('me'); cardLevelsShow(${escapeHtml(JSON.stringify(a.p.name)).replace(/"/g, '&quot;')})"><td style="padding:3px 3px; font-size:14px; white-space:nowrap;" title="${escapeHtml(a.p.name)}">${escapeHtml(raidShortName(a.p.name))}</td>${td(a.necroLv, a.necroLv < med / 2 ? 'color:#c0392b; font-weight:800;' : 'font-weight:700;')}${(() => { const g = raidNecroGrowth7(a.p.player_code); return g ? td(g.gain > 0 ? '+' + g.gain : '0', g.gain > 0 ? 'color:#2e7d32; font-weight:700;' : 'color:#c0392b; font-weight:800;') : td('—', 'color:#857a6b;'); })()}${!RAID_NECRO_NEXT_SHOW ? '' : (() => { const x = nx.get(a.p.player_code); if (!x) return td('最高', 'color:#857a6b;'); return td(x.gap > 0 ? `差 ${x.gap} 等` : '可點', x.gap > 0 ? 'font-weight:700;' : 'color:#d35400; font-weight:800;') .replace('</td>', `<div style="font-size:12px; color:#2e7d32;">+${(x.gain * 100).toFixed(1)}%</div></td>`); })()}${td(a.p.player_raid_level)}${td(a.p.total_card_level)}${(() => { const n = Number(a.p.titan_souls) || 0; return td(n >= 10000 ? Math.round(n / 1000) + 'k' : (n / 1000).toFixed(1) + 'k', 'color:#6a5a4a;'); })()}${!RAID_GUILD_EXP_SHOW ? '' : (() => { const e = exp.get(a.p.player_code); if (!e) return td('—'); const low = e.actual && e.actual < e.expected * RAID_LOG_OVERALL_LOW; return td(escapeHtml(formatNumAlwaysM(e.expected)) + (e.actual ? `<div style="font-size:12px; color:${low ? '#d35400' : '#857a6b'}; font-weight:${low ? 800 : 400};">實際 ${Math.round(e.actual / e.expected * 100)}%</div>` : '')); })()}${(() => { const x = gr.map.get(a.p.player_code); if (!x) return td(gr.guild == null ? '…' : '—', 'color:#857a6b;'); const d = x.g - gr.guild; return td(`${x.g >= 0 ? '+' : ''}${Math.round(x.g * 100)}%`, d >= 0.05 ? 'color:#2e7d32; font-weight:800;' : d <= -0.1 ? 'color:#c0392b; font-weight:800;' : 'font-weight:700;').replace('</td>', `<div style="font-size:12px; color:#857a6b;">${escapeHtml(formatNumAlwaysM(x.last))}</div></td>`); })()}</tr>`).join('')}</table></div>`
+                + (gr.guild != null ? `<div style="font-size:12px; color:#8a7a6a; margin-top:4px;">均傷成長＝近 3 場均傷 ÷ ${gr.from.slice(5, 10).replace('-', '/')} 起最早 3 場均傷 − 1（小字是近 3 場均傷）；公會一般人 ${gr.guild >= 0 ? '+' : ''}${Math.round(gr.guild * 100)}%，綠字＝比公會多長 5% 以上，紅字＝少長 10% 以上；不到 ${RAID_GROWTH_MIN} 場的人不算</div>` : '');
         }
         function cardLevelsGuild() {
             const box = document.getElementById('cardlv-guild');
@@ -16758,6 +16809,7 @@
             if (!raidClanData || !raidClanHistory) Promise.all([raidLoadClanData(), raidLoadClanHistory()]).then(() => { if (raidClanData && raidClanHistory && document.getElementById('cardlv-guild')) cardLevelsGuild(); });
             const ss1 = (serverSessionsSummary || [])[1];
             if (ss1 && !sessionAttacksCache.has(ss1.startedAt) && !raidExpectedByCode().size) raidExpectedPrep().then(() => { if (sessionAttacksCache.has(ss1.startedAt) && document.getElementById('cardlv-guild')) cardLevelsGuild(); });
+            if (raidGrowthDone().some(s => !raidGrowthSess[s])) raidGrowthPrep().then(ch => { if (ch && document.getElementById('cardlv-guild')) cardLevelsGuild(); });
             box.innerHTML = raidAccountGuildHtml() + `<div style="font-size:12px; color:#8a7a6a; margin:10px 0 4px;">${n} 位成員｜大字＝中位數｜小字＝最低～最高｜紅字＝低於中位數 ${RAID_LOG_LV_LOW} 級以上的人數</div>` + BY_PART_POOL.map(([label, rgb, ids]) => {
                 const rows = ids.filter(id => by[id] && by[id].length).map(id => { const v = by[id].slice().sort((a, b) => a - b); const md = v[Math.floor(v.length / 2)]; return { id, md, mn: v[0], mx: v[v.length - 1], n: v.length, low: v.filter(x => x <= md - RAID_LOG_LV_LOW).length }; }).sort((a, b) => a.md - b.md);
                 return `<div style="margin-top:8px; font-size:12.5px; font-weight:800; color:rgb(${rgb});">${label}</div>

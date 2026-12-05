@@ -13542,6 +13542,20 @@
                 }
             }
         }
+        /* 推薦一定用校正好的模擬算（跟牌組頁、攻擊紀錄一樣）：剛打開網頁時攻擊紀錄的應打還在載，校正算不出來（raidDeckCalAt＝0），
+           這時先等（最多 RAID_RECO_CAL_WAIT_S 秒，畫面維持上次的推薦）；等不到（這兩場刀數不夠校正）才照沒校正的算 */
+        const RAID_RECO_CAL_WAIT_S = 90;
+        async function raidRecoCalWait(r) {
+            const t0 = Date.now();
+            for (;;) {
+                try { await raidSimLoad(); } catch (e) {}
+                if (raidDeckCalAt > 0 || Date.now() - t0 > RAID_RECO_CAL_WAIT_S * 1000) break;
+                if (!raidRecoCalWait.logged) { raidRecoCalWait.logged = 1; raidRecoLogAdd({ p: r.player, ev: '等校正', why: '攻擊紀錄的應打還在載，校正好了再算' }); }
+                { const bx = raidLogRecoBox(r.player); if (bx && !bx.innerHTML.trim()) { bx.style.display = 'block'; bx.innerHTML = raidRecoWrap(r, '<div style="font-size:12px; color:#5a4a3a;">等校正資料…</div>'); } }
+                try { raidSimExpLoad(); } catch (e) {}
+                await new Promise(res => setTimeout(res, 2000));
+            }
+        }
         const RAID_RECO_QUICK_ON = false;   /* 兩段式關掉：快速版（候選少、不換卡、不算特殊牌組）挑出的牌組跟正式版差太多 */
         /* 閒置輪巡：電腦（有滑鼠或 8 核以上）開著網頁、在前景、20 秒沒操作、自己沒在算推薦時，照排行榜一個一個幫大家算推薦，
            算完存到伺服器（raidRecoRunKey），大家打開就直接用。伺服器上已經有同狀態結果的人很快就跳過（只讀一次）。
@@ -13680,17 +13694,18 @@
                     // 照推薦打了其中一組、或只是別人出刀：其他都沒變（部位狀態、階段、校正、開關）就直接沿用，不重算
                     //   血量不看分段（每刀本來就上下差 50～100M，少一點就重算沒意義）：剩下的組打的部位吃不下才重算（raidRecoReuse）
                     //   （原本 n 組是卡片不重複、加總最高；拿掉打掉的那組，剩下 n−1 組在剩下的卡裡一定也是最高，否則加回那組會比原本更高）
+                    if (!quick) await raidRecoCalWait(r);   /* 校正還沒算好（剛打開網頁，這兩場的應打還在載）就先等：不然先用沒校正的算一次，校正好了 2 分鐘後又整批重算 */
                     const split0 = raidNextOn() && (!nextRound || predicted) ? await raidNextBossSplit(Math.min(info.remaining || 0, RAID_ATTACKS_MAX), r.player).catch(() => null) : null;   // 要留幾組給下一隻王（王的血一直在掉，組數變了要重算）
                     const reuseSig = JSON.stringify([raidNextOn() ? 'next' + (split0 ? split0.m : 0) : '', raidBossId(), (raidBannedParts || []).slice().sort(), Object.entries(raidState.parts).map(([k, x]) => k + ((Number(x.armor) || 0) > 0 ? (x.cursed ? 'a' : 'A') : (Number(x.body) || 0) > 0 ? 'B' : 'S')).sort(), (ph => ph ? ph.phase + ':' + (ph.order || []).slice(0, 1).join(',') : '')(raidPhaseInfo(await raidSimEnv())) /* 打王順序只看第一個（現在該先打的部位）：後面幾個部位互換順序，推薦的組幾乎不變，不用整套重算 */, nextRound, voidLaterGo, sixNow, raidRecoFinPref.get(r.player), raidRecoVoidPref.get(r.player), !!(skel && skel.ok), !!(vReach && vReach.ok), await (async () => { const e = await raidSimEnv(); return JSON.stringify([e.buff, e.extraSec, e.curse, e.morale]); })(), raidCalSig()]);   /* 凱旋行軍／瘋狂無效等不等得到變了也要重算；校正換了也重算（不然沿用舊校正算的推薦、伺服器共用的別台裝置舊結果，跟牌組頁、攻擊紀錄的應打對不上） */
                     const lvNow = (() => { const v = raidAccountInfo(r.player); return v ? raidSimPlayerNow(v, { morale: 0, season: {} }).lv : {}; })();   // 卡片等級（換水晶、攻擊紀錄等級更新）：沿用的組用到的卡等級變了就重算
                     const force = raidRecoForce.delete(r.player);   // 手動按的：這次不沿用（用完就清掉）
-                    let reuse = oldRows ? oldRows : force ? null : raidRecoReuse(r.player, reuseSig, info.used, n0, lvNow);   // oldRows：伺服器上次的推薦，只拿來先畫出來
+                    let reuse = oldRows ? oldRows : force ? null : raidRecoReuse(r.player, reuseSig, info.used, n0, lvNow); let reuseWhy = raidRecoReuse.why || '';   /* 原因馬上記下來：好幾個人同時在算，raidRecoReuse.why 會被別人蓋掉（記錄會寫錯原因） */   // oldRows：伺服器上次的推薦，只拿來先畫出來
                     /* 本機沒有（無痕、換裝置、剛打開）：先看伺服器上有沒有別人在同一個狀態算好的整份推薦，有就直接用，不重算 */
                     const runKey = raidRecoRunKey(r);
                     if (!reuse && !force && runKey) { try { const rem = await kvGet(runKey);
                         if (rem && rem.sig === reuseSig && rem.n === n0 && Array.isArray(rem.rows) && rem.rows.length) {
                             raidRecoLast.set(r.player + raidRecoModeKey(), { ...rem, used: new Set(rem.used || []) });
-                            reuse = raidRecoReuse(r.player, reuseSig, info.used, n0, lvNow);
+                            reuse = raidRecoReuse(r.player, reuseSig, info.used, n0, lvNow); if (!reuse) reuseWhy = raidRecoReuse.why || reuseWhy;
                             if (reuse) raidRecoLogAdd({ p: r.player, ev: '沿用', why: '伺服器上同狀態算好的推薦' }); } } catch (e) {} }
                     /* 重算頻率限制：他自己的狀態沒變（沒出刀、沒換開關），只是別人出刀讓盤面變了，上次算完不到 20 秒就先不算，
                        畫面維持上次的推薦（不標「舊的推薦」），20 秒到了再一次算（期間多少人出刀都只算一次）。他自己出刀、手動按推薦一律馬上算 */
@@ -13700,11 +13715,11 @@
                             raidRecoWritten.set(r.player, gen);
                             const bxD = raidLogRecoBox(r.player); if (bxD) { bxD.innerHTML = raidLogRecoHtml.get(r.player); raidSimFillRecoDamage(r.player, bxD); }
                             if (!raidRecoDefer.has(r.player)) { raidRecoDefer.set(r.player, setTimeout(() => { raidRecoDefer.delete(r.player); const r2 = (raidLogLastRanked || []).find(x => x && x.player === r.player); if (r2 && raidLogRecoOpen.has(r.player)) raidLogRenderPlayerReco(r2); }, wait + 300));
-                                raidRecoLogAdd({ p: r.player, ev: '延後', why: `${Math.ceil(wait / 1000)} 秒後再算｜${raidRecoReuse.why || ''}` }); }
+                                raidRecoLogAdd({ p: r.player, ev: '延後', why: `${Math.ceil(wait / 1000)} 秒後再算｜${reuseWhy}` }); }
                             return;
                         }
                     }
-                    const recoT0 = Date.now(); if (!reuse) raidRecoLogAdd({ p: r.player, ev: '重算', why: force ? '手動按推薦' : (raidRecoReuse.why || '') });
+                    const recoT0 = Date.now(); if (!reuse) raidRecoLogAdd({ p: r.player, ev: '重算', why: force ? '手動按推薦' : reuseWhy });
                     let held = false; if (!reuse && !quick) { raidRecoProgSet(r.player, '計算中 1%'); const aq = await raidRecoAcquire(r.player); held = aq !== 'cancel'; if (!held) return; if (raidRecoGen.get(r.player) !== gen) { held = false; raidRecoRelease(); return; } }   // 排到時已經有更新的一次：讓給下一個   // 要真的算：排隊（沿用的不用排）
                     // 以傷害為主（不強制擺出特殊牌組）：帶刺的晨星時機到了，最強的晨星組（配任意兩張）放進候選照傷害比；
                     //   剩 1～2 刀：還沒用的卡所有 3 張組合都算，最強的幾組放進候選（公會沒打過的組合也挑得到）

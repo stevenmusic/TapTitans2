@@ -14898,7 +14898,7 @@
                 : `<div style="padding:8px 10px; background:#eef6ee; border-radius:10px;">
                     <div style="text-align:center; font-size:12px; color:#4a3728;">${escapeHtml(r.boss)}・打 ${r.tg.map(k => escapeHtml(raidPartLabel(k))).join('、')}${r.mirror ? '・鏡子力 +35%' : ''}</div>
                     <div style="text-align:center; font-size:22px; font-weight:900; color:#2e7d32;">應打 ${formatNumAlwaysM(r.avg)}</div>
-                    <div style="text-align:center; font-size:12px; color:#5a4a3a;">一半的刀落在 ${formatNumAlwaysM(r.lo)}～${formatNumAlwaysM(r.hi)}${r.info.cap ? '｜打到部位沒血為止' : ''}</div>
+                    <div style="text-align:center; font-size:12px; color:#5a4a3a;">八成的刀落在 ${formatNumAlwaysM(r.lo)}～${formatNumAlwaysM(r.hi)}${r.info.cap ? '｜打到部位沒血為止' : ''}</div>
                     <div style="text-align:center; font-size:12px; color:#5a4a3a;">用這場實際等級模擬</div>
                     <div style="display:grid; grid-template-columns:1fr auto; gap:3px 10px; margin-top:8px; font-size:12.5px; color:#4a3728;">
                         <span>點擊</span><b style="text-align:right;">${formatNumAlwaysM(r.tap)}</b>
@@ -15747,6 +15747,13 @@
            算「實際 ÷ 原始應打（不含這個校正）」的中位數，之後這組的應打就乘上這個比例。
            至少 RAID_DECK_CAL_MIN 刀、偏差 3% 以上才調，最多 ±15%。還沒算出來前先用 calibration.json 的 deckK */
         const RAID_CAL_PAIR_ON = !!window.RAID_CAL_PAIR_ON;
+        const RAID_RANGE_Q = [0.1, 0.9];   // 應打下面的範圍：八成的刀落在哪（一半太窄，四分之一的刀會打超過上限）
+        /* 範圍的係數存起來（手機＋伺服器）：下一場剛開打、刀數還不夠（RAID_RANGE_MIN_N）時沿用上一次存的，不從頭算；這場刀數夠了才用這場的更新、再存回去 */
+        const RAID_RANGE_MIN_N = 300, RAID_RANGE_KEY = 'tt2_cal_spread_v1', RAID_RANGE_KV = 'cal_spread_v1';
+        let raidCalSpread = (() => { try { const v = JSON.parse(localStorage.getItem(RAID_RANGE_KEY) || 'null'); if (Array.isArray(v) && v.length === 2 && v[0] < 1 && v[1] > 1) return v; } catch (e) {} return [0.96, 1.04]; })();   // 都沒有時用 M-52 實測的
+        let raidCalSpreadFromData = false;
+        function raidCalSpreadSave(v) { raidCalSpread = v; try { localStorage.setItem(RAID_RANGE_KEY, JSON.stringify(v)); } catch (e) {} }
+        setTimeout(() => { try { kvGet(RAID_RANGE_KV).then(v => { if (!raidCalSpreadFromData && v && Array.isArray(v.q) && v.q[0] < 1 && v.q[1] > 1) raidCalSpreadSave(v.q); }).catch(() => {}); } catch (e) {} }, 0);
         const RAID_DECK_CAL_HOURS = 1, RAID_DECK_CAL_N = 30, RAID_DECK_CAL_MIN = 6;
         let raidDeckCalAt = 0, raidDeckCalBase = null, raidDeckCal = null;
         const raidDeckKeyOf = (cards) => (cards || []).map(c => c.name || c).slice().sort().join('+');
@@ -15842,7 +15849,11 @@
             player.share = share;
             /* 名字也對到同一個人（推薦用名字找） */
             atks.forEach(a => { if (a.playerCode && a.player && a.player !== a.playerCode) { if (player.tap[a.playerCode] && !player.tap[a.player]) player.tap[a.player] = player.tap[a.playerCode]; if (player.card[a.playerCode] && !player.card[a.player]) player.card[a.player] = player.card[a.playerCode]; } });
-            return { card, deck, tap, sup, pair, player, ptau: RAID_PLAYER_TAU_ON ? ptau : {} };
+            /* 範圍：校正完的應打跟實際差多少（全部的刀，實際 ÷ 應打），取 10%～90%＝八成的刀落在哪。模擬的亂數比實際大很多（同一個人同一組牌實際只差約 2%、模擬約 5.5%），
+               而且模擬起伏大小跟實際分散幾乎無關，所以範圍不用模擬的亂數。回測（M-52 前半校正、後半 784 刀）：前半算的 0.964～1.040，後半實際 0.958～1.040 */
+            const spread = (() => { const rs = []; atks.forEach(a => { const adj = adjOf(a) * supF0(a.cards) * pairF(a.cards) * (deck[raidDeckKeyOf(a.cards)] || 1); if (adj > 0 && a.totalDamage > 0) rs.push(a.totalDamage / adj); });
+                if (rs.length < RAID_RANGE_MIN_N) return null; rs.sort((x, y) => x - y); const q = (p) => Math.round(rs[Math.floor(p * (rs.length - 1))] * 100) / 100; return [Math.min(0.99, q(RAID_RANGE_Q[0])), Math.max(1.01, q(RAID_RANGE_Q[1]))]; })();   // 取到 1%：每小時重算差一點點不要讓大家的推薦重算
+            return { card, deck, tap, sup, pair, player, ptau: RAID_PLAYER_TAU_ON ? ptau : {}, spread };
         }
         // 攻擊紀錄某一刀顯示的應打：原始公式的分卡模擬，乘上每張卡的校正，再乘剩下的整組偏差
         function raidExpAdjusted(a, w) {
@@ -15852,7 +15863,7 @@
             return base * raidDeckFactorOf(a.cards) * raidPlayerTauOf(who);
         }
         // 推薦快取要跟著校正換（舊的校正算的推薦不能再用）：卡片校正＋剩下的整組偏差，取到小數兩位
-        function raidCalSig() { const r = (o) => Object.entries(o || {}).map(([k, v]) => k + (Math.round(v * 100) / 100)).sort().join(','); return r(raidCardCal) + '/' + r(raidDeckCal || raidDeckCalBase) + '/t' + raidTapCal + '/s' + r(raidSupCal) + '/p' + r(raidPairCal) + '/u' + r(raidPlayerCal.tap) + Object.keys(raidPlayerCal.card).length + '/pt' + r(raidPlayerTau); }
+        function raidCalSig() { const r = (o) => Object.entries(o || {}).map(([k, v]) => k + (Math.round(v * 100) / 100)).sort().join(','); return r(raidCardCal) + '/' + r(raidDeckCal || raidDeckCalBase) + '/t' + raidTapCal + '/s' + r(raidSupCal) + '/p' + r(raidPairCal) + '/u' + r(raidPlayerCal.tap) + Object.keys(raidPlayerCal.card).length + '/pt' + r(raidPlayerTau) + '/q' + raidCalSpread.join('-'); }
         const RAID_PLAYER_TAU_ON = !window.RAID_PLAYER_TAU_OFF;   // 第 0 層：每個人的整體強度（點擊量出來，整組都乘）
         let raidPlayerTau = {};
         function raidPlayerTauOf(who) { return (who && raidPlayerTau[who]) || 1; }
@@ -15875,8 +15886,8 @@
         function raidDeckCalApply(P) {
             if (!raidDeckCalBase) raidDeckCalBase = { ...(P.deckK || {}) };
             if (!raidCardKBase) raidCardKBase = { ...(P.k || {}) };
-            if (Date.now() - raidDeckCalAt > RAID_DECK_CAL_HOURS * 3600 * 1000) { const c = raidDeckCalCompute(); if (c) { raidCardCal = c.card; raidDeckCal = c.deck; raidTapCal = c.tap || 1; raidPlayerTau = c.ptau || {}; raidSupCal = c.sup || {}; raidPairCal = c.pair || {}; raidPlayerCal = RAID_PLAYER_CAL_ON && c.player ? c.player : { tap: {}, card: {}, share: {} }; raidDeckCalAt = Date.now(); } }
-            const k = { ...raidCardKBase }; Object.entries(raidCardCal).forEach(([c, f]) => { k[c] = (k[c] || 1) * f; }); P.k = k; P.tapK = raidTapCal;
+            if (Date.now() - raidDeckCalAt > RAID_DECK_CAL_HOURS * 3600 * 1000) { const c = raidDeckCalCompute(); if (c) { raidCardCal = c.card; raidDeckCal = c.deck; raidTapCal = c.tap || 1; raidPlayerTau = c.ptau || {}; raidSupCal = c.sup || {}; raidPairCal = c.pair || {}; raidPlayerCal = RAID_PLAYER_CAL_ON && c.player ? c.player : { tap: {}, card: {}, share: {} }; if (c.spread) { raidCalSpreadFromData = true; raidCalSpreadSave(c.spread); try { kvSet(RAID_RANGE_KV, { q: c.spread, at: Date.now() }); } catch (e) {} /* 每小時算一次就寫一次：伺服器滿了會刪最久沒更新的，常寫才不會被刪 */ } raidDeckCalAt = Date.now(); } }
+            const k = { ...raidCardKBase }; Object.entries(raidCardCal).forEach(([c, f]) => { k[c] = (k[c] || 1) * f; }); P.k = k; P.tapK = raidTapCal; P.rangeQ = raidCalSpread;
             P.deckK = { ...(raidDeckCal || raidDeckCalBase) };
             if (Object.keys(raidSupCal).length || Object.keys(raidPairCal).length) { try { raidDeckUsesMap().forEach((n, key) => { const cs = key.split('+'), f = raidSupFactorOf(cs); if (f !== 1) P.deckK[key] = (P.deckK[key] || 1) * f; }); } catch (e) {} }   /* 推薦用的模擬器只認整組的修正：輔助卡的偏差展開到每一組公會打過的牌組 */
         }
@@ -16316,9 +16327,9 @@
             for (let k = 0; k < RAID_SIM_FINAL_RUNS; k++) runs.push(RaidSim.simAttack({ ...base, targets: o.tg, seed: 1000 + k }, P).total);
             runs.sort((x, y) => x - y);
             const c = o.cap > 0 ? o.cap : Infinity, raw = runs.reduce((x, y) => x + y, 0) / runs.length;
-            // 範圍（一半的刀落在哪）：模擬的亂數比實際大（攻擊紀錄：同一組牌實際 ÷ 應打，一半的刀在 ±2～7% 內），最多顯示到 ±8%
-            const av = Math.min(raw, c), W = 0.08;
-            return { ...o, raw, avg: av, q25: runs[Math.floor(runs.length * 0.25)], q75: runs[Math.floor(runs.length * 0.75)], lo: Math.max(Math.min(runs[Math.floor(runs.length * 0.25)], c), av * (1 - W)), hi: Math.min(runs[Math.floor(runs.length * 0.75)], c, av * (1 + W)), final: true };
+            // 範圍（八成的刀落在哪）：照攻擊紀錄實測（校正算的 raidCalSpread），不用模擬的亂數（模擬比實際分散很多）
+            const av = Math.min(raw, c), Q = P.rangeQ || raidCalSpread;
+            return { ...o, raw, avg: av, q25: runs[Math.floor(runs.length * 0.25)], q75: runs[Math.floor(runs.length * 0.75)], lo: Math.min(av * Q[0], c), hi: Math.min(av * Q[1], c), final: true };
         }
         function raidSimDeck(P, env, me, cards, plans) { return raidSimFinal(P, env, me, raidSimScreen(P, env, me, cards, plans)); }
         // 挑出 n 組（卡片不重複）讓 n 組加總最高：全部快速篩一次，前段的再跑 200 次，最後搜尋所有不撞卡的組合
@@ -16336,7 +16347,7 @@
                 const n = window.RAID_SIM_WORKERS || Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 2) - 2))   /* 留 2 個核心給畫面和其他程式，最多 8 個（4 核→2、6 核→4、8 核→6） */;   // RAID_SIM_WORKERS：後台批次用滿全部核心   // 前景（按推薦）用多個 Worker 全速算、留一個核心給畫面；背景只用其中 1 個並節流
                 const pool = { ws: [], wait: new Map(), seq: 0, n };   /* 用到才開：載入時只開 1 個（背景只用 1 個），按推薦才補到 n 個——一次開十幾個 Worker 記憶體會瞬間衝高 */
                 pool.add = () => {
-                    const w = new Worker('raid-sim/simworker.js?v=39');
+                    const w = new Worker('raid-sim/simworker.js?v=40');
                     w.onmessage = (e) => { const cb = pool.wait.get(e.data.id); if (!cb) return; pool.wait.delete(e.data.id); if (e.data.error) cb.ng(new Error(e.data.error)); else cb.ok(e.data.out); };
                     w.onerror = (e) => { e.preventDefault && e.preventDefault(); console.error('simworker', e && e.message); if (raidSimPool === pool) raidSimPool = null; try { pool.ws.forEach(x => x.terminate()); } catch (e2) {} pool.wait.forEach(cb => cb.ng(new Error('worker'))); pool.wait.clear(); };
                     pool.ws.push(w);
@@ -16354,7 +16365,7 @@
         // 沿用的傷害表照現在的血量重算上限：每種打法的原始傷害（不含上限）不變，上限＝目標部位現在剩的血
         function raidSimRecap(o0, env) {
             const o = { ...o0 }; if (!env || !env.hp) return o;
-            const capOf = (tg) => tg.reduce((t, k) => t + (env.hp[k] || 0), 0), W = 0.08;
+            const capOf = (tg) => tg.reduce((t, k) => t + (env.hp[k] || 0), 0);
             if (o.alts && o.alts.length > 1) {   // 血量變了，最好的打法可能換：照粗算重挑，換了就當成沒精算過（被挑中時會補精算）
                 const best = o.alts.reduce((b, a) => { const v = Math.min(a.raw, capOf(a.tg)); return !b || v > b.v ? { a, v } : b; }, null);
                 if (best && best.a.tg.join() !== (o.tg || []).join() && best.v > Math.min(o.raw || 0, capOf(o.tg || [])) * 1.02) {
@@ -16362,7 +16373,7 @@
                 }
             }
             const c = capOf(o.tg || []); o.cap = c; o.avg = Math.min(o.raw, c);
-            if (o.final) { if (o.q25 != null) { o.lo = Math.max(Math.min(o.q25, c), o.avg * (1 - W)); o.hi = Math.min(o.q75, c, o.avg * (1 + W)); } else { o.lo = Math.min(o.lo, o.avg); o.hi = Math.min(o.hi, c); } }
+            if (o.final) { o.lo = Math.min(o.avg * raidCalSpread[0], c); o.hi = Math.min(o.avg * raidCalSpread[1], c); }   // 範圍：八成的刀落在哪（攻擊紀錄實測）
             return o;
         }
         let raidSimHiBusy = 0;
@@ -16809,7 +16820,7 @@
         }
 
         // 單刀「應打」的範圍（P25～P75）：伺服器只存平均，展開的玩家才在 Worker 補算（跟推薦一樣跑 200 次），存成相對平均的比例
-        const RAID_ATK_RANGE_KEY = 'tt2_atk_range';
+        const RAID_ATK_RANGE_KEY = 'tt2_atk_range_v2';   // v2：範圍改成攻擊紀錄實測的八成
         let raidAtkRange = {};
         try { raidAtkRange = JSON.parse(localStorage.getItem(RAID_ATK_RANGE_KEY) || '{}') || {}; } catch (e) {}
         let raidAtkRangeBusy = false;
@@ -18231,17 +18242,26 @@
             const th = 'padding:4px 3px; text-align:right;';
             // 每一輪已造成的傷害：這場的攻擊紀錄依輪次（cycle）加總每一刀的總傷害；最新一輪是進行中
             const rsa = serverSessionsSummary && serverSessionsSummary[0] ? serverSessionsSummary[0].startedAt : null;
-            const byCycle = new Map(), cntCycle = new Map();   // 每一輪的傷害、打王次數（刀數）
+            const byCycle = new Map(), cntCycle = new Map();   // 每一輪打掉的血、打王次數（刀數）
+            /* 打超過的不算：破甲那一刀打超過盔甲、最後一刀打超過斬殺線，攻擊紀錄照樣記，但王沒有多扣血（M-52 前 4 隻王 攻擊紀錄比血量多 0.6～3B，
+               合計多 5.8B，表上合計 +1.04B 卻還剩 5.66B）。每隻王：打掉的血（打完的＝整隻；正在打的＝整隻−剩下的）÷ 攻擊紀錄加總，每一刀乘這個比例（最多 1） */
+            const missAll = []; raidMissEstimates(serverAttackLogCache).forEach(ms => ms.forEach(m => { if (m.estDamage && !(rsa && m.raidStartedAt && m.raidStartedAt !== rsa) && typeof m.cycle === 'number') missAll.push(m); }));
+            const dealtBoss = new Map(); const addB = (b, d) => { if (b) dealtBoss.set(b, (dealtBoss.get(b) || 0) + d); };
+            (Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []).forEach(a => { if ((rsa && a.raidStartedAt && a.raidStartedAt !== rsa) || typeof a.cycle !== 'number') return; addB(a.bossOrdinal, Number(a.totalDamage) || 0); });
+            missAll.forEach(m => addB(m.bossOrdinal, m.estDamage));
+            const effF = new Map(); rows.forEach(r => { const d = dealtBoss.get(r.no); if (!(d > 0) || r.no > cur) return; const got = r.armor + r.kill - (r.done ? 0 : r.left); effF.set(r.no, Math.max(0, Math.min(1, got / d))); });
+            const eff = (b) => effF.has(b) ? effF.get(b) : 1;
+            let rawDealt = 0;
             (Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []).forEach(a => {
                 if (rsa && a.raidStartedAt && a.raidStartedAt !== rsa) return;
                 if (typeof a.cycle !== 'number') return;
-                byCycle.set(a.cycle, (byCycle.get(a.cycle) || 0) + (Number(a.totalDamage) || 0));
+                rawDealt += Number(a.totalDamage) || 0;
+                byCycle.set(a.cycle, (byCycle.get(a.cycle) || 0) + (Number(a.totalDamage) || 0) * eff(a.bossOrdinal));
                 cntCycle.set(a.cycle, (cntCycle.get(a.cycle) || 0) + 1);
             });
-            raidMissEstimates(serverAttackLogCache).forEach(ms => ms.forEach(m => {   // 漏記的刀：依王血量估的傷害也算進那一輪
-                if (!m.estDamage || (rsa && m.raidStartedAt && m.raidStartedAt !== rsa) || typeof m.cycle !== 'number') return;
-                byCycle.set(m.cycle, (byCycle.get(m.cycle) || 0) + m.estDamage);
-            }));
+            missAll.forEach(m => {   // 漏記的刀：依王血量估的傷害也算進那一輪
+                rawDealt += m.estDamage; byCycle.set(m.cycle, (byCycle.get(m.cycle) || 0) + m.estDamage * eff(m.bossOrdinal));
+            });
             const cycles = [...byCycle.keys()].sort((x, y) => x - y);
             const lastCycle = cycles.length ? cycles[cycles.length - 1] : null;
             // 選幾輪打完：每一輪的目標跟實際傷害並排，下面一列是總目標跟總傷害，直接看有沒有達標
@@ -18286,10 +18306,11 @@
                 <div style="display:grid; grid-template-columns:repeat(6, 1fr); gap:4px; margin-bottom:8px;">${[2, 3, 4, 5, 6, 7].map(k => `<button onclick="setBossHpRounds(${k})" style="font-family:inherit; font-size:13px; font-weight:800; padding:7px 0; border-radius:8px; border:1px solid ${k === n ? '#8b263e' : '#eadfcb'}; background:${k === n ? '#8b263e' : '#fbf2e2'}; color:${k === n ? '#fff' : '#8a7a6a'};">${k} 輪</button>`).join('')}</div>
                 <table style="width:100%; table-layout:fixed; border-collapse:collapse; font-size:12px; color:#4a3728; margin-bottom:12px;">
                     <colgroup><col style="width:22%"><col style="width:20%"><col style="width:21%"><col style="width:14%"><col style="width:23%"></colgroup>
-                    <tr style="font-weight:800; color:#8a7a6a;"><td style="padding:4px 3px;">輪</td><td style="${th}">目標</td><td style="${th}">實際傷害</td><td style="${th}">次數</td><td style="${th}">結果</td></tr>
+                    <tr style="font-weight:800; color:#8a7a6a;"><td style="padding:4px 3px;">輪</td><td style="${th}">目標</td><td style="${th}">打掉的血</td><td style="${th}">次數</td><td style="${th}">結果</td></tr>
                     ${roundRows}
-                    <tr style="font-weight:800; background:#f0e6d2;"><td style="${td} text-align:left;">合計</td><td style="${td}">${formatNum(sumFull)}</td><td style="${td}">${formatNum(dealtSum)}</td><td style="${td}">${[...cntCycle.values()].reduce((x, y) => x + y, 0) || '—'}</td><td style="${td}">${cycles.length ? diffHtml(progress, false) : ''}</td></tr>
+                    <tr style="font-weight:800; background:#f0e6d2;"><td style="${td} text-align:left;">合計</td><td style="${td}">${formatNum(sumFull)}</td><td style="${td}">${formatNum(dealtSum)}</td><td style="${td}">${[...cntCycle.values()].reduce((x, y) => x + y, 0) || '—'}</td><td style="${td}">${cycles.length ? diffHtml(progress, !raidOver) : ''}</td></tr>
                 </table>
+                ${rawDealt - dealtSum > 1e8 ? `<div style="font-size:11px; color:#8a7a6a; margin:-8px 0 12px;">攻擊紀錄合計 ${formatNum(rawDealt)}，其中 ${formatNum(rawDealt - dealtSum)} 打超過（破甲那刀打超過盔甲、最後一刀打超過斬殺線），王沒有扣到，不算進進度</div>` : ''}
                 <div style="font-size:12px; font-weight:800; color:#5a3a2a; margin:4px 0 4px;">每一隻王</div>
                 <table style="width:100%; table-layout:fixed; border-collapse:collapse; font-size:12px; color:#4a3728;">
                 <colgroup><col style="width:6%"><col style="width:20%"><col style="width:17%"><col style="width:17%"><col style="width:20%"><col style="width:20%"></colgroup>

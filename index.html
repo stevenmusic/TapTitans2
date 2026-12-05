@@ -15746,6 +15746,7 @@
         /* 牌組滾動校正（只在網頁）：每 RAID_DECK_CAL_HOURS 小時，用這場每組牌最近 RAID_DECK_CAL_N 刀，
            算「實際 ÷ 原始應打（不含這個校正）」的中位數，之後這組的應打就乘上這個比例。
            至少 RAID_DECK_CAL_MIN 刀、偏差 3% 以上才調，最多 ±15%。還沒算出來前先用 calibration.json 的 deckK */
+        const RAID_CAL_PAIR_ON = !!window.RAID_CAL_PAIR_ON;
         const RAID_DECK_CAL_HOURS = 1, RAID_DECK_CAL_N = 30, RAID_DECK_CAL_MIN = 6;
         let raidDeckCalAt = 0, raidDeckCalBase = null, raidDeckCal = null;
         const raidDeckKeyOf = (cards) => (cards || []).map(c => c.name || c).slice().sort().join('+');
@@ -15815,7 +15816,10 @@
                 const totem = cs.includes('TotemFairySkill');
                 for (let i = 0; i < cs.length; i++) for (let j = i + 1; j < cs.length; j++) { if (totem && cs[i] !== 'TotemFairySkill' && cs[j] !== 'TotemFairySkill') continue; (pr[cs[i] + '+' + cs[j]] || (pr[cs[i] + '+' + cs[j]] = [])).push({ r, w: wOf(a), who: a.playerCode || a.player, deck: cs.join('+') }); } });
             /* 一對卡只出現在一種牌組裡時，就是那組牌自己的偏差（留給第 4 層），不算成兩張卡一起用的偏差 */
-            const pair = {}; Object.entries(pr).forEach(([k, x]) => { if (new Set(x.map(o => o.deck)).size < 2) return; const f = shrink(x); if (f !== 1) pair[k] = f; });
+            /* 兩張卡一起用的偏差關掉（RAID_CAL_PAIR_ON）：整組拿掉回測（93 組，每次把一組牌的刀全部拿掉再校正、預測那組），
+               沒打過的組合有這層 整組偏差中位 1.58%、平均 2.42%；拿掉 1.07%、2.02%。打過的組合（後半 776 刀）誤差中位 1.83%→1.86%，幾乎一樣（整組那層會補）。
+               這層常常只靠兩三刀（例：鏡像之力＋撕裂風刃 2 刀 → +4.9%），疊在卡片的修正上，沒打過的組合會高估（追風 瘋狂＋鏡像＋撕裂 應打 848M、實際 779M） */
+            const pair = {}; if (RAID_CAL_PAIR_ON) Object.entries(pr).forEach(([k, x]) => { if (new Set(x.map(o => o.deck)).size < 2) return; const f = shrink(x); if (f !== 1) pair[k] = f; });
             const pairF = (cs0) => { const cs = cs0.map(cc => cc.name || cc).sort(); let f = 1; for (let i = 0; i < cs.length; i++) for (let j = i + 1; j < cs.length; j++) { const v = pair[cs[i] + '+' + cs[j]]; if (v && Math.abs(Math.log(v)) > Math.abs(Math.log(f))) f = v; } return f; };
             // 第 4 層：整組（扣掉前三層之後剩下的）
             const g = {}; atks.forEach(a => { const adj = adjOf(a) * supF0(a.cards) * pairF(a.cards); if (!(adj > 0)) return; (g[raidDeckKeyOf(a.cards)] || (g[raidDeckKeyOf(a.cards)] = [])).push({ r: a.totalDamage / adj, w: wOf(a), who: a.playerCode || a.player }); });

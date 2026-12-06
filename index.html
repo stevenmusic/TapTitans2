@@ -12925,7 +12925,7 @@
             return null;
         }
         function raidRecoReloadBtnHtml(r) { return `<button data-p="${escapeHtml(r.player)}" onclick="event.stopPropagation(); raidRecoReload(this.dataset.p)" title="重新計算這個帳號的推薦" style="flex-shrink:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px; padding:2px 4px; border:none; border-radius:7px; background:none; cursor:pointer; font-family:inherit; color:#8a5a2a;"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg><span style="font-size:10px; font-weight:800;">重算</span></button>`; }
-        function raidRecoWrap(r, html) { const sw = raidRecoSpecialBtnHtml(r) + raidRecoReloadBtnHtml(r); const i = html.indexOf('<div style="display:grid;'), top = i >= 0 ? html.slice(0, i) : html, rest = i >= 0 ? html.slice(i) : ''; return `<div style="display:flex; gap:6px; align-items:flex-start; margin-bottom:2px;"><div style="flex:1; min-width:0;">${top}</div>${sw}</div>${rest}`; }
+        function raidRecoWrap(r, html) { const sw = raidRecoSpecialBtnHtml(r) + raidRecoReloadBtnHtml(r); const i = html.indexOf('<div style="display:grid;'), top = i >= 0 ? html.slice(0, i) : html, rest = i >= 0 ? html.slice(i) : ''; return `<div style="display:flex; gap:6px; align-items:flex-start; margin-bottom:2px;"><div style="flex:1; min-width:0;">${top}</div>${sw}</div>${rest}${rest ? raidSimCoresHtml() : ''}`; }
         function raidRecoVoidSwitchHtml(r) {
             return '';   // 瘋狂無效按鈕拿掉：推薦裡固定排一組瘋狂無效
             if (!raidRecoVoidOwned(r)) return '';
@@ -16338,13 +16338,18 @@
             raidSimRankBusy++;
             try { return await raidSimRankInner(P, env, me, list, n, progress, extra, topN); } finally { raidSimRankBusy--; }
         }
+        /* 同時開幾個 Worker：留 1 個核心給畫面，至少 2 個、最多 8 個（回報 2 核→2、4 核→3、6 核→5）。
+           原本留 2 個、最少 1 個：iPhone 常回報 4 核甚至更少，只開 1～2 個，實測 1→2 個快約 2 倍、2→4 個再快約 1.6 倍。
+           只改同時算幾份，每份工作的種子不變，推薦結果一樣 */
+        function raidSimWorkerN() { return window.RAID_SIM_WORKERS || Math.max(2, Math.min(8, (navigator.hardwareConcurrency || 2) - 1)); }
+        function raidSimCoresHtml() { return `<div style="font-size:11px; color:#a89a8a; text-align:right; margin-top:2px;">用 ${raidSimWorkerN()} 核（裝置回報 ${navigator.hardwareConcurrency || '?'} 核）</div>`; }
         // Web Worker 池：手機有幾核就開幾個（最多 6 個），把模擬工作分批丟給它們同時算
         let raidSimPool = null;
         function raidSimPoolGet() {
             if (raidSimPool !== null) return raidSimPool;
             try {
                 if (typeof Worker === 'undefined') throw new Error('no worker');
-                const n = window.RAID_SIM_WORKERS || Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 2) - 2))   /* 留 2 個核心給畫面和其他程式，最多 8 個（4 核→2、6 核→4、8 核→6） */;   // RAID_SIM_WORKERS：後台批次用滿全部核心   // 前景（按推薦）用多個 Worker 全速算、留一個核心給畫面；背景只用其中 1 個並節流
+                const n = raidSimWorkerN();   // RAID_SIM_WORKERS：後台批次用滿全部核心   // 前景（按推薦）用多個 Worker 全速算、留一個核心給畫面；背景只用其中 1 個並節流
                 const pool = { ws: [], wait: new Map(), seq: 0, n };   /* 用到才開：載入時只開 1 個（背景只用 1 個），按推薦才補到 n 個——一次開十幾個 Worker 記憶體會瞬間衝高 */
                 pool.add = () => {
                     const w = new Worker('raid-sim/simworker.js?v=40');
@@ -16650,7 +16655,7 @@
                     <b style="width:16px; color:#8a7a6a;">${i + 1}</b>${o.cards.map(ic).join('')}
                     <div style="flex:1; min-width:0; font-size:12px; color:#4a3728;">${o.cards.map(c => `${escapeHtml(raidCardLabel(c))} ${me.lv[c]}`).join('＋')}<div style="color:#8a7a6a;">${escapeHtml(o.plan)}${RAID_SIM_LOW_DATA.has(o.cards.slice().sort().join('+')) ? '<span style="color:#d35400;">｜資料不足</span>' : ''}</div></div>
                     <div style="text-align:right; white-space:nowrap;"><b style="font-size:13px;">${formatNumAlwaysM(o.avg)}</b><div style="font-size:12px; color:#8a7a6a;">${formatNumAlwaysM(o.lo)}～${formatNumAlwaysM(o.hi)}</div></div></div>`).join('')
-                + `<button class="tt-btn2" onclick="raidSimRecoRun(${escapeHtml(JSON.stringify(name)).replace(/"/g, '&quot;')})" style="font-size:12px; padding:5px 10px; margin-top:6px;">重新計算</button>`;
+                + `<button class="tt-btn2" onclick="raidSimRecoRun(${escapeHtml(JSON.stringify(name)).replace(/"/g, '&quot;')})" style="font-size:12px; padding:5px 10px; margin-top:6px;">重新計算</button>` + raidSimCoresHtml();
         }
         // 帳號資料：先用名字找；改過名字（帳號資料 12 小時才更新一次）就用攻擊紀錄裡的玩家編號找，再不行用去掉前後符號的名字比
         const raidAccountMemo = new Map(); let raidAccountMemoOf = null;

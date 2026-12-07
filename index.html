@@ -13943,7 +13943,16 @@
         /* 只推有實際攻擊紀錄的牌組（公會打過 RAID_SIM_MIN_USES 次以上）：沒人打過的組合模擬再高也沒辦法驗證，實際常常差很多（例：頭骨碎擊＋閃電鞭＋瘋狂無效）。
            瘋狂無效、凱旋行軍、帶刺的晨星、剩 1～2 刀全部組合、自己組牌組都照這條 */
         function raidDeckRecorded(cards, usesM) { return ((usesM || raidDeckUsesMap()).get(cards.slice().sort().join('+')) || 0) >= RAID_SIM_MIN_USES; }
+        /* 快取：以前每呼叫一次就把全部牌組＋這場攻擊紀錄掃一遍重建，換王時兩隻王一起窮舉會呼叫上千次，主畫面卡好幾秒（推薦停在 88% 不動）。
+           牌組清單、攻擊紀錄（筆數、最後一筆）、場次有變就重建；保險起見最多沿用 5 秒。呼叫的地方都只讀不改 */
+        let raidDeckUsesMemo = null;
         function raidDeckUsesMap() {
+            const L = Array.isArray(serverAttackLogCache) ? serverAttackLogCache : null, sa0 = serverSessionsSummary && serverSessionsSummary[0] && serverSessionsSummary[0].startedAt;
+            const key = [raidSimDeckList, L, L ? L.length : 0, L && L.length ? L[L.length - 1] : null, sa0], M0 = raidDeckUsesMemo;
+            if (M0 && Date.now() - M0.at < 5000 && M0.key.every((x, i) => x === key[i])) return M0.m;
+            const m = raidDeckUsesMap0(); raidDeckUsesMemo = { key, m, at: Date.now() }; return m;
+        }
+        function raidDeckUsesMap0() {
             const m = new Map((raidSimDeckList || []).map(d => [d.cards.slice().sort().join('+'), d.uses || 0]));
             const sa = serverSessionsSummary && serverSessionsSummary[0] && serverSessionsSummary[0].startedAt;
             // 伺服器的次數已經含這一場（每小時更新）：這一場另外數，兩個取大的，不要重複加（門檻 3 次時，這場打 2 次會被算成 4 次）

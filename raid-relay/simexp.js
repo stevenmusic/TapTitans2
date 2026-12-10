@@ -6,7 +6,7 @@ const RaidSim = require('./sim/raidsim');
 const CAL = require('./sim/calibration.json');
 // 跟網頁攻擊紀錄重算同一套：卡片係數用 calibration.json，整組修正（deckK）、點擊校正不在這裡乘——網頁拿每張卡的傷害（by）套最新的滾動校正
 const P = { ...RaidSim.P0, ...CAL, k: { ...(CAL.k || {}) }, deckK: {}, tapK: 1 };
-const SIM_VER = 13;   // v13：腐蝕性氣泡持續 2→1.85 秒（326 刀：其他王打 1／2–3／4+ 部位 實際÷模擬 1.017／0.996／0.964 → 1.019／1.015／0.994，部位多不再高估），只重算有氣泡的刀；v12：腐蝕性氣泡照王修正（Klonk 1.14、Terro 1.12、Takedar 1.04），只重算有氣泡的刀；v11：雷霆之鞭只有配會擴散的苦痛卡（炎燒地獄、暴食蜂擁、毀了雨）才照能打的部位數算，腐蝕性氣泡持續 2 秒（多部位不再高估）；v10：雷霆之鞭沒帶苦痛卡時只照有苦痛的部位算觸發機率（基本 2%）；v9：出刀前盔甲記錄不準時照遊戲記錄（打在盔甲的傷害）修正；v8：三角支援苦痛、爆裂傷害都加（不用湊另一類卡）；v7：變質氣體＋內在真理的苦痛機率相乘（原本取最大）；v6：肆虐瘟疫擴散機率 50%（係數 0.786，拿掉氣體＋瘟疫＋漩渦整組修正）； v5：腐敗突擊照部位目前這一層缺血比例算（env.hpMax，存 ms）； v4：模擬照打之前每個部位剩的盔甲／肉體（一刀之內破甲、打成骨架）；v3：模擬器跟網頁同一版（sim/ 從 raid-sim/ 複製），存 by／t／cap，網頁直接套校正、不用再背景重算
+const SIM_VER = 14;   // v14：拿掉氣泡照王修正（死靈熊研究已經算進王的差別，偏差是網頁用現在帳號資料重算舊刀造成的），只重算有氣泡的刀；v13：腐蝕性氣泡持續 2→1.85 秒（326 刀：其他王打 1／2–3／4+ 部位 實際÷模擬 1.017／0.996／0.964 → 1.019／1.015／0.994，部位多不再高估），只重算有氣泡的刀；v12：腐蝕性氣泡照王修正（Klonk 1.14、Terro 1.12、Takedar 1.04），只重算有氣泡的刀；v11：雷霆之鞭只有配會擴散的苦痛卡（炎燒地獄、暴食蜂擁、毀了雨）才照能打的部位數算，腐蝕性氣泡持續 2 秒（多部位不再高估）；v10：雷霆之鞭沒帶苦痛卡時只照有苦痛的部位算觸發機率（基本 2%）；v9：出刀前盔甲記錄不準時照遊戲記錄（打在盔甲的傷害）修正；v8：三角支援苦痛、爆裂傷害都加（不用湊另一類卡）；v7：變質氣體＋內在真理的苦痛機率相乘（原本取最大）；v6：肆虐瘟疫擴散機率 50%（係數 0.786，拿掉氣體＋瘟疫＋漩渦整組修正）； v5：腐敗突擊照部位目前這一層缺血比例算（env.hpMax，存 ms）； v4：模擬照打之前每個部位剩的盔甲／肉體（一刀之內破甲、打成骨架）；v3：模擬器跟網頁同一版（sim/ 從 raid-sim/ 複製），存 by／t／cap，網頁直接套校正、不用再背景重算
 const LOCS = ['Head', 'ChestUpper', 'ArmUpperLeft', 'ArmUpperRight', 'HandLeft', 'HandRight', 'LegUpperLeft', 'LegUpperRight'];
 const LOY = [1, 1.1, 1.14, 1.16, 1.18, 1.2, 1.22, 1.24, 1.26, 1.28, 1.3, 1.32, 1.34];
 const ENEMY = { Lojak: 1, Takedar: 2, Jukk: 3, Sterl: 4, Mohaca: 5, Terro: 6, Klonk: 7, Priker: 8 };
@@ -17,7 +17,7 @@ const DECK_BAN = [['Haymaker', 'TotemFairySkill']];
 const LOCS8 = ['Head', 'ChestUpper', 'ArmUpperLeft', 'ArmUpperRight', 'HandLeft', 'HandRight', 'LegUpperLeft', 'LegUpperRight'];
 // v9 跟卡片無關：只重算盔甲記錄不準的刀（遊戲記錄打在盔甲的傷害比以為剩的盔甲還多）
 const armorMismatch = (r, a) => !!(r && Array.isArray(r.ha) && Array.isArray(a && a.parts) && a.parts.some(pp => pp && pp.layer === 'armor' && (Number(pp.damage) || 0) > (Number(r.ha[LOCS8.indexOf(pp.part)]) || 0) * 1e6 * 1.05 + 1e6));
-const VER_CARDS = { 5: ['DecayingAttack'], 6: ['PlagueAttack'], 7: ['InnerTruth'], 8: ['TriangleSupport'], 9: armorMismatch, 10: ['WhipOfLightning'], 11: ['WhipOfLightning', 'PowerBubble'], 12: ['PowerBubble'], 13: ['PowerBubble'] };
+const VER_CARDS = { 5: ['DecayingAttack'], 6: ['PlagueAttack'], 7: ['InnerTruth'], 8: ['TriangleSupport'], 9: armorMismatch, 10: ['WhipOfLightning'], 11: ['WhipOfLightning', 'PowerBubble'], 12: ['PowerBubble'], 13: ['PowerBubble'], 14: ['PowerBubble'] };
 function simFresh(r, a) {
   if (!r || !(r.v >= 4)) return false;
   if (r.v >= SIM_VER) return true;
@@ -96,7 +96,7 @@ function createSimExp(deps) {
     if (!p || !a.cards || a.cards.length !== 3) return null;
     const t = p.raid_research_tree || {}, g = (k) => Number(t[k]) || 0;
     const ei = ENEMY[a.boss];
-    const necro = { armor: g('ArmorDamage'), body: g('BodyDamage'), head: g('HeadDamage'), chest: g('ChestDamage'), limb: g('LimbDamage'), enemy: ei ? g('RaidEnemy' + ei + 'Damage') : 0, boss: a.boss || '' };   // boss：模擬器照王修正腐蝕性氣泡
+    const necro = { armor: g('ArmorDamage'), body: g('BodyDamage'), head: g('HeadDamage'), chest: g('ChestDamage'), limb: g('LimbDamage'), enemy: ei ? g('RaidEnemy' + ei + 'Damage') : 0, boss: a.boss || '' };   // boss：王名（只是記著，模擬器不照王修正；王的差別在 enemy 研究）
     const rl = Number(a.raidLevel) || Number(p.player_raid_level) || 0;
     const tau = 4.002 * Math.pow(rl, 0.884) * LOY[Math.max(0, Math.min(12, Number(p.loyalty_level) || 0))] * (1 + env.morale);
     const mirror = (Number(a.cycle) || 1) >= 2 ? 0.35 : 0;

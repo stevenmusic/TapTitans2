@@ -12941,7 +12941,8 @@
                 const lk = r.player + raidRecoModeKey(); if (vers[i] === RAID_RECO_VER && !raidRecoLast.has(lk)) raidRecoLast.set(lk, ent);
                 /* 只在同一隻王、他沒再出刀時顯示（出刀後、換王後的舊推薦不對）；沿用與否照樣交給 raidRecoReuse 判斷 */
                 { const ci = raidPlayerCycleInfo(r.player, r.attacks), nr = raidNextRaidPending() || ci.remaining <= 0, usedNow = nr ? [] : [...(ci.used || [])], nNow = Math.min(nr ? RAID_ATTACKS_PER_CYCLE : ci.remaining, RAID_ATTACKS_MAX);
-                  let bossOld = null; try { bossOld = JSON.parse(rem.sig)[1]; } catch (e) {}
+                  let bossOld = null, buffOld = null; try { const so = JSON.parse(rem.sig); bossOld = so[1]; const eo = JSON.parse(so[so.length - 2]); buffOld = JSON.stringify([eo[0], eo[1]]); } catch (e) {}
+                  if (buffOld !== await raidRecoBuffReady()) { raidRecoServerLast.why = '伺服器上那份是別的加成類型（上一場）算的，不顯示'; return null; }
                   const uOld = new Set(rem.used || []);
                   if (bossOld !== raidBossId() || rem.n !== nNow || uOld.size !== usedNow.length || usedNow.some(c => !uOld.has(c))) { raidRecoServerLast.why = '伺服器上那份是他出刀前或換王前算的，不顯示'; return null; } }
                 return { ver: vers[i], rows: rem.rows }; } }
@@ -13464,7 +13465,10 @@
         function raidRecoStaleKeep(name) { const h = raidLogRecoHtml.get(name); if (h) raidLogRecoStale.set(name, h); }
         /* 舊的推薦只在「同一隻王、同一輪、他還沒再出刀」時才顯示：他出刀後、換王後算的推薦已經不對（裡面有他剛用掉的卡、或是上一隻王的部位），
            寧可顯示「計算中 %」也不要顯示錯的（Steven：開打後看到的「舊的推薦」不是他出刀前那份） */
-        function raidRecoSameTurn(sigA, sigB) { const a = String(sigA || '').split('|'), b = String(sigB || '').split('|'); return a.length >= 7 && [3, 4, 5, 6].every(i => a[i] === b[i]); }   // raidRecoStateSig：王、第幾輪、剩幾刀、用過的卡
+        /* 這場的加成類型（加成數值＋延長秒數）：換場次時加成不同，上一場加成算的推薦不能先拿出來顯示（Steven：換場後第一次按推薦，先跳出上一場加成的牌組）；加成一樣才沿用 */
+        let raidRecoBuffLast = null;
+        async function raidRecoBuffReady() { if (raidRecoBuffLast == null) { try { await raidSimEnv(); } catch (e) {} } return raidRecoBuffLast; }
+        function raidRecoSameTurn(sigA, sigB) { const a = String(sigA || '').split('|'), b = String(sigB || '').split('|'); return a.length >= 9 && [3, 4, 5, 6, 8].every(i => a[i] === b[i]); }   // raidRecoStateSig：王、第幾輪、剩幾刀、用過的卡、加成類型
         function raidRecoStaleHtml(name, pct) {
             let h = raidLogRecoStale.get(name); if (!h) return null;
             { const r = (raidLogLastRanked || []).find(x => x && x.player === name), m = h.match(/^<!--([^>]*)-->/); if (r && !(m && raidRecoSameTurn(m[1], raidRecoStateSig(r)))) return null; }
@@ -13547,13 +13551,14 @@
                 raidLogRenderPlayerReco(r);
             });
         }
-        function raidRecoStateSig(r) { const ci = raidPlayerCycleInfo(r.player, r.attacks); return ['s1', raidNextOn() ? 'next' : '', raidNextRaidPending() ? 'next' : '', raidBossId(), ci.cycle, ci.remaining, [...(ci.used || [])].sort().join('+'), raidRecoFinPref.has(r.player) ? (raidRecoFinPref.get(r.player) ? 'F1' : 'F0') : 'Fa'].join('|'); }
+        function raidRecoStateSig(r) { const ci = raidPlayerCycleInfo(r.player, r.attacks); return ['s1', raidNextOn() ? 'next' : '', raidNextRaidPending() ? 'next' : '', raidBossId(), ci.cycle, ci.remaining, [...(ci.used || [])].sort().join('+'), raidRecoFinPref.has(r.player) ? (raidRecoFinPref.get(r.player) ? 'F1' : 'F0') : 'Fa', raidRecoBuffLast || '?'].join('|'); }
         const raidRecoGen = new Map();   // 每次重畫推薦加 1：只有最新那一次算完才寫畫面
         // 正在算的時候，畫面因為別人出刀、血量變而重畫：這個人自己的狀態（輪次、剩幾刀、用過的卡、開關）沒變就不從頭重算，
         // 只把目前進度畫回新的框，記一個「待更新」；算完再補一次（血量變的部分沿用快取，很快）
         const raidRecoBusy = new Map();
         const RAID_RECO_MIN_GAP_MS = 20000, raidRecoLastDone = new Map(), raidRecoOwnSig = new Map(), raidRecoDefer = new Map();   // 別人出刀觸發的重算：同一個人 20 秒內最多算一次
         async function raidLogRenderPlayerReco(r) {
+            if (raidRecoBuffLast == null) await raidRecoBuffReady();   // 第一次：先知道這場的加成類型，才知道存的推薦能不能先顯示
             const sig = raidRecoStateSig(r) + '|' + raidRecoVoidOn(r) + '|' + (raidNextOn() ? 'next' : '');   // 開關（含「下一隻」）切了就不是同一次計算
             const b = raidRecoBusy.get(r.player);
             if (b && b.sig === sig) {
@@ -16343,6 +16348,7 @@
             if (strategy === 'clear' && openHp > 0 && smallHp0 / openHp <= 0.2) strategy = guildCap > 0 && guildCap >= openHp ? 'sweep' : 'park';
             const envOut = { board, curse, buff, extraSec, morale, season, open, plans, mirror, hp, hpA, hpSim, miss, strategy, bigPart, bigShare, armorLeft, nBody, guildCap };
             raidSimEnvLast = envOut;
+            if (!raidSimActive) raidRecoBuffLast = JSON.stringify([buff, extraSec]);   // 推薦顯示舊結果前比對用：加成類型不同（換場次）就不顯示上一份
             return envOut;
         }
         // 一組牌：先每種打法跑 8 次挑傷害最高的（screen），之後再跑 200 次算平均和 P25～P75（final）

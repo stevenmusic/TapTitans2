@@ -8076,7 +8076,7 @@
         function ncOpen() { if (!ncDbP) ncDbP = new Promise((ok, ng) => { try { const q = indexedDB.open(NC_DB, 1); q.onupgradeneeded = () => q.result.createObjectStore('kv', { keyPath: 'k' }); q.onsuccess = () => ok(q.result); q.onerror = () => ng(q.error); } catch (e) { ng(e); } }); return ncDbP; }
         async function ncGet(k) { try { const db = await ncOpen(); return await new Promise((ok) => { const r = db.transaction('kv').objectStore('kv').get(k); r.onsuccess = () => ok(r.result ? r.result.v : null); r.onerror = () => ok(null); }); } catch (e) { return null; } }
         async function ncPut(k, v) { try { const db = await ncOpen(); await new Promise((ok) => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put({ k, v }); tx.oncomplete = ok; tx.onerror = ok; }); } catch (e) {} }
-        const NC_SIM_VER = 'sim33-' + RAID_RECO_VER;   // 模擬器、推薦換版就整包重抓（伺服器升版會重算舊刀，舊的存檔不能用）。raidsim.js v34 只加快、結果逐位相同，所以沿用 sim33 的存檔
+        const NC_SIM_VER = 'sim35-' + RAID_RECO_VER;   // 模擬器、推薦換版就整包重抓（伺服器升版會重算舊刀，舊的存檔不能用）。v35：腐蝕性氣泡照王修正（伺服器 SIM_VER 12 重算有氣泡的刀）
         let raidSimExpSaveT = null;
         function raidSimExpSave() { clearTimeout(raidSimExpSaveT); raidSimExpSaveT = setTimeout(() => { ncPut('attack-sim', { ver: NC_SIM_VER, at: raidSimExpFullAt, maxTs: raidSimExpMaxTs, sim: Object.fromEntries(raidSimExpMap) }); }, 5000); }
         async function raidSimExpLoad() {
@@ -12935,6 +12935,11 @@
             for (let i = 0; i < keys.length; i++) { const rem = got[keys[i]]; if (rem && Array.isArray(rem.rows) && rem.rows.length) {
                 const ent = { ...rem, used: new Set(rem.used || []), calcAt: rem.calcAt || rem.at };
                 const lk = r.player + raidRecoModeKey(); if (vers[i] === RAID_RECO_VER && !raidRecoLast.has(lk)) raidRecoLast.set(lk, ent);
+                /* 只在同一隻王、他沒再出刀時顯示（出刀後、換王後的舊推薦不對）；沿用與否照樣交給 raidRecoReuse 判斷 */
+                { const ci = raidPlayerCycleInfo(r.player, r.attacks), nr = raidNextRaidPending() || ci.remaining <= 0, usedNow = nr ? [] : [...(ci.used || [])], nNow = Math.min(nr ? RAID_ATTACKS_PER_CYCLE : ci.remaining, RAID_ATTACKS_MAX);
+                  let bossOld = null; try { bossOld = JSON.parse(rem.sig)[1]; } catch (e) {}
+                  const uOld = new Set(rem.used || []);
+                  if (bossOld !== raidBossId() || rem.n !== nNow || uOld.size !== usedNow.length || usedNow.some(c => !uOld.has(c))) { raidRecoServerLast.why = '伺服器上那份是他出刀前或換王前算的，不顯示'; return null; } }
                 return { ver: vers[i], rows: rem.rows }; } }
             raidRecoServerLast.why = '伺服器上沒有這個帳號最近 6 版的推薦';
             return null;
@@ -13270,7 +13275,7 @@
             for (let a = 0; a < own.length; a++) for (let b = a + 1; b < own.length; b++) { const cards = [MS, own[a], own[b]]; if (raidSimDeckBanned(cards)) continue;   /* 不限公會打過的組合（快來加入！ 晨星＋皎月光束＋瘋狂無效 公會只打過 1 次：模擬 734M、實際 727.8M，比推薦的 714M 高） */ const hp = fS.hitParts(cards);
                 const plans = tgs.filter(tg => tg.every(k => hp.includes(k))).map(tg => ({ tg, label: '', cap: env.hp ? tg.reduce((t, k) => t + (env.hp[k] || 0), 0) : undefined })); if (plans.length) list.push({ cards, plans }); }
             if (!list.length) return null;
-            const pool = (await raidSimEvalPool(P, envS, me, list, 1, null, 8)).filter(o => o.final).sort((a, b) => b.avg - a.avg);
+            const pool = (await raidSimEvalPool(P, envS, me, list, 1, null, 24)).filter(o => o.final).sort((a, b) => b.avg - a.avg);   /* 精算前 24 名（原本 8）：初篩只跑 2 次、誤差約 ±5%，實測跟第 1 名差 1% 內的晨星組初篩排到第 14 名（晨星＋爆擊增強＋處決之斧 初篩 946M、精算 998M，被刷掉） */
             return pool[0] ? { ...pool[0], ms: { mode: plan.mode, now: plan.now, need: msNeed }, alts: pool.slice(0, 8).map(o => ({ ...o, ms: { mode: plan.mode, now: plan.now, need: msNeed } })) } : null;   // alts：前 8 名晨星組（最強那組的卡可能跟別組撞，換一組晨星合計可能更高）
         }
         // 凱旋行軍：禁打 0～1 個時，其他部位清成骨架（≥6 個）後打最厚的部位。算這個人「凱旋行軍那組在 6 骨架時打最厚部位」最好的一組
@@ -13297,7 +13302,7 @@
             for (let a = 0; a < own.length; a++) for (let b = a + 1; b < own.length; b++) { const cards = [FIN, own[a], own[b]]; if (raidSimDeckBanned(cards) || !fS.hitParts(cards).includes(big)) continue;
                 list.push({ cards, plans: [{ tg: [big], label: '', cap: env.hp ? env.hp[big] : undefined }] }); }
             if (!list.length) return null;
-            const pool = (await raidSimEvalPool(P, envS, me, list, 1, null, 8)).filter(o => o.final).sort((a, b) => b.avg - a.avg);
+            const pool = (await raidSimEvalPool(P, envS, me, list, 1, null, 24)).filter(o => o.final).sort((a, b) => b.avg - a.avg);   /* 精算前 24 名（原本 8）：初篩只跑 2 次、誤差約 ±5%，實測跟第 1 名差 1% 內的晨星組初篩排到第 14 名（晨星＋爆擊增強＋處決之斧 初篩 946M、精算 998M，被刷掉） */
             return pool[0] ? { ...pool[0], big, alts: pool.slice(0, 3).map(o => ({ ...o, big })) } : null;   // alts：前 3 名（最強那組的卡可能跟別組撞）
         }
         // 這輪（或到下一輪結束）全公會剩下的傷害，夠不夠把最厚以外的部位清成骨架
@@ -13411,7 +13416,10 @@
         }
         window.addEventListener('hashchange', () => { if (location.hash === '#recolog') raidRecoLogShow(); });
         window.addEventListener('load', () => { if (location.hash === '#recolog') setTimeout(raidRecoLogShow, 500); });
-        function raidRecoReuse(name, sig, used, n, lvNow) {
+        /* 帳號整體強度：點擊基礎傷害（突襲等級、忠誠度）、死靈熊研究。沿用上次的推薦前比對，差超過 1%（研究差 0.5%）就重算 */
+        function raidRecoPower(me) { if (!me) return null; const nc = me.necro || {}; return { tau: Math.round((me.tau || 0) * 10) / 10, nc: ['armor', 'body', 'head', 'chest', 'limb', 'enemy'].map(k => Math.round((Number(nc[k]) || 0) * 1000) / 1000) }; }
+        function raidRecoPowerWhy(a, b) { if (!b) return ''; if (!a || !(a.tau > 0) || !Array.isArray(a.nc)) return '上次的推薦沒記帳號強度（舊版存的）'; if (Math.abs(b.tau / a.tau - 1) > 0.01) return `帳號強度變了（點擊基礎 ${a.tau}→${b.tau}）`; const i = b.nc.findIndex((x, k) => Math.abs(x - (a.nc[k] || 0)) > 0.005); return i >= 0 ? '死靈熊研究變了' : ''; }
+        function raidRecoReuse(name, sig, used, n, lvNow, pwNow) {
             const L = raidRecoLast.get(name + raidRecoModeKey()); raidRecoReuse.why = '';
             if (!L || !(L.rows && L.rows.length)) { raidRecoReuse.why = '沒有上次的推薦'; return null; }
             /* 算完 RAID_RECO_HOLD_MIN 分鐘內不重算：只有「必要條件」才重算——換王、禁打變了、部位層別變了（詛咒甲沒了、甲爆了、肉爆了）、
@@ -13439,13 +13447,18 @@
             // 別人把盔甲打掉：某個部位從「盔甲夠打完整刀」變成「打到一半會破甲」（或反過來），模擬出來的傷害會變
             const shortB = Object.entries(need).find(([k, d]) => { const a0 = (L.armorAt || {})[k] || 0, a1 = Math.max(0, Number((P[k] || {}).armor) || 0), mx = Number((P[k] || {}).armorMax) || a0; return a0 > 0 && (d > a0) !== (d > a1) && raidHpBucket(a0, mx) !== raidHpBucket(a1, mx); });
             if (!hold && (shortHp || shortA || shortB)) { raidRecoReuse.why = shortHp ? `部位剩的血吃不下（${raidPartLabel ? raidPartLabel(shortHp[0]) : shortHp[0]}）` : shortA ? `盔甲不夠盔甲組打（${shortA[0]}）` : `別人把盔甲打掉、破甲時機變了（${shortB[0]}）`; return null; }
-            if (lvNow && rows.some(x => (x.rawCards || x.cards || []).some(c => (lvNow[c] || 0) !== (L.lv[c] || 0)))) { raidRecoReuse.why = '卡片等級變了（換水晶／升級）'; return null; }   // 要沿用的組，卡片等級變了
+            if (lvNow && rows.some(x => (x.rawCards || x.cards || []).some(c => (lvNow[c] || 0) !== (L.lv[c] || 0)))) { raidRecoReuse.why = '卡片等級變了（換水晶／升級）'; return null; }
+            { const pw = raidRecoPowerWhy(L.pw, pwNow); if (pw) { raidRecoReuse.why = pw; return null; } }   // 要沿用的組，卡片等級變了
             return rows;
         }
         const raidLogRecoStale = new Map(Object.entries(raidRecoOldVerHtml)), raidRecoWritten = new Map();   // raidRecoWritten：玩家 → 最後寫上畫面的是第幾次計算   // 玩家 → 上一次算好的內容（狀態變了、正在重算）
         function raidRecoStaleKeep(name) { const h = raidLogRecoHtml.get(name); if (h) raidLogRecoStale.set(name, h); }
+        /* 舊的推薦只在「同一隻王、同一輪、他還沒再出刀」時才顯示：他出刀後、換王後算的推薦已經不對（裡面有他剛用掉的卡、或是上一隻王的部位），
+           寧可顯示「計算中 %」也不要顯示錯的（Steven：開打後看到的「舊的推薦」不是他出刀前那份） */
+        function raidRecoSameTurn(sigA, sigB) { const a = String(sigA || '').split('|'), b = String(sigB || '').split('|'); return a.length >= 7 && [3, 4, 5, 6].every(i => a[i] === b[i]); }   // raidRecoStateSig：王、第幾輪、剩幾刀、用過的卡
         function raidRecoStaleHtml(name, pct) {
             let h = raidLogRecoStale.get(name); if (!h) return null;
+            { const r = (raidLogLastRanked || []).find(x => x && x.player === name), m = h.match(/^<!--([^>]*)-->/); if (r && !(m && raidRecoSameTurn(m[1], raidRecoStateSig(r)))) return null; }
             { const d = document.createElement('div'); d.innerHTML = h; let inner = d.querySelector('[data-stale]'); while (inner && inner.nextElementSibling) { h = inner.nextElementSibling.innerHTML; d.innerHTML = h; inner = d.querySelector('[data-stale]'); } }   // 裡面已經有舊推薦外框：拆掉，只留一層
             return `<div data-prog data-stale="1" style="font-size:12px; font-weight:800; color:#b9770e; margin-bottom:4px;">舊的推薦・重新計算中 ${Math.max(1, pct || 1)}%</div><div style="border-left:3px solid #e0a040; padding-left:6px;">${h.replace(/^<!--[^>]*-->/, '')}</div>`;
         }
@@ -13712,15 +13725,16 @@
                     if (!quick) await raidRecoCalWait(r);   /* 校正還沒算好（剛打開網頁，這兩場的應打還在載）就先等：不然先用沒校正的算一次，校正好了 2 分鐘後又整批重算 */
                     const split0 = raidNextOn() && (!nextRound || predicted) ? await raidNextBossSplit(Math.min(info.remaining || 0, RAID_ATTACKS_MAX), r.player).catch(() => null) : null;   // 要留幾組給下一隻王（王的血一直在掉，組數變了要重算）
                     const reuseSig = JSON.stringify([raidNextOn() ? 'next' + (split0 ? split0.m : 0) : '', raidBossId(), (raidBannedParts || []).slice().sort(), Object.entries(raidState.parts).map(([k, x]) => k + ((Number(x.armor) || 0) > 0 ? (x.cursed ? 'a' : 'A') : (Number(x.body) || 0) > 0 ? 'B' : 'S')).sort(), (ph => ph ? ph.phase + ':' + (ph.order || []).slice(0, 1).join(',') : '')(raidPhaseInfo(await raidSimEnv())) /* 打王順序只看第一個（現在該先打的部位）：後面幾個部位互換順序，推薦的組幾乎不變，不用整套重算 */, nextRound, voidLaterGo, sixNow, raidRecoFinPref.get(r.player), raidRecoVoidPref.get(r.player), !!(skel && skel.ok), !!(vReach && vReach.ok), await (async () => { const e = await raidSimEnv(); return JSON.stringify([e.buff, e.extraSec, e.curse, e.morale]); })(), raidCalSig()]);   /* 凱旋行軍／瘋狂無效等不等得到變了也要重算；校正換了也重算（不然沿用舊校正算的推薦、伺服器共用的別台裝置舊結果，跟牌組頁、攻擊紀錄的應打對不上） */
-                    const lvNow = (() => { const v = raidAccountInfo(r.player); return v ? raidSimPlayerNow(v, { morale: 0, season: {} }).lv : {}; })();   // 卡片等級（換水晶、攻擊紀錄等級更新）：沿用的組用到的卡等級變了就重算
+                    const meNow0 = (() => { const v = raidAccountInfo(r.player); return v ? raidSimPlayerNow(v, { morale: 0, season: {} }) : null; })(), lvNow = meNow0 ? meNow0.lv : {};
+                    const pwNow = raidRecoPower(meNow0);   // 帳號整體強度（突襲等級、忠誠度、死靈熊研究）：變了也要重算（以前只看卡片等級，mfchen 升級後沿用的推薦應打少算 1.9%）   // 卡片等級（換水晶、攻擊紀錄等級更新）：沿用的組用到的卡等級變了就重算
                     const force = raidRecoForce.delete(r.player);   // 手動按的：這次不沿用（用完就清掉）
-                    let reuse = oldRows ? oldRows : force ? null : raidRecoReuse(r.player, reuseSig, info.used, n0, lvNow); let reuseWhy = raidRecoReuse.why || '';   /* 原因馬上記下來：好幾個人同時在算，raidRecoReuse.why 會被別人蓋掉（記錄會寫錯原因） */   // oldRows：伺服器上次的推薦，只拿來先畫出來
+                    let reuse = oldRows ? oldRows : force ? null : raidRecoReuse(r.player, reuseSig, info.used, n0, lvNow, pwNow); let reuseWhy = raidRecoReuse.why || '';   /* 原因馬上記下來：好幾個人同時在算，raidRecoReuse.why 會被別人蓋掉（記錄會寫錯原因） */   // oldRows：伺服器上次的推薦，只拿來先畫出來
                     /* 本機沒有（無痕、換裝置、剛打開）：先看伺服器上有沒有別人在同一個狀態算好的整份推薦，有就直接用，不重算 */
                     const runKey = raidRecoRunKey(r);
                     if (!reuse && !force && runKey) { try { const rem = await kvGet(runKey);
                         if (rem && rem.sig === reuseSig && rem.n === n0 && Array.isArray(rem.rows) && rem.rows.length) {
                             raidRecoLast.set(r.player + raidRecoModeKey(), { ...rem, used: new Set(rem.used || []) });
-                            reuse = raidRecoReuse(r.player, reuseSig, info.used, n0, lvNow); if (!reuse) reuseWhy = raidRecoReuse.why || reuseWhy;
+                            reuse = raidRecoReuse(r.player, reuseSig, info.used, n0, lvNow, pwNow); if (!reuse) reuseWhy = raidRecoReuse.why || reuseWhy;
                             if (reuse) raidRecoLogAdd({ p: r.player, ev: '沿用', why: '伺服器上同狀態算好的推薦' }); } } catch (e) {} }
                     /* 重算頻率限制：他自己的狀態沒變（沒出刀、沒換開關），只是別人出刀讓盤面變了，上次算完不到 20 秒就先不算，
                        畫面維持上次的推薦（不標「舊的推薦」），20 秒到了再一次算（期間多少人出刀都只算一次）。他自己出刀、手動按推薦一律馬上算 */
@@ -13830,7 +13844,7 @@
                         if (simPick && msRow) simPick = simPick.concat([msRow]);
                         if (split && simPick && simPick.length) raidSplitPlan.set(r.player, { boss: raidBossId(), n: n0, m: simPick.filter(x => !x.nextBoss).length });   // 記住這次排的「這隻王打幾組」，之後出刀照這個扣
                       }
-                      if (simPick && simPick.length && !quick) { const prevL = reuse ? raidRecoLast.get(r.player + raidRecoModeKey()) : null; raidRecoLast.set(r.player + raidRecoModeKey(), { at: Date.now(), sig: reuseSig, used: new Set(info.used || []), n: n0, rows: simPick, lv: { ...lvNow }, armorAt: Object.fromEntries(Object.entries(raidState.parts || {}).map(([k, x]) => [k, Math.max(0, Number(x.armor) || 0)])), hpAt: Object.fromEntries(Object.entries(raidState.parts || {}).map(([k, x]) => [k, Math.max(0, Number(x.armor) || 0) + Math.max(0, Number(x.body) || 0)])), ...(prevL ? { sig: prevL.sig, armorAt: prevL.armorAt, hpAt: prevL.hpAt, calcAt: prevL.calcAt || prevL.at } : { calcAt: Date.now() }) /* 沿用時保留真正算的那次的時間和盤面：2 分鐘從真的算的時候起算，之後跟算的那時候比 */ }); { const ent = raidRecoLast.get(r.player + raidRecoModeKey()); if (finBg && ent) { if (finBg.nP <= RAID_FIN_INLINE_N) { await raidRecoFinBgRun(r, finBg, ent, msRow, runKey, data, simFns, true).catch(() => {}); simPick = ent.rows; } else setTimeout(() => raidRecoFinBgRun(r, finBg, ent, msRow, runKey, data, simFns).catch(() => {}), 0); }   /* 剩 3 刀以內：凱旋行軍要不要留直接在推薦裡比完（刀數少很快），不然先顯示沒留凱旋的推薦、背景比完才換，容易看到沒留 */ if (runKey && ent) kvSet(runKey, { ...ent, used: [...(ent.used || [])], rows: (ent.rows || []).map(x => ({ ...x, simDmg: x.simDmg ? Object.fromEntries(Object.entries(x.simDmg).filter(([k2]) => !/^(alts|plansFull|by)$/.test(k2))) : x.simDmg })) }); }   /* 存到伺服器，別的裝置、無痕打開同狀態直接用 */ raidRecoLastSave(); }   // armorAt：算的時候每個部位剩的盔甲
+                      if (simPick && simPick.length && !quick) { const prevL = reuse ? raidRecoLast.get(r.player + raidRecoModeKey()) : null; raidRecoLast.set(r.player + raidRecoModeKey(), { at: Date.now(), sig: reuseSig, used: new Set(info.used || []), n: n0, rows: simPick, lv: { ...lvNow }, pw: pwNow, armorAt: Object.fromEntries(Object.entries(raidState.parts || {}).map(([k, x]) => [k, Math.max(0, Number(x.armor) || 0)])), hpAt: Object.fromEntries(Object.entries(raidState.parts || {}).map(([k, x]) => [k, Math.max(0, Number(x.armor) || 0) + Math.max(0, Number(x.body) || 0)])), ...(prevL ? { sig: prevL.sig, armorAt: prevL.armorAt, hpAt: prevL.hpAt, calcAt: prevL.calcAt || prevL.at, pw: prevL.pw } : { calcAt: Date.now() }) /* 沿用時保留真正算的那次的時間和盤面：2 分鐘從真的算的時候起算，之後跟算的那時候比 */ }); { const ent = raidRecoLast.get(r.player + raidRecoModeKey()); if (finBg && ent) { if (finBg.nP <= RAID_FIN_INLINE_N) { await raidRecoFinBgRun(r, finBg, ent, msRow, runKey, data, simFns, true).catch(() => {}); simPick = ent.rows; } else setTimeout(() => raidRecoFinBgRun(r, finBg, ent, msRow, runKey, data, simFns).catch(() => {}), 0); }   /* 剩 3 刀以內：凱旋行軍要不要留直接在推薦裡比完（刀數少很快），不然先顯示沒留凱旋的推薦、背景比完才換，容易看到沒留 */ if (runKey && ent) kvSet(runKey, { ...ent, used: [...(ent.used || [])], rows: (ent.rows || []).map(x => ({ ...x, simDmg: x.simDmg ? Object.fromEntries(Object.entries(x.simDmg).filter(([k2]) => !/^(alts|plansFull|by)$/.test(k2))) : x.simDmg })) }); }   /* 存到伺服器，別的裝置、無痕打開同狀態直接用 */ raidRecoLastSave(); }   // armorAt：算的時候每個部位剩的盔甲
                     } finally { if (!reuse && !quick) { raidRecoLogAdd({ p: r.player, ev: '算完', ms: Date.now() - recoT0 }); raidRecoLastDone.set(r.player, Date.now()); raidRecoOwnSig.set(r.player, sig0); } if (held) { held = false; raidRecoRelease(); } if (raidRecoProg.has(r.player)) raidRecoDoneAt.set(r.player, Date.now()); raidRecoProgDone(r.player); const w = (raidRecoDoneAt.get(r.player) || 0) + 250 - Date.now(); if (w > 0) await new Promise(res => setTimeout(res, w)); }
                     if (raidRecoGen.get(r.player) !== gen) return;   // 算的期間又重畫了：舊的結果不要蓋掉新的
                     if (simPick) { const seen = new Set(); simPick = simPick.filter(x => { const cs = x.rawCards || x.cards; if (cs.some(c => seen.has(c))) { raidRecoLogAdd({ p: r.player, ev: '少一組', why: '卡片重複被拿掉：' + cs.join('+') }); return false; } cs.forEach(c => seen.add(c)); return true; }); }   /* 被拿掉就記在 #recolog（這是前面挑牌有漏洞，要追） */   // 總檢查：卡片不能重複（外面加的凱旋行軍、下一隻王也算）
@@ -15305,7 +15319,7 @@
                     for (let a = 0; a < own.length; a++) for (let b = a + 1; b < own.length; b++) { const cards = [VOID, own[a], own[b]]; if (raidSimDeckBanned(cards) || !fF.playable(cards)) continue;
                         const hp = fF.hitParts(cards); const plans = []; envF.plans.forEach(pl => { const tg = pl.tg.filter(k => hp.includes(k)); if (tg.length && !plans.some(x => x.tg.join() === tg.join())) plans.push({ tg, label: pl.label }); });
                         const pl2 = raidSimPlansFor(cards, envF.board, plans); if (pl2.length) vlist.push({ cards, plans: pl2 }); }
-                    return vlist.length ? (await raidSimEvalPool(P, envF, me, vlist, 1, seg(0, 8), 20)).filter(o => o.final).sort((a, b) => b.avg - a.avg).slice(0, 8) : [];
+                    return vlist.length ? (await raidSimEvalPool(P, envF, me, vlist, 1, seg(0, 8), 30)).filter(o => o.final).sort((a, b) => b.avg - a.avg).slice(0, 8) : [];
                 })(); raidSimMemo.set(vKey, vpoolP); vpoolP.catch(() => raidSimMemo.delete(vKey)); if (raidSimMemo.size > 300) raidSimMemo.delete(raidSimMemo.keys().next().value); }
                 const gotP = raidSimPoolGetOrEval(poolKey, P, env, me, list.concat(extra), n, seg(P0, P1), null, fast || !RAID_SIM_SWAP_ON ? null : (pool) => expand(pool, env, playable, hitParts, null, RAID_SIM_SWAP_K, RAID_SIM_SWAP_TOP));   /* 跟瘋狂組的候選同時算（互不影響，核心不會閒著） */ gotP.catch(() => {});
                 const vpool = raidDecayAdj((await vpoolP).map(o => ({ ...o }))).sort((a, b) => b.avg - a.avg); if (info.poolOut) info.poolOut.vpool = vpool;   /* 瘟疫暫時打折也套在瘋狂候選 */
@@ -15753,8 +15767,8 @@
         function raidSimLoad() {
             if (raidSimReady) return raidSimReady.then(P => { raidDeckCalApply(P); return P; });
             raidSimReady = (async () => {
-                if (!window.RaidSim) await new Promise((ok, ng) => { const sc = document.createElement('script'); sc.src = 'raid-sim/raidsim.js?v=34'; sc.onload = ok; sc.onerror = ng; document.head.appendChild(sc); });
-                const [sk, cal] = await Promise.all([fetch('raid-sim/skills.json?v=1').then(r => r.json()), fetch('raid-sim/calibration.json?v=24').then(r => r.json())]);
+                if (!window.RaidSim) await new Promise((ok, ng) => { const sc = document.createElement('script'); sc.src = 'raid-sim/raidsim.js?v=35'; sc.onload = ok; sc.onerror = ng; document.head.appendChild(sc); });
+                const [sk, cal] = await Promise.all([fetch('raid-sim/skills.json?v=1').then(r => r.json()), fetch('raid-sim/calibration.json?v=25').then(r => r.json())]);
                 RaidSim.init(sk);
                 { /* 校正要用的場次（上一場、最近一場同樣場次加成的）先載好，不然第一次算推薦時校正資料不夠 */
                   const SS = serverSessionsSummary || [], cur0 = SS[0], same = cur0 && SS.slice(1).find(x => x && x.buffType && x.buffType === cur0.buffType && (x.attackCount || 0) >= 300);
@@ -16173,7 +16187,7 @@
             const t = p.raid_research_tree || {}, g = (k) => Number(t[k]) || 0;
             const ei = RAID_ENEMY_INDEX[opt.boss || (raidState && raidState.bossName)];
             const enemy = ei ? g('RaidEnemy' + ei + 'Damage') : [1, 2, 3, 4, 5, 6, 7, 8].reduce((x, i) => x + g('RaidEnemy' + i + 'Damage'), 0) / 8;
-            const necro = { armor: g('ArmorDamage'), body: g('BodyDamage'), head: g('HeadDamage'), chest: g('ChestDamage'), limb: g('LimbDamage'), enemy };
+            const necro = { armor: g('ArmorDamage'), body: g('BodyDamage'), head: g('HeadDamage'), chest: g('ChestDamage'), limb: g('LimbDamage'), enemy, boss: opt.boss || (raidState && raidState.bossName) || '' };   // boss：模擬器照王修正腐蝕性氣泡（calibration.json pbBoss）
             const rl = Number(p.player_raid_level) || 0;
             // 點擊基礎傷害（攻擊紀錄擬合）：4.0 × 突襲等級^0.884 × 忠誠度（實際等級）× (1＋門票)；死靈熊研究由模擬照部位套用
             const loy = RAID_LOYALTY_MULT[Math.max(0, Math.min(12, Number(p.loyalty_level) || 0))] || 1.34;   // 一律用這個人實際的忠誠度
@@ -16376,7 +16390,7 @@
                 const n = raidSimWorkerN();   // RAID_SIM_WORKERS：後台批次用滿全部核心   // 前景（按推薦）用多個 Worker 全速算、留一個核心給畫面；背景只用其中 1 個並節流
                 const pool = { ws: [], wait: new Map(), seq: 0, n };   /* 用到才開：載入時只開 1 個（背景只用 1 個），按推薦才補到 n 個——一次開十幾個 Worker 記憶體會瞬間衝高 */
                 pool.add = () => {
-                    const w = new Worker('raid-sim/simworker.js?v=41');
+                    const w = new Worker('raid-sim/simworker.js?v=42');
                     w.onmessage = (e) => { const cb = pool.wait.get(e.data.id); if (!cb) return; pool.wait.delete(e.data.id); if (e.data.error) cb.ng(new Error(e.data.error)); else cb.ok(e.data.out); };
                     w.onerror = (e) => { e.preventDefault && e.preventDefault(); console.error('simworker', e && e.message); if (raidSimPool === pool) raidSimPool = null; try { pool.ws.forEach(x => x.terminate()); } catch (e2) {} pool.wait.forEach(cb => cb.ng(new Error('worker'))); pool.wait.clear(); };
                     pool.ws.push(w);

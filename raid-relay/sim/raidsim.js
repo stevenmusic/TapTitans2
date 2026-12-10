@@ -55,6 +55,9 @@ function simAttack(opt, P = P0) {
   const burstDeck = deck.filter(([id]) => SK[id].cat === 'Burst').map(([id]) => ({ id, s: SK[id], rnd: burstRand.includes(id), acc: 0, thr: null }));   // acc、thr：累積觸發機率、門檻（原本放在以卡片名稱為鍵的物件）
   const affDeck = deck.filter(([id]) => SK[id].cat === 'Affliction').map(([id]) => [id, SK[id]]);
   const hasAstral = has.has('AstralEcho'), hasPlague = has.has('PlagueAttack');
+  /* 腐蝕性氣泡照王修正（P.pbBoss，王名放在 opt.necro.boss）：攻擊紀錄重算 253 刀，實際÷模擬 Klonk 1.14、Terro 1.12、Takedar 1.04，
+     其他王 0.98～1.00；同一批刀其他常用卡各王都在 ±1%，只有氣泡會（猜是這幾隻王的頭、肚子點擊比較集中，氣泡比較容易疊滿 5 層爆開） */
+  const pbK = (P.pbBoss && opt.necro && P.pbBoss[opt.necro.boss]) || 1;
   const dt = opt.dur / opt.taps;
   const out = { tap: 0, by: {} }; deck.forEach(([id]) => { out.by[id] = 0; });
   // 等級：放大（MagicPotion）每層讓其他卡等級 +10%×放大等級／8？——用 P.potionShare 調
@@ -174,7 +177,7 @@ function simAttack(opt, P = P0) {
     arr.push({ end: t + dur, start: t });
     stacks[loc][id] = arr;
     if (id === 'PowerBubble' && arr.length >= 5) { // 爆開
-      out.by.PowerBubble += hit(loc, 26 * P.aff * A(id, effLv(id, t, loc)) * opt.tau * mult('aff', loc, t));
+      out.by.PowerBubble += hit(loc, 26 * P.aff * A(id, effLv(id, t, loc)) * opt.tau * mult('aff', loc, t) * pbK);
       stacks[loc][id] = [];
     }
   };
@@ -270,7 +273,7 @@ function simAttack(opt, P = P0) {
         let dmg = 0;
         if (id === 'Disease') dmg = liveN * (1 + 0.13 * (t - (diseaseSince[l] != null ? diseaseSince[l] : t))); else dmg = liveN;
         if (hpL && board[l] && board[l].layer === 'skeleton') continue;   // 變骨架的部位：苦痛沒傷害
-        out.by[id] += hit(l, P.aff * (P.k[id] || 1) * (id === 'CosmicBarb' && has.has('SandsOfTime') ? (targets.length === 1 ? (P.cbSands1 ?? 1) : targets.length >= 4 ? (P.cbSands4 ?? 1) : 1) : 1) * A(id, lv) * opt.tau * dmg * m * dt * mult('aff', l, t, id));
+        out.by[id] += hit(l, P.aff * (P.k[id] || 1) * (id === 'PowerBubble' ? pbK : 1) * (id === 'CosmicBarb' && has.has('SandsOfTime') ? (targets.length === 1 ? (P.cbSands1 ?? 1) : targets.length >= 4 ? (P.cbSands4 ?? 1) : 1) : 1) * A(id, lv) * opt.tau * dmg * m * dt * mult('aff', l, t, id));
       }
     }
   }

@@ -21,8 +21,8 @@ const P0 = { burst: 1.17, aff: 1.0, weakenDur: 3, decayMissing: 0.35, decayK: 0.
    taps, dur, tau（每下點擊基礎傷害）, mirror（0～0.35）, curse: { type: 'Burst'|'Afflicted'|'Body', per }, buff: { burstChance, burstDamage, affChance, affDamage, all }
 */
 function simAttack(opt, P = P0) {
-  // 效能：卡片數值表先存起來（跟外面的 A 完全一樣的查法，只是不用每次去大表找）
-  const aTab = {}; const A = (id, lv) => { let a = aTab[id]; if (a === undefined) { const s = SK[id]; a = aTab[id] = s ? s.a : null; } return a ? a[Math.max(1, Math.min(150, Math.round(lv))) - 1] : 0; };
+  // 效能：卡片數值表先存起來（跟外面的 A 完全一樣的查法，只是不用每次去大表找）；aLast：每張卡記上一次查的等級和數值，等級一樣就直接用（只在這一刀的模擬裡，等級不同就重查）
+  const aTab = new Map(), aLast = new Map(); const A = (id, lv) => { let c = aLast.get(id); if (c !== undefined && c.lv === lv) return c.v; let a = aTab.get(id); if (a === undefined) { const s = SK[id]; a = s ? s.a : null; aTab.set(id, a); } const v = a ? a[Math.max(1, Math.min(150, Math.round(lv))) - 1] : 0; if (c === undefined) aLast.set(id, { lv, v }); else { c.lv = lv; c.v = v; } return v; };
   const R = rng(opt.seed || 1);
   // 圖騰之力：精靈隨機出現，每一刀出現幾隻不固定（卜瓦松分布，平均 P.totemLambda 隻）
   let totemLuck = 1;
@@ -68,7 +68,7 @@ function simAttack(opt, P = P0) {
     return lv;
   };
   // 苦痛層：stacks[loc][id] = [{ end, start }]
-  const stacks = {}; LOCS.forEach(l => { stacks[l] = {}; });
+  const stacks = {}, sKeys = {}; LOCS.forEach(l => { stacks[l] = {}; sKeys[l] = []; });   // sKeys：每個部位出現過的苦痛卡（順序跟 for-in 一樣是加入順序；鍵只會在 addStack 新增、不會刪），點擊迴圈不用 for-in（效能）
   const liveCount = (l, id, t) => { const a = stacks[l][id]; if (!a) return 0; let n = 0; for (let i = 0; i < a.length; i++) if (a[i].end > t) n++; return n; };   // 不建新陣列（效能）
   const afflictedParts = (t) => { let n = 0; for (const l of LOCS) { for (const id in stacks[l]) if (liveCount(l, id, t) > 0) { n++; break; } } return n; };
   const diseaseSince = {};
@@ -173,6 +173,7 @@ function simAttack(opt, P = P0) {
     }
     if (id === 'Disease' && !arr.length) diseaseSince[loc] = t;   // 放射毒素：從這個部位開始中毒算時間
     arr.push({ end: t + dur, start: t });
+    if (!(id in stacks[loc])) sKeys[loc].push(id);
     stacks[loc][id] = arr;
     if (id === 'PowerBubble' && arr.length >= 5) { // 爆開
       out.by.PowerBubble += hit(loc, 26 * P.aff * A(id, effLv(id, t, loc)) * opt.tau * mult('aff', loc, t));
@@ -247,7 +248,8 @@ function simAttack(opt, P = P0) {
     if (!affDeck.length) continue;   // 效能：沒有苦痛卡就不會有任何苦痛層（只有苦痛卡會加層）
     const ap = hasPlague ? afflictedParts(t) : 0;   // 只有肆虐瘟疫用得到
     for (const l of LOCS) {
-      for (const id in stacks[l]) {
+      const ks = sKeys[l], kn = ks.length;
+      for (let ki = 0; ki < kn; ki++) { const id = ks[ki];
         const liveN = liveCount(l, id, t);
         if (id === 'Fuse') { // 時間到才爆：已到期的爆開
           const done = stacks[l][id].filter(x => x.end <= t && !x.boom);

@@ -2902,6 +2902,7 @@ async function simExpBackfill() {
   try {
     await dbReady;
     if (!watcherCurrentRaidStartedAt || !watcherCurrentRaidLevel || !clanDataLatest || !watcherMorale) { setTimeout(simExpBackfill, 60 * 1000); return; }
+    setTimeout(simExpBackfill, 10 * 60 * 1000);   /* 之後每 10 分鐘再補一次：新的一場開打後、或某刀進來當下帳號資料／盤面還沒到沒算到，都會補上（已經是新版的刀直接跳過） */
     const at = watcherCurrentRaidStartedAt.replace('Z', '').slice(0, 19);
     const r = await db.execute({ sql: 'SELECT data FROM raid_seed WHERE valid_from <= ? AND (expire_at IS NULL OR expire_at >= ?) ORDER BY id DESC LIMIT 1', args: [at, at] });
     const seed = r.rows.length ? JSON.parse(r.rows[0].data) : null;
@@ -2910,7 +2911,7 @@ async function simExpBackfill() {
     const bansByName = {};
     (watcherTitanTarget || []).forEach(t => { const n = names[t.enemy_id]; if (n && Array.isArray(t.state)) bansByName[n] = t.state.filter(x => String(x.state) === '1').map(x => x.id); });
     const n = await simExp.backfill(watcherCurrentRaidStartedAt, raid, bansByName, simEnvBuffs());
-    console.log(`[simexp] 補算這一場 ${n} 刀（背景排隊）`);
+    if (n) console.log(`[simexp] 補算這一場 ${n} 刀（背景排隊）`);
   } catch (e) { console.error('[simexp] 補算失敗:', e && e.message ? e.message : e); }
 }
 setTimeout(simExpBackfill, 90 * 1000);

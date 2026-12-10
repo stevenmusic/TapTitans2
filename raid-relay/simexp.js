@@ -221,7 +221,7 @@ function createSimExp(deps) {
 
   return {
     enqueue, backfill, results, getDeckList,
-    status: () => ({ ready, queue: queue.length, busy, done: results.size }),
+    status: () => ({ ready, queue: queue.length, busy, done: results.size, ver: SIM_VER, commit: String(process.env.RENDER_GIT_COMMIT || '').slice(0, 7) }),   // ver／commit：從外面確認 Render 有沒有部署到新版
     since: (ts) => { const out = {}; results.forEach((v, k) => { if (v.ts >= ts) out[k] = v; }); return out; }
   };
 }

@@ -7522,7 +7522,7 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_VER = 123;
+        const RAID_RECO_VER = 124;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -8080,7 +8080,7 @@
         function ncOpen() { if (!ncDbP) ncDbP = new Promise((ok, ng) => { try { const q = indexedDB.open(NC_DB, 1); q.onupgradeneeded = () => q.result.createObjectStore('kv', { keyPath: 'k' }); q.onsuccess = () => ok(q.result); q.onerror = () => ng(q.error); } catch (e) { ng(e); } }); return ncDbP; }
         async function ncGet(k) { try { const db = await ncOpen(); return await new Promise((ok) => { const r = db.transaction('kv').objectStore('kv').get(k); r.onsuccess = () => ok(r.result ? r.result.v : null); r.onerror = () => ok(null); }); } catch (e) { return null; } }
         async function ncPut(k, v) { try { const db = await ncOpen(); await new Promise((ok) => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put({ k, v }); tx.oncomplete = ok; tx.onerror = ok; }); } catch (e) {} }
-        const NC_SIM_VER = 'sim35-' + RAID_RECO_VER;   // 模擬器、推薦換版就整包重抓（伺服器升版會重算舊刀，舊的存檔不能用）。v35：腐蝕性氣泡照王修正（伺服器 SIM_VER 12 重算有氣泡的刀）
+        const NC_SIM_VER = 'sim36-' + RAID_RECO_VER;   // 模擬器、推薦換版就整包重抓（伺服器升版會重算舊刀，舊的存檔不能用）。v36：腐蝕性氣泡持續 2→1.85 秒（伺服器 SIM_VER 13）；v35：腐蝕性氣泡照王修正（伺服器 SIM_VER 12 重算有氣泡的刀）
         let raidSimExpSaveT = null;
         function raidSimExpSave() { clearTimeout(raidSimExpSaveT); raidSimExpSaveT = setTimeout(() => { ncPut('attack-sim', { ver: NC_SIM_VER, at: raidSimExpFullAt, maxTs: raidSimExpMaxTs, sim: Object.fromEntries(raidSimExpMap) }); }, 5000); }
         async function raidSimExpLoad() {
@@ -13152,8 +13152,13 @@
             const raw = n * left / roundDmg;
             let m, fixed = false;
             if (planOn) { m = Math.max(0, plan.m - (plan.n - n)); fixed = true; }   // 0：這隻王分配的都打完了，剩下全部留給下一隻王（等這隻王死）
-            else { if (n < 2) return null; m = Math.max(1, Math.min(n - 1, Math.round(raw)));
-                if (lastM && Math.abs(raw - lastM) < 0.8) m = lastM; }   // 跟上次差不到一組：維持上次的組數
+            else { if (n < 2) return null;
+                /* 打這隻王的組數無條件進位：組數要夠把它打死。四捨五入會留不夠的組數（例 M-56 Mohaca 要 105.9B、第一輪能打 122.3B → 6×0.87＝5.2 組，
+                   四捨五入成 5 組、留 1 組給下一隻，但大家都只用 5 組只打得出 101.9B，王反而打不死，留的那組用不到）。要 6 組才打得死就不切 */
+                m = Math.ceil(raw - 1e-9);
+                if (m >= n) { if (who) { raidNextSplitLast.set(who, { boss: raidBossId(), n, m: 0 }); raidSplitPlan.delete(who); } return null; }
+                m = Math.max(1, m);
+                if (lastM && lastM >= m && lastM - raw < 0.8) m = lastM; }   // 上次的組數還夠打死、差不到一組：維持上次的組數
             if (who) raidNextSplitLast.set(who, { boss: raidBossId(), n, m });
             if (pending) await raidSimEnv();   // 預估的下一場：先載好涵蓋那天的 seed
             const sr = pending ? raidPreviewSeedRaid() : typeof bossHpSeedRaid === 'function' ? bossHpSeedRaid() : null, cur = raidState.bossOrdinal || 0;   // 預估的下一場：用下一場那一關的出王順序（bossHpSeedRaid 是上一場的）
@@ -13813,9 +13818,8 @@
                                   const goN = (acc) => dfs(NL, 0, kN, acc, finN); goN.bound = NL.slice(0, kN).reduce((t, o) => t + wj(o), 0);
                                   if (CL.length >= kC && NL.length >= kN) dfs(CL, 0, kC, 0, goN);
                                   return { kC, kN, s: bestS, sel: bestSel }; };
-                              /* 期望傷害決定組數：E＝估計他在這隻王死前還能打幾刀（例 1.4）。第 1 組一定打得到；第 2 組只有 0.4 的機會打得到，
-                                 打不到就只能拿去打下一隻王。所以 m＝floor(E) 和 ceil(E) 兩種都窮舉，最後那組照機率算期望值（打得到算這隻王的傷害、打不到算那組打下一隻王的傷害），取期望值高的 */
-                              const E = Math.max(1, Number(split.E) || split.m), mLo = split.fixed ? split.m : Math.max(1, Math.min(n0 - 1, Math.floor(E))), mHi = split.fixed ? split.m : Math.max(1, Math.min(n0 - 1, Math.ceil(E)));
+                              /* 組數照 raidNextBossSplit 決定（無條件進位，夠打死這隻王）；這裡只窮舉兩隻王各用哪幾組 */
+                              const E = Math.max(1, Number(split.E) || split.m), mLo = split.m, mHi = split.m;   // 組數一律照 raidNextBossSplit 的無條件進位（夠打死這隻王），不再試 floor(E)：少一組大家合起來就打不死
                               const nvOf = new Map(NL.map(o => [sig(o.cards), wj(o)]));   /* 冷門牌組一樣打折（兩隻王一起挑時也不會挑進冷門組合） */
                               const allM = []; for (let m2 = mLo; m2 <= mHi; m2++) { const x = solve(m2, n0 - m2);
                                   if (x.sel) { const p = split.fixed ? 1 : Math.max(0, Math.min(1, E - (m2 - 1))); const cur = x.sel.slice(0, m2).sort((a2, b2) => b2.avg - a2.avg), last = cur[cur.length - 1];
@@ -15774,7 +15778,7 @@
             if (raidSimReady) return raidSimReady.then(P => { raidDeckCalApply(P); return P; });
             raidSimReady = (async () => {
                 if (!window.RaidSim) await new Promise((ok, ng) => { const sc = document.createElement('script'); sc.src = 'raid-sim/raidsim.js?v=35'; sc.onload = ok; sc.onerror = ng; document.head.appendChild(sc); });
-                const [sk, cal] = await Promise.all([fetch('raid-sim/skills.json?v=1').then(r => r.json()), fetch('raid-sim/calibration.json?v=25').then(r => r.json())]);
+                const [sk, cal] = await Promise.all([fetch('raid-sim/skills.json?v=1').then(r => r.json()), fetch('raid-sim/calibration.json?v=26').then(r => r.json())]);
                 RaidSim.init(sk);
                 { /* 校正要用的場次（上一場、最近一場同樣場次加成的）先載好，不然第一次算推薦時校正資料不夠 */
                   const SS = serverSessionsSummary || [], cur0 = SS[0], same = cur0 && SS.slice(1).find(x => x && x.buffType && x.buffType === cur0.buffType && (x.attackCount || 0) >= 300);
@@ -15817,7 +15821,7 @@
             const ebOf = (a) => { const k = raidSimExpKey(a), sx = raidSimExpMap.get(k); if (sx && sx.v >= 3 && sx.by) return { t: sx.t || 0, b: sx.by, v: sx.v }; const e = raidCsExpBy.get(k); return e ? { ...e, v: 0 } : null; };
             /* 伺服器升版只重算用到改動卡片的刀（跟 raid-relay/simexp.js 的 VER_CARDS 一樣），其他刀版本號不變但結果一樣：
                只排除「版本比較舊、而且用到之後改過的卡」的刀（還是舊模擬器的應打） */
-            const VER_CARDS = { 5: ['DecayingAttack'], 6: ['PlagueAttack'], 7: ['InnerTruth'], 8: ['TriangleSupport'], 10: ['WhipOfLightning'], 11: ['WhipOfLightning', 'PowerBubble'], 12: ['PowerBubble'] };
+            const VER_CARDS = { 5: ['DecayingAttack'], 6: ['PlagueAttack'], 7: ['InnerTruth'], 8: ['TriangleSupport'], 10: ['WhipOfLightning'], 11: ['WhipOfLightning', 'PowerBubble'], 12: ['PowerBubble'], 13: ['PowerBubble'] };
             let vMax = 0; atks.forEach(a => { const e = ebOf(a); if (e && e.v > vMax) vMax = e.v; });
             const stale = (a, v) => { if (!(v >= 3)) return true; const cs = a.cards.map(c => c.name); for (let x = v + 1; x <= vMax; x++) if ((VER_CARDS[x] || []).some(c => cs.includes(c))) return true; return false; };
             const ebMap = new Map(); atks.forEach(a => { const e = ebOf(a); if (e && (!vMax || !stale(a, e.v))) ebMap.set(raidSimExpKey(a), e); });

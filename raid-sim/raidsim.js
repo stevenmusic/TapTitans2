@@ -21,6 +21,8 @@ const P0 = { burst: 1.17, aff: 1.0, weakenDur: 3, decayMissing: 0.35, decayK: 0.
    taps, dur, tau（每下點擊基礎傷害）, mirror（0～0.35）, curse: { type: 'Burst'|'Afflicted'|'Body', per }, buff: { burstChance, burstDamage, affChance, affDamage, all }
 */
 function simAttack(opt, P = P0) {
+  // 效能：卡片數值表先存起來（跟外面的 A 完全一樣的查法，只是不用每次去大表找）
+  const aTab = {}; const A = (id, lv) => { let a = aTab[id]; if (a === undefined) { const s = SK[id]; a = aTab[id] = s ? s.a : null; } return a ? a[Math.max(1, Math.min(150, Math.round(lv))) - 1] : 0; };
   const R = rng(opt.seed || 1);
   // 圖騰之力：精靈隨機出現，每一刀出現幾隻不固定（卜瓦松分布，平均 P.totemLambda 隻）
   let totemLuck = 1;
@@ -48,6 +50,11 @@ function simAttack(opt, P = P0) {
   let nSkel = LOCS.filter(l => realLayer(l) === 'skeleton').length;
   let nArmor = LOCS.filter(l => realLayer(l) === 'armor').length;
   const hasBurstCard = deck.some(([id]) => SK[id].cat === 'Burst'), hasAffCard = deck.some(([id]) => SK[id].cat === 'Affliction');
+  // 效能：點擊迴圈裡不要每下都掃整副牌、查大表：先把爆裂卡、苦痛卡挑出來（順序跟牌組一樣，亂數抽的順序不變）
+  const burstRand = P.burstRandom || [];
+  const burstDeck = deck.filter(([id]) => SK[id].cat === 'Burst').map(([id]) => ({ id, s: SK[id], rnd: burstRand.includes(id), acc: 0, thr: null }));   // acc、thr：累積觸發機率、門檻（原本放在以卡片名稱為鍵的物件）
+  const affDeck = deck.filter(([id]) => SK[id].cat === 'Affliction').map(([id]) => [id, SK[id]]);
+  const hasAstral = has.has('AstralEcho'), hasPlague = has.has('PlagueAttack');
   const dt = opt.dur / opt.taps;
   const out = { tap: 0, by: {} }; deck.forEach(([id]) => { out.by[id] = 0; });
   // 等級：放大（MagicPotion）每層讓其他卡等級 +10%×放大等級／8？——用 P.potionShare 調
@@ -144,8 +151,7 @@ function simAttack(opt, P = P0) {
   // 苦痛觸發機率加成：變質氣體 ×1.3、靈魂之火 ×1.1 同時帶時只取最高（P.affChanceMax；攻擊紀錄：兩張都帶時毀了雨、電擊都比只帶變質氣體少約 9%＝1.3÷1.43）
   let affChanceMult = (P.affChanceMax ? Math.max(has.has('MentalFocus') ? 1.3 : 1, has.has('InnerTruth') ? 1.1 : 1) : (has.has('MentalFocus') ? 1.3 : 1) * (has.has('InnerTruth') ? 1.1 : 1)) * (1 + (buff.affChance || 0));
   let burstCount = 0, haymaker = 0, charge = 0, tapCount = 0;
-  const acc = {}, thr = {};
-  const hitHistory = [];
+  const hitHistory = [], hitSet = new Set();   // hitSet：打過的部位（跟 new Set(hitHistory) 一樣，不用每次重建）
   const addStack = (loc, id, t, inherit) => {
     const s = SK[id];
     let dur = s.dur;
@@ -178,22 +184,21 @@ function simAttack(opt, P = P0) {
     if (hpL && board[loc] && board[loc].layer === 'skeleton') return;   // 打到骨架：沒傷害、也不會觸發卡片
     out.tap += hit(loc, opt.tau * mult('tap', loc, t) * (P.tapK || 1));   // tapK：網頁用攻擊紀錄滾動校正的點擊傷害係數
     tapCount++;
-    if (!bonus) hitHistory.push(loc);
+    if (!bonus) { hitHistory.push(loc); hitSet.add(loc); }
     const chMul = bonus ? 0.5 : 1;
     // 爆裂
-    for (const [id] of deck) {
-      const s = SK[id];
-      if (s.cat !== 'Burst') continue;
+    for (let di = 0; di < burstDeck.length; di++) {
+      const bd = burstDeck[di], id = bd.id, s = bd.s;
       let fire = false;
       if (id === 'Haymaker') { if (!bonus || P.haymakerBonus) { haymaker++; if (haymaker >= 70) { haymaker = 0; fire = true; } } }
       else if (id === 'CelestialStatic') { charge = Math.min(100, charge + 1); if (charge >= 8) { charge -= 8; fire = true; } }   // 每下點擊 +1 充能（不分部位），滿 8 放一次（攻擊紀錄：只打肚子、頭也有約 100M，舊的「只有四肢充能」會算成 0）
       else if (id === 'WhipOfLightning') { const n = P.whipStacks ? Object.keys(stacks[loc]).reduce((x, c) => x + liveCount(loc, c, t), 0) : P.whipOpen && hasAffCard && (P.whipOpenCards || ['BurningAttack', 'Swarm', 'RuinousRust']).some(c => has.has(c)) ? Math.max(afflictedParts(t), LOCS.filter(l => board[l] && board[l].layer !== 'banned' && board[l].layer !== 'skeleton').length) : afflictedParts(t); /* 照能打的部位數只限會擴散的苦痛卡（炎燒地獄、暴食蜂擁、毀了雨：實際÷模擬 1.0～1.1）；其他苦痛卡只算真的有苦痛的部位（核融炸彈 0.68、電擊 0.34、放大 0.9 → 改了以後接近 1）；沒帶苦痛卡就只有基本 2%（junjin 雷霆之鞭＋船舷砲雨＋先祖加護：雷霆之鞭 7～10M、船舷砲雨 55～59M） */ fire = R() < (0.02 + Math.min(0.10, 0.02 * n)) * burstChanceMult * chMul; }
       // P.burstRandom（淨化爆裂）：真正隨機觸發（每下獨立機率）。規律觸發時苦痛平均只活半個間隔就被清掉，隨機觸發（無記憶性）平均活一整個間隔——
       // 攻擊紀錄：強酸侵蝕 1.47→0.99、暴食蜂擁 1.66→1.21（再加係數）、淨化爆裂本身不變，不用補丁
-      else if (P.burstJitter != null && !bonus && !(P.burstRandom || []).includes(id)) {   // 觸發比較平均（類似保底）：累積機率，超過門檻才觸發，門檻在 1±jitter 之間隨機
-        acc[id] = (acc[id] || 0) + s.ch * burstChanceMult;
-        if (thr[id] == null) thr[id] = 1 + P.burstJitter * (2 * R() - 1) - R();   // 第一次的門檻：起點隨機
-        if (acc[id] >= thr[id]) { acc[id] -= thr[id]; thr[id] = 1 + P.burstJitter * (2 * R() - 1); fire = true; }
+      else if (P.burstJitter != null && !bonus && !bd.rnd) {   // 觸發比較平均（類似保底）：累積機率，超過門檻才觸發，門檻在 1±jitter 之間隨機
+        bd.acc = bd.acc + s.ch * burstChanceMult;
+        if (bd.thr == null) bd.thr = 1 + P.burstJitter * (2 * R() - 1) - R();   // 第一次的門檻：起點隨機
+        if (bd.acc >= bd.thr) { bd.acc -= bd.thr; bd.thr = 1 + P.burstJitter * (2 * R() - 1); fire = true; }
       }
       else fire = R() < s.ch * burstChanceMult * chMul;
       if (!fire) continue;
@@ -209,7 +214,7 @@ function simAttack(opt, P = P0) {
       if (id === 'BarbedMorningstar') m = layer === 'armor' ? 1 + 0.15 * Math.min(5, nBody) : 1 + 0.15 * Math.min(5, nArmor);
       if (id === 'MirrorForce') m = 1 + (opt.mirror || 0);
       if (id === 'BurstCount') m = 1 + 0.04 * burstCount;
-      if (id === 'ChainLightning') { const n = Math.min(6, new Set(hitHistory).size || 1); m = Math.pow(1.027, n - 1); }
+      if (id === 'ChainLightning') { const n = Math.min(6, hitSet.size || 1); m = Math.pow(1.027, n - 1); }
       if (id === 'Purify') { let n = 0; for (const c in stacks[loc]) { n += liveCount(loc, c, t); stacks[loc][c] = []; } m = 1 + n; }
       const d0 = P.burst * (P.k[id] || 1) * A(id, lv) * opt.tau * m * mult('burst', loc, t, id);
       if (!(id === 'FlakShot' && P.flakRedirect && layer === 'armor')) out.by[id] += hit(loc, d0);
@@ -220,9 +225,8 @@ function simAttack(opt, P = P0) {
       if (id === 'Weaken') weakenEnd[loc] = t + P.weakenDur;
     }
     // 苦痛：加層
-    for (const [id] of deck) {
-      const s = SK[id];
-      if (s.cat !== 'Affliction') continue;
+    for (let di = 0; di < affDeck.length; di++) {
+      const id = affDeck[di][0], s = affDeck[di][1];
       let ch = s.ch;
       if (id === 'BurningAttack') ch += 0.02 * Math.min(6, LOCS.filter(l => liveCount(l, 'BurningAttack', t)).length);
       if (R() < ch * affChanceMult * chMul) {
@@ -237,9 +241,10 @@ function simAttack(opt, P = P0) {
   for (let i = 0; i < opt.taps; i++) {
     const t = i * dt;
     doTap(i, targets[i % targets.length], false);
-    if (has.has('AstralEcho') && (i + 1) % 5 === 0 && hitHistory.length) doTap(i, hitHistory[Math.floor(R() * hitHistory.length)], true);
+    if (hasAstral && (i + 1) % 5 === 0 && hitHistory.length) doTap(i, hitHistory[Math.floor(R() * hitHistory.length)], true);
     // 苦痛持續傷害（這一小段時間）
-    const ap = afflictedParts(t);
+    if (!affDeck.length) continue;   // 效能：沒有苦痛卡就不會有任何苦痛層（只有苦痛卡會加層）
+    const ap = hasPlague ? afflictedParts(t) : 0;   // 只有肆虐瘟疫用得到
     for (const l of LOCS) {
       for (const id in stacks[l]) {
         const liveN = liveCount(l, id, t);

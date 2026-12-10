@@ -92,8 +92,17 @@
                     sc.onerror = () => { loading = null; reject(new Error('截圖套件載入失敗')); };
                     document.head.appendChild(sc);
                 });
-                return loading.then(() => window.html2canvas.apply(window, args));
+                return loading.then(() => eagerImgs(args[0])).then(() => (real || window.html2canvas).apply(window, args));
             };
+            const wrapper = window.html2canvas;
+            let real = null;
+            // 圖片改成「捲到才載入」（loading=lazy）：截圖前把要截的區塊裡還沒載的圖片改成立刻載入，等載完（最多 5 秒）再截
+            function eagerImgs(el) {
+                if (!real && window.html2canvas !== wrapper) { real = window.html2canvas; window.html2canvas = wrapper; }   // 套件載好後換回這個替身，之後每次截圖都先補圖片
+                const imgs = el && el.querySelectorAll ? [...el.querySelectorAll('img[loading="lazy"]')] : [];
+                imgs.forEach(i => { i.loading = 'eager'; });
+                return Promise.all(imgs.filter(i => !i.complete).map(i => new Promise(ok => { i.addEventListener('load', ok, { once: true }); i.addEventListener('error', ok, { once: true }); setTimeout(ok, 5000); })));
+            }
         })();
     </script>
     <script src="https://cdn.socket.io/4.7.5/socket.io.min.js" defer></script>
@@ -4152,7 +4161,7 @@
                             blockData.cards.forEach((cardSrc, zoneIdx) => {
                                 if (zones[zoneIdx]) {
                                     if (cardSrc) {
-                                        zones[zoneIdx].innerHTML = `<img src="${escapeHtml(cardSrc)}">`;   // 備份檔可能被改過，路徑要跳脫
+                                        zones[zoneIdx].innerHTML = `<img loading="lazy" src="${escapeHtml(cardSrc)}">`;   // 備份檔可能被改過，路徑要跳脫
                                     } else {
                                         zones[zoneIdx].innerHTML = getDefaultZoneHTML();
                                     }
@@ -4411,7 +4420,7 @@
                     while (slotsEl.querySelectorAll('.drop-zone').length > cardsArr.length) slotsEl.removeChild(slotsEl.lastChild);
                     const zones = slotsEl.querySelectorAll('.drop-zone');
                     cardsArr.forEach((src, i) => {
-                        if (zones[i] && src) zones[i].innerHTML = `<img src="${escapeHtml(src)}">`;
+                        if (zones[i] && src) zones[i].innerHTML = `<img loading="lazy" src="${escapeHtml(src)}">`;
                     });
                 });
             } catch (e) {
@@ -4985,7 +4994,7 @@
                 if (typeSel && group.type) typeSel.value = typeMap[group.type] || group.type;
                 const zones = tier.querySelectorAll('.drop-zone');
                 group.cards.forEach((card, idx) => {
-                    if (zones[idx]) zones[idx].innerHTML = `<img src="images/IMG_${String(card).padStart(4,'0')}.jpeg">`;
+                    if (zones[idx]) zones[idx].innerHTML = `<img loading="lazy" src="images/IMG_${String(card).padStart(4,'0')}.jpeg">`;
                 });
             });
             autoSave();
@@ -7168,7 +7177,7 @@
             const img = cardUsageImgSrc(tc.id);
             const label = escapeHtml(currentLang === 'en' ? tc.en : tc.zh);
             return img
-                ? `<img src="${img}" alt="${label}" title="${label}" style="width:${size}px; height:${size}px; border-radius:4px; object-fit:cover; vertical-align:-${Math.round(size * 0.25)}px;" draggable="false">`
+                ? `<img loading="lazy" src="${img}" alt="${label}" title="${label}" style="width:${size}px; height:${size}px; border-radius:4px; object-fit:cover; vertical-align:-${Math.round(size * 0.25)}px;" draggable="false">`
                 : `<span title="${label}">${tc.emoji}</span>`;
         }
         function applyCardUsageIconTitles() {
@@ -7195,7 +7204,7 @@
         function cardUsageCardVisual(tc) {
             const img = cardUsageImgSrc(tc.id);
             return img
-                ? `<img src="${img}" alt="${escapeHtml(currentLang === 'en' ? tc.en : tc.zh)}" style="width:36px; height:36px; border-radius:6px; object-fit:cover; flex-shrink:0;" draggable="false">`
+                ? `<img loading="lazy" src="${img}" alt="${escapeHtml(currentLang === 'en' ? tc.en : tc.zh)}" style="width:36px; height:36px; border-radius:6px; object-fit:cover; flex-shrink:0;" draggable="false">`
                 : `<span style="font-size:22px; flex-shrink:0;">${tc.emoji}</span>`;
         }
 
@@ -7882,7 +7891,7 @@
                 const cards = (p.cards || []).filter(c => crystalSkills && (crystalSkills[c.skill_name] || {}).cat === cat && raidCardImage(c.skill_name)).sort((a, b) => (Number(b.level) || 0) - (Number(a.level) || 0));
                 const top6 = new Set(cards.slice(0, 6).map(c => c.skill_name));   // 同一類前 6 高的卡＝水晶等級的來源，放不進水晶格子：反灰不能點
                 const cell = (c) => { const id = c.skill_name, on = sel.includes(id), lb = raidCardLabel(id), off = top6.has(id) && !on;
-                    return `<div ${off ? '' : `onclick="crystalOvToggle('${cat}', '${id}')"`} title="${escapeHtml(lb)}" style="cursor:${off ? 'default' : 'pointer'}; text-align:center; min-width:0; opacity:${off ? 0.35 : !on && sel.length >= n ? 0.45 : 1}; ${off ? 'filter:grayscale(1);' : ''}"><img src="${raidCardImage(id)}" alt="" style="width:100%; max-width:60px; margin:0 auto; aspect-ratio:1; border-radius:7px; display:block; ${on ? 'outline:3px solid #6a3d9a; outline-offset:-1px;' : ''}"><div style="font-size:12px; line-height:1.2; color:#4a3728; white-space:nowrap; letter-spacing:${lb.length >= 5 ? -1.3 : -0.4}px; margin:1px -2px 0;">${escapeHtml(lb)}<span style="display:inline-block; width:1px; height:0.85em; background:#847968; margin:0 2px; vertical-align:-1px;"></span><b>${Number(c.level) || 0}</b></div></div>`; };
+                    return `<div ${off ? '' : `onclick="crystalOvToggle('${cat}', '${id}')"`} title="${escapeHtml(lb)}" style="cursor:${off ? 'default' : 'pointer'}; text-align:center; min-width:0; opacity:${off ? 0.35 : !on && sel.length >= n ? 0.45 : 1}; ${off ? 'filter:grayscale(1);' : ''}"><img loading="lazy" src="${raidCardImage(id)}" alt="" style="width:100%; max-width:60px; margin:0 auto; aspect-ratio:1; border-radius:7px; display:block; ${on ? 'outline:3px solid #6a3d9a; outline-offset:-1px;' : ''}"><div style="font-size:12px; line-height:1.2; color:#4a3728; white-space:nowrap; letter-spacing:${lb.length >= 5 ? -1.3 : -0.4}px; margin:1px -2px 0;">${escapeHtml(lb)}<span style="display:inline-block; width:1px; height:0.85em; background:#847968; margin:0 2px; vertical-align:-1px;"></span><b>${Number(c.level) || 0}</b></div></div>`; };
                 return `<div style="margin-top:6px; padding:5px; background:${col[cat]}; border-radius:9px;"><div style="font-size:12px; font-weight:800; color:#4a3728; margin-bottom:3px;">${CRYSTAL_CAT[cat]}<span style="font-weight:700; color:${sel.length === n ? '#2e7d32' : '#c0392b'};">（選 ${sel.length}／${n} 張）</span></div><div style="display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:6px 4px;">${cards.map(cell).join('')}</div></div>`;
             }).join('');
             return `<div style="margin:6px 0; padding:8px; background:#fff; border:1px solid #eadfcc; border-radius:12px;"><div style="font-size:13px; font-weight:900; color:#5b2c83;">點選放水晶的卡</div>${rows}
@@ -8067,7 +8076,7 @@
         function ncOpen() { if (!ncDbP) ncDbP = new Promise((ok, ng) => { try { const q = indexedDB.open(NC_DB, 1); q.onupgradeneeded = () => q.result.createObjectStore('kv', { keyPath: 'k' }); q.onsuccess = () => ok(q.result); q.onerror = () => ng(q.error); } catch (e) { ng(e); } }); return ncDbP; }
         async function ncGet(k) { try { const db = await ncOpen(); return await new Promise((ok) => { const r = db.transaction('kv').objectStore('kv').get(k); r.onsuccess = () => ok(r.result ? r.result.v : null); r.onerror = () => ok(null); }); } catch (e) { return null; } }
         async function ncPut(k, v) { try { const db = await ncOpen(); await new Promise((ok) => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put({ k, v }); tx.oncomplete = ok; tx.onerror = ok; }); } catch (e) {} }
-        const NC_SIM_VER = 'sim33-' + RAID_RECO_VER;   // 模擬器、推薦換版就整包重抓（伺服器升版會重算舊刀，舊的存檔不能用）
+        const NC_SIM_VER = 'sim33-' + RAID_RECO_VER;   // 模擬器、推薦換版就整包重抓（伺服器升版會重算舊刀，舊的存檔不能用）。raidsim.js v34 只加快、結果逐位相同，所以沿用 sim33 的存檔
         let raidSimExpSaveT = null;
         function raidSimExpSave() { clearTimeout(raidSimExpSaveT); raidSimExpSaveT = setTimeout(() => { ncPut('attack-sim', { ver: NC_SIM_VER, at: raidSimExpFullAt, maxTs: raidSimExpMaxTs, sim: Object.fromEntries(raidSimExpMap) }); }, 5000); }
         async function raidSimExpLoad() {
@@ -8176,7 +8185,13 @@
                 localStorage.setItem(RAID_SIM_PICK_KEY, JSON.stringify(raidSimPickStore));
             }
         } catch (e) {}
-        function raidSimPickSave() {
+        /* 存檔合併：算完一刀就呼叫，但整份（最多 3000 刀）轉成文字寫進手機很花時間（一次約 0.1 秒、開網頁時會連續好幾次）：
+           2 秒內的呼叫合併成一次；關網頁、切到背景時馬上存，不會白算 */
+        let raidSimPickSaveT = null;
+        function raidSimPickSave() { if (!raidSimPickSaveT) raidSimPickSaveT = setTimeout(raidSimPickSaveNow, 2000); }
+        ['pagehide', 'visibilitychange'].forEach(ev => window.addEventListener(ev, () => { if (raidSimPickSaveT && (ev === 'pagehide' || document.visibilityState === 'hidden')) raidSimPickSaveNow(); }));
+        function raidSimPickSaveNow() {
+            clearTimeout(raidSimPickSaveT); raidSimPickSaveT = null;
             try {
                 const keys = Object.keys(raidSimPickStore);
                 if (keys.length > 3000) keys.sort((a, b) => (raidSimPickStore[a].t || 0) - (raidSimPickStore[b].t || 0)).slice(0, keys.length - 3000).forEach(k => delete raidSimPickStore[k]);
@@ -8254,7 +8269,7 @@
             let best = null, bestN = -1;
             sigs.forEach(sg => { const cs = sg.split('+'); const n = cs.filter(c => u.has(c)).length; if (n > bestN) { best = cs; bestN = n; } });
             if (!best) return '';
-            const ic = (c) => raidCardImage(c) ? `<img src="${raidCardImage(c)}" alt="" title="${escapeHtml(raidCardLabel(c))}" style="${u.has(c) ? 'opacity:0.45;' : 'outline:2px solid #2e7d32; outline-offset:-2px;'}">` : `<span class="raid-recent-cardtxt">${escapeHtml(raidCardLabel(c).slice(0, 2))}</span>`;
+            const ic = (c) => raidCardImage(c) ? `<img loading="lazy" src="${raidCardImage(c)}" alt="" title="${escapeHtml(raidCardLabel(c))}" style="${u.has(c) ? 'opacity:0.45;' : 'outline:2px solid #2e7d32; outline-offset:-2px;'}">` : `<span class="raid-recent-cardtxt">${escapeHtml(raidCardLabel(c).slice(0, 2))}</span>`;
             // 跟上面那一刀同樣的欄位排列，建議的三張卡剛好對齊在原本三張卡正下方（不用換的卡淡一點，要換的卡綠框）
             return `<div class="raid-recent-item" style="background:#f6fbf6; border-color:#cfe5cf; margin-top:-2px;">
                 <span class="raid-recent-player" style="align-items:flex-end; justify-content:center; color:#2e7d32; font-size:12px;">建議</span>
@@ -8826,7 +8841,7 @@
                             const img = raidCardImage(name);
                             // 卡片大小由 fitTopDecksToScreen() 依畫面剩餘高度計算，讓 10 組剛好放進一個畫面
                             return img
-                                ? `<img src="${img}" alt="${escapeHtml(raidCardLabel(name))}" style="width:var(--top-deck-card, 40px); height:var(--top-deck-card, 40px); border-radius:7px; object-fit:cover; display:block; flex-shrink:0;">`
+                                ? `<img loading="lazy" src="${img}" alt="${escapeHtml(raidCardLabel(name))}" style="width:var(--top-deck-card, 40px); height:var(--top-deck-card, 40px); border-radius:7px; object-fit:cover; display:block; flex-shrink:0;">`
                                 : `<span style="width:var(--top-deck-card, 40px); font-size:20px; text-align:center;">🃏</span>`;
                         }).join('')}
                     </div>
@@ -9899,7 +9914,7 @@
 
         function byPartPoolHtml() {
             const glow = 'box-shadow:0 0 0 3px rgba(38,198,218,0.95), 0 0 10px 1px rgba(38,198,218,0.7);';
-            const thumb = (name, size, extra) => `<div style="flex:0 0 ${size}px; width:${size}px; height:${size}px; border-radius:6px; overflow:hidden; ${extra}"><img src="${raidCardImage(name)}" alt="${escapeHtml(raidCardLabel(name))}" style="width:100%; height:100%; object-fit:cover; display:block; pointer-events:none;"></div>`;
+            const thumb = (name, size, extra) => `<div style="flex:0 0 ${size}px; width:${size}px; height:${size}px; border-radius:6px; overflow:hidden; ${extra}"><img loading="lazy" src="${raidCardImage(name)}" alt="${escapeHtml(raidCardLabel(name))}" style="width:100%; height:100%; object-fit:cover; display:block; pointer-events:none;"></div>`;
             const selected = [...byPartPoolSel];
             const rows = byPartPoolOpen ? BY_PART_POOL.map(([title, rgb, names], i) => `
                 <div style="display:flex; align-items:center; gap:5px; margin-top:4px;">
@@ -9967,7 +9982,7 @@
             const limit = CARD_LIMITS[name];
             const tip = limit && limit.note ? `${raidCardLabel(name)}：${limit.note}` : raidCardLabel(name);
             const thumb = img
-                ? `<img src="${img}" alt="${escapeHtml(raidCardLabel(name))}" title="${escapeHtml(tip)}" style="width:${size}px; height:${size}px; border-radius:7px; object-fit:cover; display:block;">`
+                ? `<img loading="lazy" src="${img}" alt="${escapeHtml(raidCardLabel(name))}" title="${escapeHtml(tip)}" style="width:${size}px; height:${size}px; border-radius:7px; object-fit:cover; display:block;">`
                 : `<span style="width:${size}px; font-size:20px; text-align:center; display:block;">🃏</span>`;
             // 有適用部位限制的卡片，在卡片圖底部加標籤（4 個字的標籤字級小一點才塞得下）
             const tag = limit ? `<span style="position:absolute; left:0; right:0; bottom:0; text-align:center; font-size:${limit.tag.length >= 4 ? 11 : 12}px; font-weight:700; line-height:13px; color:#fff; background:rgba(${CARD_LIMIT_RGB[limit.kind]},0.92); border-radius:0 0 7px 7px; white-space:nowrap;">${byPartBadgeText(limit)}</span>` : '';
@@ -10823,7 +10838,7 @@
                     <div class="si-deck-top"><span class="si-no">${di + 1}</span>
                         <select id="sim-imp-type-${di}">${simOptionsHtml(SIM_DECK_TYPES.map(t2 => [t2[0], t2[1]]), guess)}</select></div>
                     <div class="si-cards">${row.map((c, ci) => `<div class="si-cell">
-                        <div class="si-pair"><div><img src="${c.crop}" class="${c.uncertain ? 'unsure' : ''}"></div><div><div class="si-pick"><img src="${escapeHtml(RAID_CARD_IMAGE[c.id] || '')}" id="sim-imp-img-${di}-${ci}" class="${c.uncertain ? 'unsure' : ''}"><select id="sim-imp-card-${di}-${ci}" data-d="${di}" data-c="${ci}" aria-label="選卡" onchange="const im = document.getElementById('sim-imp-img-${di}-${ci}'); im.src = RAID_CARD_IMAGE[this.value] || ''; im.classList.remove('unsure'); simImportMarkDup();">${simOptionsHtml(cardOpts, c.id)}</select></div></div></div>
+                        <div class="si-pair"><div><img loading="lazy" src="${c.crop}" class="${c.uncertain ? 'unsure' : ''}"></div><div><div class="si-pick"><img loading="lazy" src="${escapeHtml(RAID_CARD_IMAGE[c.id] || '')}" id="sim-imp-img-${di}-${ci}" class="${c.uncertain ? 'unsure' : ''}"><select id="sim-imp-card-${di}-${ci}" data-d="${di}" data-c="${ci}" aria-label="選卡" onchange="const im = document.getElementById('sim-imp-img-${di}-${ci}'); im.src = RAID_CARD_IMAGE[this.value] || ''; im.classList.remove('unsure'); simImportMarkDup();">${simOptionsHtml(cardOpts, c.id)}</select></div></div></div>
                     </div>`).join('')}</div>
                 </div>`;
             }).join('') : '';
@@ -12322,7 +12337,7 @@
                         ${d.cards.map(name => {
                             const img = raidCardImage(name);
                             return img
-                                ? `<img src="${img}" alt="${escapeHtml(raidCardLabel(name))}" style="width:26px; height:26px; border-radius:5px; object-fit:cover; display:block;">`
+                                ? `<img loading="lazy" src="${img}" alt="${escapeHtml(raidCardLabel(name))}" style="width:26px; height:26px; border-radius:5px; object-fit:cover; display:block;">`
                                 : `<span style="font-size:16px; width:26px; text-align:center;">🃏</span>`;
                         }).join('')}
                     </div>
@@ -12931,7 +12946,7 @@
             if (!raidRecoVoidOwned(r)) return '';
             const img = raidCardImage('CrushingVoid');
             const inReco = (raidLogRecoRows.get(r.player) || []).some(x => (x.rawCards || x.cards || []).includes('CrushingVoid'));   // 推薦已經排了瘋狂無效：按鈕變暗
-            return `<button data-p="${escapeHtml(r.player)}" onclick="event.stopPropagation(); raidVoidTopShow(this.dataset.p)" title="${inReco ? '推薦已經有瘋狂無效' : '瘋狂無效能配的最高傷害牌組（6 肉體時）'}" style="flex-shrink:0; display:flex; flex-direction:column; align-items:center; gap:1px; padding:0; border:none; background:none; cursor:pointer; font-family:inherit;${inReco ? ' opacity:.4; filter:grayscale(1);' : ''}">${img ? `<img src="${img}" alt="瘋狂無效" style="width:30px; height:30px; border-radius:6px; display:block; box-shadow:0 0 0 2px #8e5cc0;">` : ''}<span style="font-size:10px; font-weight:800; color:#5e35b1;">牌組</span></button>`;
+            return `<button data-p="${escapeHtml(r.player)}" onclick="event.stopPropagation(); raidVoidTopShow(this.dataset.p)" title="${inReco ? '推薦已經有瘋狂無效' : '瘋狂無效能配的最高傷害牌組（6 肉體時）'}" style="flex-shrink:0; display:flex; flex-direction:column; align-items:center; gap:1px; padding:0; border:none; background:none; cursor:pointer; font-family:inherit;${inReco ? ' opacity:.4; filter:grayscale(1);' : ''}">${img ? `<img loading="lazy" src="${img}" alt="瘋狂無效" style="width:30px; height:30px; border-radius:6px; display:block; box-shadow:0 0 0 2px #8e5cc0;">` : ''}<span style="font-size:10px; font-weight:800; color:#5e35b1;">牌組</span></button>`;
         }
         // 瘋狂無效小視窗：這個人（這輪還沒用過的卡）用瘋狂無效能配的牌組，照 6 肉體以上（能打的部位全部是肉體）算傷害，只列最高的一組
         const raidVoidTopCache = new Map();
@@ -12953,7 +12968,7 @@
             const img = raidCardImage('CrushingVoid'), inReco = owned && !usedNow && (raidLogRecoRows.get(r.player) || []).some(x => x.voidLater || x.voidTag);   // ON＝特地保留／排的那組（一般推薦自然排到的不算）
             const banN = (raidBannedParts || []).length, noSix = banN > 2;   // 禁打超過 2 個：能打的部位不到 6 個，湊不到 6 肉體
             const lab = !owned ? '沒卡' : usedNow ? '已用' : noSix ? '不能用' : inReco ? 'ON' : 'OFF', can = owned && !usedNow && !noSix;
-            return `<button data-p="${escapeHtml(r.player)}" onclick="event.stopPropagation(); ${can ? 'raidRecoVoidToggle(this.dataset.p)' : ''}" title="瘋狂無效：${!owned ? '沒有這張卡' : usedNow ? '這輪已經用過' : noSix ? `禁打 ${banN} 個部位，湊不到 6 肉體` : inReco ? '開（按一下關掉）' : '關（按一下保留一組）'}" style="flex-shrink:0; display:flex; flex-direction:column; align-items:center; gap:1px; padding:0; border:none; background:none; cursor:${can ? 'pointer' : 'default'}; font-family:inherit;">${img ? `<img src="${img}" alt="瘋狂無效" style="width:30px; height:30px; border-radius:6px; display:block; ${inReco ? 'box-shadow:0 0 0 2px #7b4fa8;' : 'filter:grayscale(1); opacity:.5;'}">` : ''}<span style="font-size:10px; font-weight:800; color:${inReco ? '#6a3d96' : '#8a7a6a'};">${lab}</span></button>`;
+            return `<button data-p="${escapeHtml(r.player)}" onclick="event.stopPropagation(); ${can ? 'raidRecoVoidToggle(this.dataset.p)' : ''}" title="瘋狂無效：${!owned ? '沒有這張卡' : usedNow ? '這輪已經用過' : noSix ? `禁打 ${banN} 個部位，湊不到 6 肉體` : inReco ? '開（按一下關掉）' : '關（按一下保留一組）'}" style="flex-shrink:0; display:flex; flex-direction:column; align-items:center; gap:1px; padding:0; border:none; background:none; cursor:${can ? 'pointer' : 'default'}; font-family:inherit;">${img ? `<img loading="lazy" src="${img}" alt="瘋狂無效" style="width:30px; height:30px; border-radius:6px; display:block; ${inReco ? 'box-shadow:0 0 0 2px #7b4fa8;' : 'filter:grayscale(1); opacity:.5;'}">` : ''}<span style="font-size:10px; font-weight:800; color:${inReco ? '#6a3d96' : '#8a7a6a'};">${lab}</span></button>`;
         }
         // 一顆開關（瘋狂無效＋凱旋行軍）：兩張都用不到（沒卡、這輪用過、禁打太多）就寫「不能用」
         function raidRecoSpecialBtnHtml(r) {
@@ -12964,7 +12979,7 @@
             const on = raidSpecialPref !== false;   // 最佳（預設）／梭哈：一律可以按（就算三張都用不到，也管「這輪打死王時留幾組打下一隻」）
             const lab = on ? '最佳' : '梭哈';
             const why = (on ? '最佳打法：瘋狂無效、凱旋行軍、帶刺的晨星看時機（合計傷害高才留），這輪會打死王時照比例留幾組打下一隻王' : '梭哈：全部打現在這隻王，傷害高的先') + '｜全公會一起，按一下切換';
-            const ico = (id, ok) => { const im = raidCardImage(id); return im ? `<span style="position:relative; display:block; width:24px; height:24px;"><img src="${im}" alt="" style="width:24px; height:24px; border-radius:5px; display:block; ${on && ok ? '' : 'filter:grayscale(1); opacity:.45;'}">${ok ? '' : '<span style="position:absolute; left:-1px; right:-1px; top:50%; height:2px; background:#8a7a6a; transform:rotate(-35deg);"></span>'}</span>` : ''; };   // 用不到的那張打斜線
+            const ico = (id, ok) => { const im = raidCardImage(id); return im ? `<span style="position:relative; display:block; width:24px; height:24px;"><img loading="lazy" src="${im}" alt="" style="width:24px; height:24px; border-radius:5px; display:block; ${on && ok ? '' : 'filter:grayscale(1); opacity:.45;'}">${ok ? '' : '<span style="position:absolute; left:-1px; right:-1px; top:50%; height:2px; background:#8a7a6a; transform:rotate(-35deg);"></span>'}</span>` : ''; };   // 用不到的那張打斜線
             return `<button data-p="${escapeHtml(r.player)}" onclick="event.stopPropagation(); raidSpecialToggle(this.dataset.p)" title="${why}" style="flex-shrink:0; display:flex; flex-direction:column; align-items:center; gap:2px; padding:2px; border:none; border-radius:7px; background:none; ${on ? 'box-shadow:0 0 0 2px #7b4fa8;' : ''} cursor:pointer; font-family:inherit;"><span style="display:flex; gap:2px;">${ico('CrushingVoid', voidOk)}${ico('FinisherAttack', finOk)}${ico('BarbedMorningstar', msOk)}</span><span style="font-size:10px; font-weight:800; color:${on ? '#6a3d96' : '#8a7a6a'};">${lab}</span></button>`;
         }
         function raidRecoFinBtnHtml(r) {
@@ -12972,7 +12987,7 @@
             if (!(v && v.raw && raidSimBaseLevel(v.raw, 'FinisherAttack') > 0)) return '';
             const banN = (raidBannedParts || []).length, noSix = false;   /* 不寫死禁打數：骨架幾個交給模擬器算傷害 */
             const img = raidCardImage('FinisherAttack'), inReco = !noSix && (raidLogRecoRows.get(r.player) || []).some(x => x.finLater);
-            return `<button data-p="${escapeHtml(r.player)}" onclick="event.stopPropagation(); ${noSix ? '' : 'raidRecoFinToggle(this.dataset.p)'}" title="凱旋行軍：${noSix ? `禁打 ${banN} 個部位，湊不到 6 骨架` : inReco ? '開（推薦留一組，按一下關掉）' : '關（按一下留一組）'}" style="flex-shrink:0; display:flex; flex-direction:column; align-items:center; gap:1px; padding:0; border:none; background:none; cursor:${noSix ? 'default' : 'pointer'}; font-family:inherit;">${img ? `<img src="${img}" alt="凱旋行軍" style="width:30px; height:30px; border-radius:6px; display:block; ${inReco ? 'box-shadow:0 0 0 2px #b08a2e;' : 'filter:grayscale(1); opacity:.5;'}">` : ''}<span style="font-size:10px; font-weight:800; color:${inReco ? '#8a6414' : '#8a7a6a'};">${noSix ? '不能用' : inReco ? 'ON' : 'OFF'}</span></button>`;
+            return `<button data-p="${escapeHtml(r.player)}" onclick="event.stopPropagation(); ${noSix ? '' : 'raidRecoFinToggle(this.dataset.p)'}" title="凱旋行軍：${noSix ? `禁打 ${banN} 個部位，湊不到 6 骨架` : inReco ? '開（推薦留一組，按一下關掉）' : '關（按一下留一組）'}" style="flex-shrink:0; display:flex; flex-direction:column; align-items:center; gap:1px; padding:0; border:none; background:none; cursor:${noSix ? 'default' : 'pointer'}; font-family:inherit;">${img ? `<img loading="lazy" src="${img}" alt="凱旋行軍" style="width:30px; height:30px; border-radius:6px; display:block; ${inReco ? 'box-shadow:0 0 0 2px #b08a2e;' : 'filter:grayscale(1); opacity:.5;'}">` : ''}<span style="font-size:10px; font-weight:800; color:${inReco ? '#8a6414' : '#8a7a6a'};">${noSix ? '不能用' : inReco ? 'ON' : 'OFF'}</span></button>`;
         }
         // 凱旋行軍開關：手動切過就照手動的（ON 強制留一組、OFF 不留）；沒切過照自動判斷（清得到 6 骨架、留了合計比較高）
         const raidRecoFinPref = raidRecoVoidPref;   // 跟瘋狂無效同一個開關
@@ -14789,7 +14804,7 @@
         function crystalAllRow(plan, maxSlots) {   // maxSlots：全公會每一類最多幾格；用比例欄寬，圖示照螢幕寬撐滿，大家三個類別上下對齊
             const cats = Object.keys(CRYSTAL_CAT);
             const ms = cats.map(c => Math.max(maxSlots[c] || 1, 1));
-            const ic = (id, extra) => `<div title="${escapeHtml(raidCardLabel(id))}" style="aspect-ratio:1; border-radius:6px; overflow:hidden; background:#ddd; ${extra || ''}">${raidCardImage(id) ? `<img src="${raidCardImage(id)}" alt="" style="width:100%; height:100%; display:block;">` : `<span style="font-size:12px;">${escapeHtml(raidCardLabel(id))}</span>`}</div>`;
+            const ic = (id, extra) => `<div title="${escapeHtml(raidCardLabel(id))}" style="aspect-ratio:1; border-radius:6px; overflow:hidden; background:#ddd; ${extra || ''}">${raidCardImage(id) ? `<img loading="lazy" src="${raidCardImage(id)}" alt="" style="width:100%; height:100%; display:block;">` : `<span style="font-size:12px;">${escapeHtml(raidCardLabel(id))}</span>`}</div>`;
             const bg = { Burst: '#f3dfe3', Affliction: '#e8ddf3', Support: '#dcefdc' };
             const groups = cats.map((c, i) => { const x = plan[c], m = ms[i];
                 // 幾乎沒差（拿掉整場少不到 0.1%）：半透明，代表這格放什麼都差不多
@@ -14797,7 +14812,7 @@
                 const cells = got.concat(Array(Math.max(0, m - got.length)).fill('<div style="aspect-ratio:1;"></div>')).join('');
                 return `<div style="display:grid; grid-template-columns:repeat(${m}, 1fr); gap:2px; padding:2px; background:${x ? bg[c] : '#f4f1ec'}; border-radius:7px;">${cells}</div>`; }).join('');
             const outs = cats.filter(c => plan[c]).flatMap(c => plan[c].pick.length ? plan[c].outs.map(b => b.skill_name) : []);
-            return `<div style="padding:0 8px 9px;"><div style="display:grid; grid-template-columns:${ms.map(m => m + 'fr').join(' ')}; gap:4px;">${groups}</div>${outs.length ? `<div style="display:flex; align-items:center; gap:4px; margin-top:5px; font-size:12px; color:#c0392b; font-weight:700;">換掉${outs.map(id => raidCardImage(id) ? `<img src="${raidCardImage(id)}" title="${escapeHtml(raidCardLabel(id))}" alt="" style="width:22px; height:22px; border-radius:4px; opacity:.6; filter:grayscale(.5);">` : '').join('')}</div>` : ''}</div>`;
+            return `<div style="padding:0 8px 9px;"><div style="display:grid; grid-template-columns:${ms.map(m => m + 'fr').join(' ')}; gap:4px;">${groups}</div>${outs.length ? `<div style="display:flex; align-items:center; gap:4px; margin-top:5px; font-size:12px; color:#c0392b; font-weight:700;">換掉${outs.map(id => raidCardImage(id) ? `<img loading="lazy" src="${raidCardImage(id)}" title="${escapeHtml(raidCardLabel(id))}" alt="" style="width:22px; height:22px; border-radius:4px; opacity:.6; filter:grayscale(.5);">` : '').join('')}</div>` : ''}</div>`;
         }
         // 全公會一覽（像攻擊紀錄）：每個人一行，點開看每一欄換掉→換上；用伺服器上算好的下一場
         /* 水晶插槽有沒有少（遊戲說明：強化槽只看卡片總等級）：同一類別裡，卡片總等級比他低（或一樣）的人最多有幾格，他就至少該有幾格；
@@ -14895,9 +14910,9 @@
             if (!crystalSkills) { try { crystalSkills = await (await fetch('raid-sim/skills.json?v=1')).json(); } catch (e) { crystalSkills = {}; } }
             const groups = Object.keys(CRYSTAL_CAT).map(cat => [cat, owned.filter(id => (crystalSkills[id] || {}).cat === cat).sort((a, b) => lvOf(b) - lvOf(a))]);
             const col = { Burst: '#f3dfe3', Affliction: '#e8ddf3', Support: '#dcefdc' };
-            const cell = (id) => { const on = deckSimCards.includes(id); return `<div onclick="deckSimToggle(${escapeHtml(JSON.stringify(id))})" title="${escapeHtml(raidCardLabel(id))}" style="cursor:pointer; text-align:center; min-width:0; opacity:${!on && deckSimSel().length >= 3 ? 0.45 : 1};">${raidCardImage(id) ? `<img src="${raidCardImage(id)}" alt="" style="width:100%; max-width:60px; margin:0 auto; aspect-ratio:1; border-radius:7px; display:block; ${on ? 'outline:3px solid #2e7d32; outline-offset:-1px;' : ''}">` : ''}<div style="font-size:12px; line-height:1.2; color:#4a3728; white-space:nowrap; letter-spacing:${raidCardLabel(id).length >= 5 ? -1.3 : -0.4}px; margin:1px -2px 0;">${escapeHtml(raidCardLabel(id))}<span style="white-space:nowrap;"><span style="display:inline-block; width:1px; height:0.85em; background:#847968; margin:0 2px; vertical-align:-1px;"></span><b>${lvOf(id)}</b></span></div></div>`; };
+            const cell = (id) => { const on = deckSimCards.includes(id); return `<div onclick="deckSimToggle(${escapeHtml(JSON.stringify(id))})" title="${escapeHtml(raidCardLabel(id))}" style="cursor:pointer; text-align:center; min-width:0; opacity:${!on && deckSimSel().length >= 3 ? 0.45 : 1};">${raidCardImage(id) ? `<img loading="lazy" src="${raidCardImage(id)}" alt="" style="width:100%; max-width:60px; margin:0 auto; aspect-ratio:1; border-radius:7px; display:block; ${on ? 'outline:3px solid #2e7d32; outline-offset:-1px;' : ''}">` : ''}<div style="font-size:12px; line-height:1.2; color:#4a3728; white-space:nowrap; letter-spacing:${raidCardLabel(id).length >= 5 ? -1.3 : -0.4}px; margin:1px -2px 0;">${escapeHtml(raidCardLabel(id))}<span style="white-space:nowrap;"><span style="display:inline-block; width:1px; height:0.85em; background:#847968; margin:0 2px; vertical-align:-1px;"></span><b>${lvOf(id)}</b></span></div></div>`; };
             const grid = groups.filter(([, ids]) => ids.length).map(([cat, ids]) => `<div style="margin-top:6px; padding:5px; background:${col[cat]}; border-radius:9px;"><div style="font-size:12px; font-weight:800; color:#4a3728; margin-bottom:3px;">${CRYSTAL_CAT[cat]}</div><div style="display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:6px 4px;">${ids.map(cell).join('')}</div></div>`).join('');
-            const slots = [0, 1, 2].map(i => { const id = deckSimCards[i]; return `<div ${id ? `onclick="deckSimToggle(${escapeHtml(JSON.stringify(id))})"` : ''} style="flex:1; text-align:center; cursor:${id ? 'pointer' : 'default'};"><div style="position:relative; width:60px; margin:0 auto;">${id && raidCardImage(id) ? `<img src="${raidCardImage(id)}" style="width:60px; height:60px; border-radius:9px; display:block; margin:0 auto;">` : `<div style="width:60px; height:60px; border-radius:9px; margin:0 auto; border:2px dashed #d8cbb5; box-sizing:border-box; display:flex; align-items:center; justify-content:center; font-size:12px; line-height:1.2; color:#c9bba5; font-size:26px; font-weight:300;">＋</div>`}</div><div style="margin-top:2px; font-size:12px; line-height:15px; font-weight:700; color:${id ? '#4a3728' : '#857a6b'}; white-space:nowrap;">${id ? escapeHtml(raidCardLabel(id)) : '點下面的卡'}</div></div>`; }).join('');
+            const slots = [0, 1, 2].map(i => { const id = deckSimCards[i]; return `<div ${id ? `onclick="deckSimToggle(${escapeHtml(JSON.stringify(id))})"` : ''} style="flex:1; text-align:center; cursor:${id ? 'pointer' : 'default'};"><div style="position:relative; width:60px; margin:0 auto;">${id && raidCardImage(id) ? `<img loading="lazy" src="${raidCardImage(id)}" style="width:60px; height:60px; border-radius:9px; display:block; margin:0 auto;">` : `<div style="width:60px; height:60px; border-radius:9px; margin:0 auto; border:2px dashed #d8cbb5; box-sizing:border-box; display:flex; align-items:center; justify-content:center; font-size:12px; line-height:1.2; color:#c9bba5; font-size:26px; font-weight:300;">＋</div>`}</div><div style="margin-top:2px; font-size:12px; line-height:15px; font-weight:700; color:${id ? '#4a3728' : '#857a6b'}; white-space:nowrap;">${id ? escapeHtml(raidCardLabel(id)) : '點下面的卡'}</div></div>`; }).join('');
             const parts = env ? env.open : [];
             const tgSel = `<select onchange="deckSimTarget = this.value; deckSimRes = null; renderDeckSim(true);" style="font:inherit; font-size:13px; padding:6px; border:1px solid #e2d7c5; border-radius:8px; background:#fff;"><option value="">自動（挑傷害最高的打法）</option>${parts.map(k => `<option value="${k}" ${k === deckSimTarget ? 'selected' : ''}>${escapeHtml(raidPartLabel(k))}${env.board[k].layer === 'armor' ? (env.board[k].cursed ? '（詛咒甲）' : '（盔甲）') : '（肉體）'}</option>`).join('')}</select>`;
             const r = deckSimRes;
@@ -15028,7 +15043,7 @@
                 const { cur, L, slots, pick, curIds, pickIds } = plan[cat];
                 const waiting = !!crystalLevel && !upUses;   // 下一場還在算：先不下結論
                 const col = { Burst: ['#8b263e', '#f8eee6'], Affliction: ['#4a148c', '#f1ebf8'], Support: ['#1b5e20', '#e9f5ea'] }[cat];
-                const img = (id, sz, extra) => raidCardImage(id) ? `<img src="${raidCardImage(id)}" alt="" style="width:${sz}px; height:${sz}px; border-radius:${Math.round(sz / 6)}px; display:block; margin:0 auto; ${extra || ''}">` : `<div style="width:${sz}px; height:${sz}px; margin:0 auto;"></div>`;
+                const img = (id, sz, extra) => raidCardImage(id) ? `<img loading="lazy" src="${raidCardImage(id)}" alt="" style="width:${sz}px; height:${sz}px; border-radius:${Math.round(sz / 6)}px; display:block; margin:0 auto; ${extra || ''}">` : `<div style="width:${sz}px; height:${sz}px; margin:0 auto;"></div>`;
                 const nm = (id, fs, extra) => `<div style="font-size:${fs}px; color:#4a3728; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; ${extra || ''}">${escapeHtml(raidCardLabel(id))}</div>`;
                 const outs = cur.filter(b => !pickIds.has(b.skill_name)), ins = pick.filter(x => !curIds.has(x.id));
                 const status = waiting ? `<span style="color:#8a7a6a;">計算下一場中…</span>`
@@ -15064,7 +15079,7 @@
             const tabBtn = (k, label) => `<button onclick="crystalTab = '${k}'; crystalLastSave(); renderCrystalReco();" style="flex:1; font:inherit; font-size:14px; font-weight:900; padding:8px 0; border:none; border-radius:9px; cursor:pointer; ${crystalTab === k ? 'background:#1565c0; color:#fff;' : 'background:transparent; color:#1565c0;'}">${label}</button>`;
             const tabs = `<div style="display:flex; gap:4px; padding:3px; background:#e3ecf8; border-radius:11px; margin-bottom:8px;">${tabBtn('me', '個人')}${tabBtn('all', '全公會')}</div>`;
             if (crystalTab === 'all') { await renderCrystalAll(box, players, logs, sessions, upRaid, tabs + lvSel); return; }
-            const deckBox = up && up.decks && up.decks.length ? `<details style="margin-top:10px; background:#fff; border:1px solid #eadfcc; border-radius:12px; padding:8px 10px;"><summary style="font-size:13px; font-weight:800; color:#4a3728; cursor:pointer;">看推薦牌組（下一場每隻王各種常見盤面，照建議放好水晶後）</summary>${up.decks.map(c => `<div style="margin-top:8px;"><div style="font-size:12px; font-weight:800; color:#6b5a4a;">${escapeHtml(c.n)}・${escapeHtml(c.label)}</div>${c.d.length ? '' : '<div style="font-size:12px; color:#857a6b;">（沒有排到）</div>'}${c.d.map(([cards, b, g, sh]) => `<div style="display:flex; align-items:center; gap:4px; margin-top:3px;">${cards.map(id => raidCardImage(id) ? `<img src="${raidCardImage(id)}" title="${escapeHtml(raidCardLabel(id))}" style="width:26px; height:26px; border-radius:5px; ${up.picks && Object.values(up.picks).some(a => a.some(x => x.id === id)) ? 'outline:2px solid #2e7d32; outline-offset:-1px;' : ''}">` : '').join('')}<span style="flex:1; font-size:12px; color:#4a3728; margin-left:4px;">${cards.map(id => escapeHtml(raidCardLabel(id))).join('、')}</span><span style="font-size:12px; font-weight:700; color:#6b5a4a; white-space:nowrap;">${b}B${g > 0 ? ` <span style="color:#2e7d32;">+${g}%</span>` : ''}${sh != null ? `<br><span style="font-weight:600; color:#857a6b;">佔 ${sh}%</span>` : ''}</span></div>`).join('')}</div>`).join('')}<div style="font-size:12px; color:#857a6b; margin-top:6px;">綠框＝建議放水晶的卡；+% ＝這組因為水晶升級多打的</div></details>` : '';
+            const deckBox = up && up.decks && up.decks.length ? `<details style="margin-top:10px; background:#fff; border:1px solid #eadfcc; border-radius:12px; padding:8px 10px;"><summary style="font-size:13px; font-weight:800; color:#4a3728; cursor:pointer;">看推薦牌組（下一場每隻王各種常見盤面，照建議放好水晶後）</summary>${up.decks.map(c => `<div style="margin-top:8px;"><div style="font-size:12px; font-weight:800; color:#6b5a4a;">${escapeHtml(c.n)}・${escapeHtml(c.label)}</div>${c.d.length ? '' : '<div style="font-size:12px; color:#857a6b;">（沒有排到）</div>'}${c.d.map(([cards, b, g, sh]) => `<div style="display:flex; align-items:center; gap:4px; margin-top:3px;">${cards.map(id => raidCardImage(id) ? `<img loading="lazy" src="${raidCardImage(id)}" title="${escapeHtml(raidCardLabel(id))}" style="width:26px; height:26px; border-radius:5px; ${up.picks && Object.values(up.picks).some(a => a.some(x => x.id === id)) ? 'outline:2px solid #2e7d32; outline-offset:-1px;' : ''}">` : '').join('')}<span style="flex:1; font-size:12px; color:#4a3728; margin-left:4px;">${cards.map(id => escapeHtml(raidCardLabel(id))).join('、')}</span><span style="font-size:12px; font-weight:700; color:#6b5a4a; white-space:nowrap;">${b}B${g > 0 ? ` <span style="color:#2e7d32;">+${g}%</span>` : ''}${sh != null ? `<br><span style="font-weight:600; color:#857a6b;">佔 ${sh}%</span>` : ''}</span></div>`).join('')}</div>`).join('')}<div style="font-size:12px; color:#857a6b; margin-top:6px;">綠框＝建議放水晶的卡；+% ＝這組因為水晶升級多打的</div></details>` : '';
             const gainLine = up && up.picks ? (up.fromBuff ? `<div style="font-size:12px; color:#8a7a6a; text-align:center; margin-top:4px;">沿用同樣場次加成算過的結果</div>` : '') + `<div style="margin-top:5px; padding:4px 10px; background:#eef6ee; border-radius:9px; font-size:13px; font-weight:800; color:#2e7d32; text-align:center;">${up.fast === 2 ? `建議總分 ${up.gain}<span style="font-size:12px; color:#6b5a4a; font-weight:700;">　現在 ${up.gainCur}</span>` : `建議 +${up.gain}%<span style="font-size:12px; color:#6b5a4a; font-weight:700;">　現在 +${up.gainCur}%</span>`}</div>` : '';
             // 個人頁精簡：玩家和關卡選單同一排
             const top = `<input class="player-name-input" id="crystal-me-q" placeholder="搜尋玩家名稱" value="${escapeHtml(crystalMeQ)}" oninput="crystalMeFilter(this.value)" style="margin-bottom:6px;"><div style="display:flex; gap:6px; align-items:center;"><div style="flex:1; min-width:0;">${sel}</div>${lvSelect.replace('padding:3px 6px;', 'padding:7px 6px; font-weight:700;')}</div>${lvInfo}${reBtn}`;
@@ -15544,7 +15559,7 @@
                 const low = lv[id] <= avg - RAID_LOG_LV_LOW;
                 const img = raidCardImage(id);
                 return `<div title="${escapeHtml(raidCardLabel(id))} Lv.${lv[id]}" style="text-align:center;">
-                    ${img ? `<img src="${img}" alt="" style="width:100%; max-width:38px; aspect-ratio:1; border-radius:6px; display:block; margin:0 auto; box-sizing:border-box; ${low ? 'border:2.5px solid #e53935;' : ''}">` : ''}
+                    ${img ? `<img loading="lazy" src="${img}" alt="" style="width:100%; max-width:38px; aspect-ratio:1; border-radius:6px; display:block; margin:0 auto; box-sizing:border-box; ${low ? 'border:2.5px solid #e53935;' : ''}">` : ''}
                     <div style="font-size:12px; font-weight:800; line-height:1.2; color:${low ? '#e53935' : '#4a3728'};">${lv[id]}</div>
                     ${med[id] ? (() => { const d = lv[id] - med[id]; return `<div style="font-size:12px; font-weight:700; line-height:1.1; color:${d > 0 ? '#2e7d32' : d < 0 ? '#c0392b' : '#857a6b'};">${d > 0 ? '+' : ''}${d === 0 ? '＝' : d}</div>`; })() : ''}</div>`;
             };
@@ -15632,7 +15647,7 @@
             document.getElementById('cardlv-sug').innerHTML = '';
             const q = document.getElementById('cardlv-q'); if (q) { q.value = ''; q.blur(); }
             const sel = document.getElementById('cardlv-sel'); if (sel) sel.value = name;
-            const icon = (id, sz) => raidCardImage(id) ? `<img src="${raidCardImage(id)}" alt="" title="${escapeHtml(raidCardLabel(id))}" style="width:${sz}px; height:${sz}px; border-radius:6px; vertical-align:middle;">` : escapeHtml(raidCardLabel(id));
+            const icon = (id, sz) => raidCardImage(id) ? `<img loading="lazy" src="${raidCardImage(id)}" alt="" title="${escapeHtml(raidCardLabel(id))}" style="width:${sz}px; height:${sz}px; border-radius:6px; vertical-align:middle;">` : escapeHtml(raidCardLabel(id));
             const sec = (title, inner) => `<div style="margin-top:12px; padding:8px; border-radius:10px; background:#fbf6ee; border:1px solid #eadfcc;"><div style="font-size:13px; font-weight:800; color:#5a3a2a; margin-bottom:5px;">${title}</div>${inner}</div>`;
             const [{ use, top }] = await Promise.all([cardUsageStats(), raidLoadClanData(), raidLoadClanHistory(), raidExpectedPrep()]);
             if (document.getElementById('cardlv-name').textContent !== name) return;
@@ -15738,7 +15753,7 @@
         function raidSimLoad() {
             if (raidSimReady) return raidSimReady.then(P => { raidDeckCalApply(P); return P; });
             raidSimReady = (async () => {
-                if (!window.RaidSim) await new Promise((ok, ng) => { const sc = document.createElement('script'); sc.src = 'raid-sim/raidsim.js?v=33'; sc.onload = ok; sc.onerror = ng; document.head.appendChild(sc); });
+                if (!window.RaidSim) await new Promise((ok, ng) => { const sc = document.createElement('script'); sc.src = 'raid-sim/raidsim.js?v=34'; sc.onload = ok; sc.onerror = ng; document.head.appendChild(sc); });
                 const [sk, cal] = await Promise.all([fetch('raid-sim/skills.json?v=1').then(r => r.json()), fetch('raid-sim/calibration.json?v=24').then(r => r.json())]);
                 RaidSim.init(sk);
                 { /* 校正要用的場次（上一場、最近一場同樣場次加成的）先載好，不然第一次算推薦時校正資料不夠 */
@@ -16361,7 +16376,7 @@
                 const n = raidSimWorkerN();   // RAID_SIM_WORKERS：後台批次用滿全部核心   // 前景（按推薦）用多個 Worker 全速算、留一個核心給畫面；背景只用其中 1 個並節流
                 const pool = { ws: [], wait: new Map(), seq: 0, n };   /* 用到才開：載入時只開 1 個（背景只用 1 個），按推薦才補到 n 個——一次開十幾個 Worker 記憶體會瞬間衝高 */
                 pool.add = () => {
-                    const w = new Worker('raid-sim/simworker.js?v=40');
+                    const w = new Worker('raid-sim/simworker.js?v=41');
                     w.onmessage = (e) => { const cb = pool.wait.get(e.data.id); if (!cb) return; pool.wait.delete(e.data.id); if (e.data.error) cb.ng(new Error(e.data.error)); else cb.ok(e.data.out); };
                     w.onerror = (e) => { e.preventDefault && e.preventDefault(); console.error('simworker', e && e.message); if (raidSimPool === pool) raidSimPool = null; try { pool.ws.forEach(x => x.terminate()); } catch (e2) {} pool.wait.forEach(cb => cb.ng(new Error('worker'))); pool.wait.clear(); };
                     pool.ws.push(w);
@@ -16659,7 +16674,7 @@
             if (!cands.length) { box.innerHTML = '<div style="font-size:12px; color:#8a7a6a;">沒有可以模擬的牌組。</div>'; return; }
             // 最好的 6 組，卡片不重複（全部快速篩一次，前 12 組各跑 200 次）
             const pick = await raidSimRank(P, env, me, cands.slice(0, 40).map(d => ({ cards: d.cards, plans: raidSimPlansFor(d.cards, env.board, plans) })), 6, (t) => { box.innerHTML = `<div style="font-size:12px; color:#8a7a6a;">${t}</div>`; }, cands.slice(40).map(d => ({ cards: d.cards, plans: raidSimPlansFor(d.cards, env.board, plans) })));
-            const ic = (id) => raidCardImage(id) ? `<img src="${raidCardImage(id)}" alt="" title="${escapeHtml(raidCardLabel(id))}" style="width:30px; height:30px; border-radius:6px; vertical-align:middle;">` : '';
+            const ic = (id) => raidCardImage(id) ? `<img loading="lazy" src="${raidCardImage(id)}" alt="" title="${escapeHtml(raidCardLabel(id))}" style="width:30px; height:30px; border-radius:6px; vertical-align:middle;">` : '';
             box.innerHTML = `<div style="font-size:12px; color:#8a7a6a; margin-bottom:4px;">${escapeHtml(raidState.bossName || '')}｜門票 ${Math.round(morale * 100)}%｜突襲等級 ${me.rl}${Object.keys(season).length ? `｜賽季加成 ${Object.entries(season).map(([c, n]) => `${escapeHtml(raidCardLabel(c))} +${n}`).join('、')}` : ''}</div>` + pick.map((o, i) => `<div style="display:flex; align-items:center; gap:6px; padding:5px 0; border-top:1px solid #eadfcc;">
                     <b style="width:16px; color:#8a7a6a;">${i + 1}</b>${o.cards.map(ic).join('')}
                     <div style="flex:1; min-width:0; font-size:12px; color:#4a3728;">${o.cards.map(c => `${escapeHtml(raidCardLabel(c))} ${me.lv[c]}`).join('＋')}<div style="color:#8a7a6a;">${escapeHtml(o.plan)}${RAID_SIM_LOW_DATA.has(o.cards.slice().sort().join('+')) ? '<span style="color:#d35400;">｜資料不足</span>' : ''}</div></div>
@@ -16828,7 +16843,7 @@
                 const rows = ids.filter(id => by[id] && by[id].length).map(id => { const v = by[id].slice().sort((a, b) => a - b); const md = v[Math.floor(v.length / 2)]; return { id, md, mn: v[0], mx: v[v.length - 1], n: v.length, low: v.filter(x => x <= md - RAID_LOG_LV_LOW).length }; }).sort((a, b) => a.md - b.md);
                 return `<div style="margin-top:8px; font-size:12.5px; font-weight:800; color:rgb(${rgb});">${label}</div>
                     <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(58px, 1fr)); gap:5px; margin-top:3px;">${rows.map(r => `<div title="${escapeHtml(raidCardLabel(r.id))}｜${r.n} 人有用過" style="text-align:center; background:#fbf6ee; border-radius:7px; padding:3px 1px;">
-                        ${raidCardImage(r.id) ? `<img src="${raidCardImage(r.id)}" alt="" style="width:34px; height:34px; border-radius:6px; display:block; margin:0 auto;">` : ''}
+                        ${raidCardImage(r.id) ? `<img loading="lazy" src="${raidCardImage(r.id)}" alt="" style="width:34px; height:34px; border-radius:6px; display:block; margin:0 auto;">` : ''}
                         <div style="font-size:13px; font-weight:800; color:#4a3728; line-height:1.15;">${r.md}</div>
                         <div style="font-size:12px; color:#8a7a6a; line-height:1.1;">${r.mn}～${r.mx}</div>
                         ${r.low ? `<div style="font-size:12px; font-weight:800; color:#c0392b; line-height:1.1;">${r.low} 人偏低</div>` : ''}</div>`).join('')}</div>`;
@@ -16952,7 +16967,7 @@
                         const dmg = cardDamage[c.name];
                         const dmgLabel = (dmg && dmg > 0) ? escapeHtml(formatNumAlwaysM(dmg)) : t('raidLogSupport');
                         const icon = img
-                            ? `<img src="${img}" alt="${escapeHtml(raidCardLabel(c.name))}" style="width:100%; max-width:30px; aspect-ratio:1; height:auto; border-radius:5px; object-fit:cover; display:block;">`
+                            ? `<img loading="lazy" src="${img}" alt="${escapeHtml(raidCardLabel(c.name))}" style="width:100%; max-width:30px; aspect-ratio:1; height:auto; border-radius:5px; object-fit:cover; display:block;">`
                             : '<span style="font-size:17px; line-height:30px; display:block; text-align:center;">🃏</span>';
                         // 點卡片圖示＋等級傷害文字這一整塊，看這位玩家這場用這張卡的所有紀錄
                         return `
@@ -17144,7 +17159,7 @@
                             const meta = d.cardMeta[name] || {};
                             const dmgLabel = (meta.damage && meta.damage > 0) ? formatNumAlwaysM(meta.damage) : t('raidLogSupport');
                             const icon = img
-                                ? `<img src="${img}" decoding="sync" alt="${escapeHtml(raidCardLabel(name))}" style="width:26px; height:26px; border-radius:5px; object-fit:cover; display:block;">`
+                                ? `<img loading="lazy" src="${img}" decoding="sync" alt="${escapeHtml(raidCardLabel(name))}" style="width:26px; height:26px; border-radius:5px; object-fit:cover; display:block;">`
                                 : '<span style="font-size:18px; line-height:26px; display:block; text-align:center;">🃏</span>';
                             return `
                                 ${icon}
@@ -19361,7 +19376,7 @@
                         <span class="raid-recent-player"><span class="raid-recent-time">${timeStr}</span><span class="raid-recent-name" title="${escapeHtml(a.player)}">${escapeHtml(raidShortName(a.player))}</span></span>
                         ${partHtml}
                         <span class="raid-recent-cards">${(a.cards || []).map(c => (c && typeof c === 'object') ? (c.name || c.id) : c).filter(Boolean).slice(0, 3).map(c => raidCardImage(c)
-                            ? `<img src="${raidCardImage(c)}" alt="${escapeHtml(raidCardLabel(c))}" title="${escapeHtml(raidCardLabel(c))}" onerror="this.outerHTML='<span class=&quot;raid-recent-cardtxt&quot;>'+this.alt.slice(0,2)+'</span>'">`
+                            ? `<img loading="lazy" src="${raidCardImage(c)}" alt="${escapeHtml(raidCardLabel(c))}" title="${escapeHtml(raidCardLabel(c))}" onerror="this.outerHTML='<span class=&quot;raid-recent-cardtxt&quot;>'+this.alt.slice(0,2)+'</span>'">`
                             : `<span class="raid-recent-cardtxt" title="${escapeHtml(raidCardLabel(c))}">${escapeHtml(raidCardLabel(c).slice(0, 2))}</span>`).join('')}</span>
                         <span class="raid-recent-mark"${RAID_RECENT_RECO_ON ? '' : ' style="display:none;"'}>${recoMatch == null ? '' : recoMatch ? '<span title="照他自己的推薦牌組打" style="font-size:12px; font-weight:800; color:#fff; background:#2e7d32; border-radius:4px; padding:0 3px; line-height:1.5;">✓</span>' : `<span onclick="event.stopPropagation(); raidRecentToggleReco(${JSON.stringify(a.dedupKey).replace(/"/g, '&quot;')})" title="沒照推薦打，點一下看最接近的推薦" style="cursor:pointer; font-size:12px; font-weight:800; color:#a8552a; border:1px solid #e0b89a; background:#fff4ec; border-radius:4px; padding:0 3px; line-height:1.4;">✗</span>`}</span>
                         <span class="raid-recent-dmg">-${formatNum(a.dmg)}</span>
@@ -20258,7 +20273,7 @@ setInterval(function(){ try { var o = window.opener; if (o && !o.closed && o.rai
             if (!scope) return;
             const zone = [...scope.querySelectorAll('.drop-zone')].find(z => !z.querySelector('img'));
             if (!zone) { showPlayerCopyToastLike('沒有空格了，請先雙擊清除一格或按「＋」加一列'); return; }
-            zone.innerHTML = `<img src="${escapeHtml(src)}">`;
+            zone.innerHTML = `<img loading="lazy" src="${escapeHtml(src)}">`;
             if (drawerId === 'card-pool-drawer-crystal') saveCrystalState(); else autoSave();
             zone.classList.add('drag-hover');
             setTimeout(() => zone.classList.remove('drag-hover'), 400);
@@ -20385,7 +20400,7 @@ setInterval(function(){ try { var o = window.opener; if (o && !o.closed && o.rai
                 list.slice(i, i + CARD_POOL_ROW_SIZE).forEach(imgSrc => {
                     const cell = document.createElement('div');
                     cell.className = 'card-pool-card';
-                    cell.innerHTML = imgSrc ? `<img src="${imgSrc}" draggable="false">` : '';
+                    cell.innerHTML = imgSrc ? `<img loading="lazy" src="${imgSrc}" draggable="false">` : '';
                     rowEl.appendChild(cell);
                 });
                 rowsInner.appendChild(rowEl);
@@ -20540,7 +20555,7 @@ setInterval(function(){ try { var o = window.opener; if (o && !o.closed && o.rai
 
             const target = lastHoveredZone || findZone(currentTouchX, currentTouchY);
             if (target) {
-                target.innerHTML = `<img src="${escapeHtml(activeSrc)}">`;
+                target.innerHTML = `<img loading="lazy" src="${escapeHtml(activeSrc)}">`;
                 if (target.closest('#view-raidcrystal')) saveCrystalState(); else autoSave();
             }
             cancelDrag();
@@ -21021,7 +21036,7 @@ setInterval(function(){ try { var o = window.opener; if (o && !o.closed && o.rai
             return `
                 <div class="skill-node" data-skill="${skillId}" style="--cat-color:${color}">
                     <div class="skill-icon-wrap">
-                        <img class="skill-icon-img" data-skill-img="${skillId}" src="images/abyss/skill-icons/${skillId}.jpg" alt="">
+                        <img loading="lazy" class="skill-icon-img" data-skill-img="${skillId}" src="images/abyss/skill-icons/${skillId}.jpg" alt="">
                         <span class="skill-value-badge" data-skill-value="${skillId}">0</span>
                     </div>
                 </div>`;
@@ -21093,7 +21108,7 @@ setInterval(function(){ try { var o = window.opener; if (o && !o.closed && o.rai
             sum.innerHTML = sp > 0 ? `共 <b>${sp}</b> 點：配了 <b>${used}</b> 點${res.left > 0 ? `，剩 ${res.left} 點` : ''}` : '填上技能點數就會自動配點。';
             const nodeOf = (cat, pos) => { const t = talents.find(x => x.cls === cat && spSlotPos(x.slot) === pos); const v = t ? (res.lv[t.id] || 0) : 0, color = SKILL_CAT_COLORS[cat];
                 const key = t && res.keys.has(t.id);
-                return `<div class="skill-node${v > 0 ? ' lit' : ''}" title="${t ? escapeHtml(t.name + `（${v}/${t.max}）`) : ''}" style="--cat-color:${color}"><div class="skill-icon-wrap${v > 0 ? ' lit' : ''}"${key ? ' style="box-shadow:0 0 0 2px #e0a800;"' : ''}><img class="skill-icon-img" src="images/abyss/skill-icons/${cat}_${pos}${v > 0 ? '_lit' : ''}.jpg" alt=""><span class="skill-value-badge">${v}</span></div></div>`; };
+                return `<div class="skill-node${v > 0 ? ' lit' : ''}" title="${t ? escapeHtml(t.name + `（${v}/${t.max}）`) : ''}" style="--cat-color:${color}"><div class="skill-icon-wrap${v > 0 ? ' lit' : ''}"${key ? ' style="box-shadow:0 0 0 2px #e0a800;"' : ''}><img loading="lazy" class="skill-icon-img" src="images/abyss/skill-icons/${cat}_${pos}${v > 0 ? '_lit' : ''}.jpg" alt=""><span class="skill-value-badge">${v}</span></div></div>`; };
             let html = '<div class="tree-grid">';
             SKILL_PAIRS.forEach(row => { html += '<div class="tree-pair">' + row.groups.map(cat => { const layout = SKILL_NODE_LAYOUT[cat.key], color = SKILL_CAT_COLORS[cat.key];
                 let h = `<div class="skill-tree" data-cat="${cat.key}"><div class="tree-cat-label" style="color:${color}">${cat.label} <span>${res.spent[cat.key] || 0}</span></div>`;
@@ -21338,7 +21353,7 @@ setInterval(function(){ try { var o = window.opener; if (o && !o.closed && o.rai
                     item.className = 'abyss-spell-item';
                     item.innerHTML = `
                         <div class="abyss-spell-icon-wrap">
-                            <img src="images/spells/${spellKey}.png" alt="${escapeHtml(spellDisplayName(spellKey))}">
+                            <img loading="lazy" src="images/spells/${spellKey}.png" alt="${escapeHtml(spellDisplayName(spellKey))}">
                         </div>
                         <div class="abyss-spell-name">${escapeHtml(spellDisplayName(spellKey))}</div>`;
                     spellRow.appendChild(item);

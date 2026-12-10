@@ -92,7 +92,11 @@
                     sc.onerror = () => { loading = null; reject(new Error('截圖套件載入失敗')); };
                     document.head.appendChild(sc);
                 });
-                return loading.then(() => eagerImgs(args[0])).then(() => (real || window.html2canvas).apply(window, args));
+                return loading.then(() => eagerImgs(args[0])).then(() => {
+                    // 檔案載到了但裡面不是截圖套件（被擋、被過濾成空白頁）：不能再呼叫自己，不然會無限循環把分頁卡死
+                    if (!real) { loading = null; throw new Error('截圖套件載入失敗'); }
+                    return real.apply(window, args);
+                });
             };
             const wrapper = window.html2canvas;
             let real = null;
@@ -13460,7 +13464,7 @@
             let h = raidLogRecoStale.get(name); if (!h) return null;
             { const r = (raidLogLastRanked || []).find(x => x && x.player === name), m = h.match(/^<!--([^>]*)-->/); if (r && !(m && raidRecoSameTurn(m[1], raidRecoStateSig(r)))) return null; }
             { const d = document.createElement('div'); d.innerHTML = h; let inner = d.querySelector('[data-stale]'); while (inner && inner.nextElementSibling) { h = inner.nextElementSibling.innerHTML; d.innerHTML = h; inner = d.querySelector('[data-stale]'); } }   // 裡面已經有舊推薦外框：拆掉，只留一層
-            return `<div data-prog data-stale="1" style="font-size:12px; font-weight:800; color:#b9770e; margin-bottom:4px;">舊的推薦・重新計算中 ${Math.max(1, pct || 1)}%</div><div style="border-left:3px solid #e0a040; padding-left:6px;">${h.replace(/^<!--[^>]*-->/, '')}</div>`;
+            return `<div data-prog data-stale="1" style="font-size:12px; font-weight:800; color:#b9770e; margin-bottom:4px;">${raidRecoProgLabel(name, pct, true)}</div><div style="border-left:3px solid #e0a040; padding-left:6px;">${h.replace(/^<!--[^>]*-->/, '')}</div>`;
         }
         // 好幾個人的推薦同時要算：一次只算一個（大家共用同一批運算），其他的顯示「排隊中」，不會一直停在 1% 看起來像壞了
         const raidRecoQ = { busy: 0, max: 1, q: [] };   // 一次算 1 個：總時間一樣（5 人都約 86 秒），但每個人都比較早拿到結果（第 1 個 14 秒、同時算要 43 秒）
@@ -13472,7 +13476,9 @@
             return new Promise(res => { const x = { name, res }; if (raidRecoUrgent.delete(name)) raidRecoQ.q.unshift(x); else raidRecoQ.q.push(x); }); }   // 剛按「推薦」的人插到最前面
         const raidRecoUrgent = new Set();
         function raidRecoRelease() { const nx = raidRecoQ.q.shift(); if (nx) nx.res(); else raidRecoQ.busy = Math.max(0, raidRecoQ.busy - 1); }
-        const raidRecoProgText = (el, n, name) => { const q = name != null ? raidRecoQueuePos(name) : -1; el.textContent = (el.dataset.stale ? '舊的推薦・' : '') + (q >= 0 ? `排隊中（前面還有 ${q + raidRecoQ.busy} 個）` : (el.dataset.stale ? '重新計算中 ' : '計算中 ') + n + '%'); };
+        // 進度文字只在這裡組：排行榜每幾秒重畫、推薦框重建時也用同一句，不會在「計算中 1%」和「排隊中」之間跳來跳去
+        const raidRecoProgLabel = (name, n, stale) => { const q = name != null ? raidRecoQueuePos(name) : -1; return (stale ? '舊的推薦・' : '') + (q >= 0 ? `排隊中（前面還有 ${q + raidRecoQ.busy} 個）` : (stale ? '重新計算中 ' : '計算中 ') + Math.max(1, n || 1) + '%'); };
+        const raidRecoProgText = (el, n, name) => { el.textContent = raidRecoProgLabel(name, n, !!el.dataset.stale); };
         // 個人推薦「計算中 %」：數字 1、2、3…慢慢往上跳到實際進度（不會一次跳一大段），重畫後馬上補回，不會閃掉
         const raidRecoProg = new Map();   // 名字 → { target, shown, timer }
         function raidRecoProgSet(name, t) {
@@ -13483,7 +13489,7 @@
             if (!g.timer) g.timer = setInterval(() => {
                 if (g.shown < g.target) g.shown = Math.min(g.target, g.shown + Math.max(1, Math.ceil((g.target - g.shown) / 6)));   // 落後越多追越快（算得快時也會走到 100%）
                 const bx = raidLogRecoBox(name);
-                if (bx && !raidLogRecoHtml.get(name)) { const rr = raidLogLastRanked.find(x => x.player === name); const html = `<div style="font-size:12px; color:#5a4a3a;">計算中 ${Math.max(1, g.shown)}%</div>`; const pct = bx.querySelector('[data-prog]'); if (pct) raidRecoProgText(pct, Math.max(1, g.shown), name); else bx.innerHTML = rr ? raidRecoWrap(rr, html.replace('<div ', '<div data-prog ')) : html; }
+                if (bx && !raidLogRecoHtml.get(name)) { const rr = raidLogLastRanked.find(x => x.player === name); const html = `<div style="font-size:12px; color:#5a4a3a;">${raidRecoProgLabel(name, g.shown)}</div>`; const pct = bx.querySelector('[data-prog]'); if (pct) raidRecoProgText(pct, Math.max(1, g.shown), name); else bx.innerHTML = rr ? raidRecoWrap(rr, html.replace('<div ', '<div data-prog ')) : html; }
             }, 50);
         }
         const raidRecoDoneAt = new Map();
@@ -13550,7 +13556,7 @@
                 const box = raidLogRecoBox(r.player);
                 if (box) box.style.display = 'block';
                 if (box && !box.innerHTML.trim()) { const pg = raidRecoProg.get(r.player);
-                    box.innerHTML = raidRecoStaleHtml(r.player, pg && pg.shown) || raidRecoWrap(r, raidRecoOldLoading.has(r.player) ? '<div style="font-size:12px; color:#5a4a3a;">載入上次的推薦…</div>' : `<div style="font-size:12px; color:#5a4a3a;">計算中 ${Math.max(1, pg ? pg.shown : 1)}%</div>`); }
+                    box.innerHTML = raidRecoStaleHtml(r.player, pg && pg.shown) || raidRecoWrap(r, raidRecoOldLoading.has(r.player) ? '<div style="font-size:12px; color:#5a4a3a;">載入上次的推薦…</div>' : `<div data-prog style="font-size:12px; color:#5a4a3a;">${raidRecoProgLabel(r.player, pg && pg.shown)}</div>`); }
                 return;
             }
             const me = { sig, pending: false }; raidRecoBusy.set(r.player, me);
@@ -13646,10 +13652,10 @@
             // 存的畫面只在「同一隻王、同一輪、同樣剩幾刀和用過的卡」時先顯示；狀態變了（換王、出過刀）就不放舊的，等新的算好
             const sig0 = raidRecoStateSig(r);
             if (raidLogRecoHtml.get(r.player) && !raidLogRecoHtml.get(r.player).startsWith(`<!--${sig0}-->`)) { raidRecoStaleKeep(r.player); raidLogRecoHtml.delete(r.player); }   // 狀態變了：舊的先留著顯示
-            box.innerHTML = raidLogRecoHtml.get(r.player) || raidRecoStaleHtml(r.player, raidRecoProg.get(r.player) && raidRecoProg.get(r.player).shown) || raidRecoWrap(r, quick === 'old' ? '<div style="font-size:12px; color:#5a4a3a;">載入上次的推薦…</div>' : raidRecoProg.get(r.player) ? `<div style="font-size:12px; color:#5a4a3a;">計算中 ${Math.max(1, raidRecoProg.get(r.player).shown)}%</div>` : '<div style="font-size:12px; color:#5a4a3a;">計算中 1%</div>');   // 重畫時接著顯示目前的進度，不閃回「計算中…」
+            box.innerHTML = raidLogRecoHtml.get(r.player) || raidRecoStaleHtml(r.player, raidRecoProg.get(r.player) && raidRecoProg.get(r.player).shown) || raidRecoWrap(r, quick === 'old' ? '<div style="font-size:12px; color:#5a4a3a;">載入上次的推薦…</div>' : `<div data-prog style="font-size:12px; color:#5a4a3a;">${raidRecoProgLabel(r.player, (raidRecoProg.get(r.player) || {}).shown)}</div>`);   // 重畫時接著顯示目前的進度，不閃回「計算中…」
             if (raidLogRecoHtml.get(r.player)) raidSimFillRecoDamage(r.player, box);
             { const shown = raidLogRecoHtml.get(r.player);   // 顯示的是上次算好的、正在重算：0.4 秒還沒算好就標「舊的推薦・重新計算中」
-              if (shown) setTimeout(() => { if (raidRecoGen.get(r.player) !== gen || raidRecoWritten.get(r.player) === gen || !raidLogRecoOpen.has(r.player)) return; const bx = raidLogRecoBox(r.player); if (!bx) return; raidLogRecoStale.set(r.player, shown); bx.innerHTML = raidRecoStaleHtml(r.player, (raidRecoProg.get(r.player) || {}).shown); }, 400); }   // 存的畫面如果應打還沒補上，馬上補（算過的有快取）
+              if (shown) setTimeout(() => { if (raidRecoGen.get(r.player) !== gen || raidRecoWritten.get(r.player) === gen || !raidLogRecoOpen.has(r.player)) return; const bx = raidLogRecoBox(r.player); if (!bx) return; raidLogRecoStale.set(r.player, shown); const h = raidRecoStaleHtml(r.player, (raidRecoProg.get(r.player) || {}).shown); if (h) bx.innerHTML = h; }, 400); }   // 存的畫面如果應打還沒補上，馬上補（算過的有快取）
             // 這輪次數用完：照當下部位狀態推薦下一輪的 6 組（下一輪卡片全部可以重新用）
             const info0 = raidPlayerCycleInfo(r.player, r.attacks);
             const predicted = raidNextRaidPending();   // 上面顯示的是預估的下一場：每個人都照下一場第一輪算（卡片全部能用、6 刀）

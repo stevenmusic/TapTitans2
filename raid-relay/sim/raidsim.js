@@ -11,7 +11,7 @@ const LOC_I = Object.fromEntries(LOCS.map((l, i) => [l, i])), KIND_I = { tap: 0,
 function rng(seed) { let s = seed >>> 0; s = Math.imul(s ^ (s >>> 16), 0x45d9f3b) >>> 0; s = Math.imul(s ^ (s >>> 16), 0x45d9f3b) >>> 0; s = (s ^ (s >>> 16)) >>> 0 || 1; return () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; }; }
 
 // P：全域係數（校正用）
-const P0 = { burst: 1.17, aff: 1.0, weakenDur: 3, decayMissing: 0.35, decayK: 0.58, decayCap: 0.7, potionShare: 0.25, totem: 1, additive: true, boostAdd: true, runeSelf: true, totemExtra: true, totemMode: "add", sandsSkip: ["CosmicBarb"], fuseReset: true, cbSands1: 0.68, cbSands4: 1.85, plagueSpread: true, haymakerBonus: true, whipOpen: true, totemLambda: 35, burstJitter: 0.9, k: {} };
+const P0 = { burst: 1.17, aff: 1.0, weakenDur: 6, decayMissing: 0.35, decayK: 0.58, decayCap: 0.7, potionShare: 0.25, totem: 1, additive: true, boostAdd: true, runeSelf: true, totemExtra: true, totemMode: "add", sandsSkip: ["CosmicBarb"], fuseReset: true, cbSands1: 0.68, cbSands4: 1.85, plagueSpread: true, haymakerBonus: true, whipOpen: true, totemLambda: 35, burstJitter: 0.9, k: {} };
 
 /* opt:
    deck: [[id, lv]]
@@ -224,7 +224,7 @@ function simAttack(opt, P = P0) {
       // 防空高砲：打到盔甲時再彈射一次（×1），只會彈到肉體部位；盤面沒有肉體就沒有彈射
       // （攻擊紀錄 230 刀：單打一個盔甲部位時，彈射到肉體 39B、到盔甲 0；0 肉體的刀原本實際÷應打 0.77）
       if (id === 'FlakShot' && layer === 'armor' && P.flakRicochet !== false) { const o = LOCS.filter(x => board[x] && board[x].layer === 'body'); if (o.length) { const rl = o[Math.floor(R() * o.length)]; out.by[id] += hit(rl, P.burst * (P.k[id] || 1) * A(id, lv) * opt.tau * mult('burst', rl, t, id)); } }
-      if (id === 'Weaken') weakenEnd[loc] = t + P.weakenDur;
+      if (id === 'Weaken') weakenEnd[loc] = t + P.weakenDur;   // 持續 6 秒（卡片資料；說明文字寫 3 秒，但攻擊紀錄打多部位時 3 秒會低估：6 部位點擊 實際÷模擬 1.27，6 秒 1.04）
     }
     // 苦痛：加層
     for (let di = 0; di < affDeck.length; di++) {
@@ -294,11 +294,16 @@ function simAttack(opt, P = P0) {
     out.tap *= f; out.total *= f; for (const id in out.by) out.by[id] *= f;
   }
   // 整組修正：攻擊紀錄驗證過固定偏高／偏低的組合（至少 2 人、4 刀，偏差 7% 以上）
+  // 依打的部位數：deckK 可以是數字（不分部位數），或 [f, β, x0]（f × e^(β·(ln n − x0))，n＝輪流打的部位數）
   if (P.deckK) {
-    const f = P.deckK[opt.deck.map(d => d[0]).slice().sort().join('+')];
-    if (f && f !== 1) { out.tap *= f; out.total *= f; for (const id in out.by) out.by[id] *= f; }
+    const f = deckKf(P.deckK[opt.deck.map(d => d[0]).slice().sort().join('+')], targets.length);
+    if (f !== 1) { out.tap *= f; out.total *= f; for (const id in out.by) out.by[id] *= f; }
   }
   return out;
+}
+function deckKf(v, n) {   // 網頁 index.html 的 raidDeckKf 一模一樣
+  if (Array.isArray(v)) return v[0] * Math.exp(v[1] * (Math.log(Math.max(1, Math.min(8, n || 1))) - v[2]));
+  return typeof v === 'number' && v > 0 ? v : 1;
 }
 function simMean(opt, runs = 30, P) {
   const acc = { tap: 0, by: {}, total: 0 };
@@ -309,5 +314,5 @@ function simMean(opt, runs = 30, P) {
   }
   return acc;
 }
-const RaidSimApi = { simAttack, simMean, A, get SK() { return SK; }, P0, LOCS, init(skills) { SK = skills; } };
+const RaidSimApi = { simAttack, simMean, deckKf, A, get SK() { return SK; }, P0, LOCS, init(skills) { SK = skills; } };
 if (typeof module !== 'undefined' && module.exports) module.exports = RaidSimApi; else (typeof window !== 'undefined' ? window : self).RaidSim = RaidSimApi;   // 網頁或 Web Worker 都能用

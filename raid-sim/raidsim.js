@@ -294,11 +294,16 @@ function simAttack(opt, P = P0) {
     out.tap *= f; out.total *= f; for (const id in out.by) out.by[id] *= f;
   }
   // 整組修正：攻擊紀錄驗證過固定偏高／偏低的組合（至少 2 人、4 刀，偏差 7% 以上）
+  // 依打的部位數：deckK 可以是數字（不分部位數），或 [f, β, x0]（f × e^(β·(ln n − x0))，n＝輪流打的部位數）
   if (P.deckK) {
-    const f = P.deckK[opt.deck.map(d => d[0]).slice().sort().join('+')];
-    if (f && f !== 1) { out.tap *= f; out.total *= f; for (const id in out.by) out.by[id] *= f; }
+    const f = deckKf(P.deckK[opt.deck.map(d => d[0]).slice().sort().join('+')], targets.length);
+    if (f !== 1) { out.tap *= f; out.total *= f; for (const id in out.by) out.by[id] *= f; }
   }
   return out;
+}
+function deckKf(v, n) {   // 網頁 index.html 的 raidDeckKf 一模一樣
+  if (Array.isArray(v)) return v[0] * Math.exp(v[1] * (Math.log(Math.max(1, Math.min(8, n || 1))) - v[2]));
+  return typeof v === 'number' && v > 0 ? v : 1;
 }
 function simMean(opt, runs = 30, P) {
   const acc = { tap: 0, by: {}, total: 0 };
@@ -309,5 +314,5 @@ function simMean(opt, runs = 30, P) {
   }
   return acc;
 }
-const RaidSimApi = { simAttack, simMean, A, get SK() { return SK; }, P0, LOCS, init(skills) { SK = skills; } };
+const RaidSimApi = { simAttack, simMean, deckKf, A, get SK() { return SK; }, P0, LOCS, init(skills) { SK = skills; } };
 if (typeof module !== 'undefined' && module.exports) module.exports = RaidSimApi; else (typeof window !== 'undefined' ? window : self).RaidSim = RaidSimApi;   // 網頁或 Web Worker 都能用

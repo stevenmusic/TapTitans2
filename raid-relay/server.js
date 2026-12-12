@@ -22,6 +22,16 @@ app.use(cors());
 // 預設 100KB 太小了——匯入舊資料時，一次會送好幾千筆攻擊紀錄過來，輕鬆超過這個限制
 app.use(express.json({ limit: '25mb' }));
 
+/* 流量統計（Render 每月流量有限）：每個端點、每種即時事件送出多少資料，/traffic 查。
+   HTTP 用 socket 實際寫出的位元組（Render 前端會再壓縮，實際計費可能更小）；即時事件用 JSON 長度 × 收的人數。部署後重新計算 */
+const traffic = { since: Date.now(), http: {}, ws: {} };
+const trafficAdd = (tab, k, bytes, n = 1) => { const o = tab[k] || (tab[k] = { n: 0, mb: 0 }); o.n += n; o.mb += bytes / 1e6; };
+app.use((req, res, next) => {
+  const sock = req.socket, b0 = sock ? sock.bytesWritten : 0;
+  res.on('finish', () => { try { trafficAdd(traffic.http, req.method + ' ' + req.path.replace(/\/\d+$/, '/:id'), sock ? Math.max(0, sock.bytesWritten - b0) : 0); } catch (e) {} });
+  next();
+});
+
 const RAID_REST_BASE = 'https://tt2-public.gamehivegames.com';
 
 function sanitizeToken(raw) {
@@ -105,12 +115,17 @@ function connectSharedGameSocket(entry) {
     if (entry.subscribers.size > 0 && !entry.stopped) scheduleSharedReconnect(entry);
   });
 
+  const wsCount = (evt, payload) => { try { if (entry.subscribers.size) trafficAdd(traffic.ws, evt, JSON.stringify(payload || {}).length * entry.subscribers.size, entry.subscribers.size); } catch (e) {} };
   FORWARD_EVENTS.forEach((evt) => {
     entry.gameSocket.on(evt, (payload) => {
+      wsCount(evt, payload);
       entry.subscribers.forEach((s) => s.emit(`raid:${evt}`, payload));
     });
   });
+  /* 除錯用的原始事件：只送清單以外的事件（清單裡的上面已經送過一次，原本每個事件都送兩份給每個人，即時連線的流量多一倍） */
   entry.gameSocket.onAny((eventName, payload) => {
+    if (FORWARD_EVENTS.includes(eventName)) return;
+    wsCount('debug_any:' + eventName, payload);
     entry.subscribers.forEach((s) => s.emit('raid:debug_any', { eventName, payload }));
   });
 }
@@ -2895,6 +2910,12 @@ app.use((err, req, res, next) => {
 require('./kvstore').createKvStore({ app, db, dbReady });
 const { createSimExp } = require('./simexp');
 const simExp = createSimExp({ db, dbReady, getAllAttacks, getClanData: () => clanDataLatest, attackDedupKey });
+app.get('/traffic', (req, res) => {
+  const sum = (t) => Object.values(t).reduce((a, o) => a + o.mb, 0);
+  const top = (t) => Object.entries(t).sort((a, b) => b[1].mb - a[1].mb).map(([k, o]) => ({ k, n: o.n, mb: Math.round(o.mb * 100) / 100 }));
+  const hours = (Date.now() - traffic.since) / 3600000;
+  res.json({ since: new Date(traffic.since).toISOString(), hours: Math.round(hours * 10) / 10, httpMB: Math.round(sum(traffic.http) * 10) / 10, wsMB: Math.round(sum(traffic.ws) * 10) / 10, perDayMB: hours > 0 ? Math.round((sum(traffic.http) + sum(traffic.ws)) / hours * 24) : null, http: top(traffic.http).slice(0, 40), ws: top(traffic.ws) });
+});
 app.get('/attack-sim', (req, res) => { res.json({ sim: simExp.since(Number(req.query.since) || 0), status: simExp.status() }); });
 app.get('/deck-list', async (req, res) => { try { res.json({ decks: await simExp.getDeckList() }); } catch (e) { res.status(500).json({ error: '讀取失敗' }); } });
 // 補算這一場：等開場快照（門票、加成、禁打）和官方帳號資料都到了，用 seed＋攻擊順序還原部位狀態

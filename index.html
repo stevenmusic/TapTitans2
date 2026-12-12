@@ -8082,7 +8082,8 @@
         async function ncPut(k, v) { try { const db = await ncOpen(); await new Promise((ok) => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put({ k, v }); tx.oncomplete = ok; tx.onerror = ok; }); } catch (e) {} }
         const NC_SIM_VER = 'sim39-' + RAID_RECO_VER;   // 模擬器、推薦換版就整包重抓（伺服器升版會重算舊刀，舊的存檔不能用）。v37：拿掉氣泡照王修正（伺服器 SIM_VER 14）；v36：腐蝕性氣泡持續 2→1.85 秒（伺服器 SIM_VER 13）；v35：腐蝕性氣泡照王修正（伺服器 SIM_VER 12 重算有氣泡的刀）
         let raidSimExpSaveT = null;
-        function raidSimExpSave() { clearTimeout(raidSimExpSaveT); raidSimExpSaveT = setTimeout(() => { ncPut('attack-sim', { ver: NC_SIM_VER, at: raidSimExpFullAt, maxTs: raidSimExpMaxTs, sim: Object.fromEntries(raidSimExpMap) }); }, 5000); }
+        let raidSimExpSv = null, raidSimExpCacheTried = false, raidSimExpNeedFull = false;   // 手機存的那份是伺服器哪一版模擬器算的（/attack-sim 回的 status.ver）
+        function raidSimExpSave() { clearTimeout(raidSimExpSaveT); raidSimExpSaveT = setTimeout(() => { ncPut('attack-sim', { sv: raidSimExpSv, at: raidSimExpFullAt, maxTs: raidSimExpMaxTs, sim: Object.fromEntries(raidSimExpMap) }); }, 5000); }
         async function raidSimExpLoad() {
             if (raidSimExpLoading || raidLogDemoActive || Date.now() - raidSimExpAt < 60 * 1000) return;
             raidSimExpLoading = true;
@@ -8092,10 +8093,15 @@
                 //   之後只抓最近 15 分鐘的刀（since＝攻擊時間，留 15 分鐘給伺服器晚算好的刀），每次只有幾 KB。
                 //   伺服器升版重算舊刀時一定會一起更新網頁，網頁偵測到新版本重新整理，就會重抓完整的
                 /* 手機上存的那份（同一版模擬器、24 小時內整包抓過）：先拿來用，只抓之後新增的（每次打開網頁省約 0.5MB） */
-                if (!raidSimExpFullAt) { const c = await ncGet('attack-sim'); if (c && c.ver === NC_SIM_VER && c.sim && Date.now() - (c.at || 0) < 24 * 3600 * 1000 && c.maxTs > 0) { Object.entries(c.sim).forEach(([k, v]) => { if (!raidSimExpMap.has(k)) raidSimExpMap.set(k, v); }); raidSimExpMaxTs = Math.max(raidSimExpMaxTs, c.maxTs); raidSimExpFullAt = c.at; } }
-                const full = !raidSimExpFullAt || !(raidSimExpMaxTs > 0);
+                /* 省流量：存檔只認伺服器模擬器的版本（status.ver），不再跟著網頁推薦換版、也不再每 24 小時整包重抓（整包壓縮後約 0.9MB，
+                   這個月換了 18 次版本，每次每支手機都整包重抓）。伺服器升版重算舊刀、或補算了以前漏掉的刀（伺服器的刀數比手機多），才整包重抓，最多 30 分鐘一次 */
+                if (!raidSimExpFullAt && !raidSimExpCacheTried) { raidSimExpCacheTried = true; const c = await ncGet('attack-sim'); if (c && c.sv && c.sim && c.maxTs > 0) { raidSimExpSv = c.sv; Object.entries(c.sim).forEach(([k, v]) => { if (!raidSimExpMap.has(k)) raidSimExpMap.set(k, v); }); raidSimExpMaxTs = Math.max(raidSimExpMaxTs, c.maxTs); raidSimExpFullAt = c.at; } }
+                const full = raidSimExpNeedFull || !raidSimExpFullAt || !(raidSimExpMaxTs > 0);
                 const j = await (await fetch(`${relayUrl}/attack-sim` + (full ? '' : `?since=${Math.max(0, raidSimExpMaxTs - 15 * 60 * 1000)}`))).json();
-                if (full) raidSimExpFullAt = Date.now();
+                if (full) { raidSimExpFullAt = Date.now(); raidSimExpNeedFull = false; }
+                const st = j && j.status;
+                if (full) { if (st && st.ver && !(st.queue > 0) && !st.busy) raidSimExpSv = st.ver; }   // 伺服器還在重算：先不記版本，等它算完（30 分鐘後）再整包抓一次
+                else if (st && st.ver && (st.ver !== raidSimExpSv || st.done > raidSimExpMap.size + 20) && Date.now() - raidSimExpFullAt > 30 * 60 * 1000) { raidSimExpNeedFull = true; raidSimExpAt = 0; }   // 下一次（1 分鐘後）整包重抓
                 Object.values((j && j.sim) || {}).forEach(v => { if (v && Number(v.ts) > raidSimExpMaxTs) raidSimExpMaxTs = Number(v.ts); });
                 const before = raidSimExpMap.size;
                 Object.entries((j && j.sim) || {}).forEach(([k, v]) => raidSimExpMap.set(k, v));

@@ -132,11 +132,14 @@ function simAttack(opt, P = P0) {
     return v;
   };
   // 傷害打到部位上：扣這個部位剩的血；盔甲打完變肉體、肉體打完變骨架（倍率、部位數重算）。回傳實際算進去的傷害（骨架、打不到的部分是 0）
+  // opt.trackPart：記每個部位扣了多少血（out.pd，推薦沿用舊結果用：扣的血比剩血少，剩血多少都不影響結果）；不影響任何結果
+  const pd = opt.trackPart ? {} : null;
   const hit = (loc, d) => {
     if (!hpL || !hpL[loc] || !(d > 0)) return board[loc] && board[loc].layer === 'skeleton' && hpL ? 0 : d;
     const h = hpL[loc], b = board[loc];
     if (b.layer === 'skeleton') return 0;
     const i = b.layer === 'armor' ? 0 : 1;
+    if (pd) pd[loc] = (pd[loc] || 0) + d;   // 這一下要扣的量（打完這一層時實際扣得比較少，記多一點只會比較保守）
     if (d < h[i]) { h[i] -= d; return d; }
     // P.layerFixed：整刀照出刀時的層別（遊戲把破甲後的傷害也記成打在盔甲，盔甲加成整刀有效）：盔甲打完，剩下的傷害繼續扣肉體，層別不變
     if (P.layerFixed && i === 0) { const a = h[0]; h[0] = 0; const bb = Math.min(d - a, h[1]); h[1] -= bb; return a + bb; }
@@ -278,6 +281,7 @@ function simAttack(opt, P = P0) {
     }
   }
   out.total = out.tap + Object.values(out.by).reduce((a, b) => a + b, 0);
+  if (pd) out.pd = pd;
   // 電擊＋時間之沙：整體準，但照第三張卡有固定偏差（攻擊紀錄：配變質氣體單打實際約 0.83 倍、配戰鼓單打約 1.2 倍），照第三張卡和單打／多部位修正
   if (P.cbsK && has.has('CosmicBarb') && has.has('SandsOfTime')) {
     const third = opt.deck.map(d => d[0]).find(c => c !== 'CosmicBarb' && c !== 'SandsOfTime');

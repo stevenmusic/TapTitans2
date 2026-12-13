@@ -15797,7 +15797,7 @@
         function raidSimLoad() {
             if (raidSimReady) return raidSimReady.then(P => { raidDeckCalApply(P); return P; });
             raidSimReady = (async () => {
-                if (!window.RaidSim) await new Promise((ok, ng) => { const sc = document.createElement('script'); sc.src = 'raid-sim/raidsim.js?v=39'; sc.onload = ok; sc.onerror = ng; document.head.appendChild(sc); });
+                if (!window.RaidSim) await new Promise((ok, ng) => { const sc = document.createElement('script'); sc.src = 'raid-sim/raidsim.js?v=41'; sc.onload = ok; sc.onerror = ng; document.head.appendChild(sc); });
                 const [sk, cal] = await Promise.all([fetch('raid-sim/skills.json?v=1').then(r => r.json()), fetch('raid-sim/calibration.json?v=27').then(r => r.json())]);
                 RaidSim.init(sk);
                 { /* 校正要用的場次（上一場、最近一場同樣場次加成的）先載好，不然第一次算推薦時校正資料不夠 */
@@ -16441,7 +16441,7 @@
                 const n = raidSimWorkerN();   // RAID_SIM_WORKERS：後台批次用滿全部核心   // 前景（按推薦）用多個 Worker 全速算、留一個核心給畫面；背景只用其中 1 個並節流
                 const pool = { ws: [], wait: new Map(), seq: 0, n };   /* 用到才開：載入時只開 1 個（背景只用 1 個），按推薦才補到 n 個——一次開十幾個 Worker 記憶體會瞬間衝高 */
                 pool.add = () => {
-                    const w = new Worker('raid-sim/simworker.js?v=48');
+                    const w = new Worker('raid-sim/simworker.js?v=50');
                     w.onmessage = (e) => { const cb = pool.wait.get(e.data.id); if (!cb) return; pool.wait.delete(e.data.id); if (e.data.error) cb.ng(new Error(e.data.error)); else cb.ok(e.data.out); };
                     w.onerror = (e) => { e.preventDefault && e.preventDefault(); console.error('simworker', e && e.message); if (raidSimPool === pool) raidSimPool = null; try { pool.ws.forEach(x => x.terminate()); } catch (e2) {} pool.wait.forEach(cb => cb.ng(new Error('worker'))); pool.wait.clear(); };
                     pool.ws.push(w);
@@ -16478,64 +16478,73 @@
         const RAID_RECO_QUICK_RUNS = 50;
         /* 模擬結果沿用（推薦加速，結果跟重算一模一樣）：同樣的參數（P）、同樣的牌組、盤面、打法，只差在部位剩血時，
              剩血只在「這一下打完這一層」時才有作用（raidsim 的 hit()）。上次算的時候單刀最高打 mx，
-             每個部位：剩血跟上次一樣，或新舊兩次這一層剩的血都 ≥ 3×mx（一刀不可能打完，校正係數最低也不到 ⅓），結果就跟重算完全相同。
+             每個部位：剩血跟上次一樣，或新舊兩次這一層剩的血都比「這組牌在這個部位單刀最多扣的血」（mxp，模擬器 trackPart 記的）多，就不會打完這一層，結果跟重算完全相同（沒有 mxp 的舊 Worker 用 ≥ 3×mx）。
            只用在初篩（s）、精算（f）；腐敗突擊照缺血比例算，有帶時缺血比例也要一樣。同一場內才命中（換王、換等級、校正一變就不一樣） */
         const RAID_SIM_MEMO_ON = !window.RAID_SIM_MEMO_OFF, raidSimJobMemo = new Map(), raidSimMemoStat = { hit: 0, miss: 0 };
         let raidSimMemoPLast = null, raidSimMemoPKey = '';
         function raidSimClone(x) { try { return structuredClone(x); } catch (e) { return JSON.parse(JSON.stringify(x)); } }
         function raidSimHash(str) { let h1 = 0x811c9dc5, h2 = 0x01000193; for (let i = 0; i < str.length; i++) { const c = str.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619); h2 = Math.imul(h2 + c, 2246822519) ^ (h2 >>> 13); } return (h1 >>> 0).toString(36) + (h2 >>> 0).toString(36) + str.length.toString(36); }
         function raidSimStable(v) { return JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.keys(x).sort().reduce((a, kk) => (a[kk] = x[kk], a), {}) : x); }
-        function raidSimMemoKeyOf(pk, j) {
-            if (!j || (j.kind !== 's' && j.kind !== 'f') || !j.base) return null;
-            const b = { ...j.base }; delete b.hp; if (!(b.deck || []).some(d => (d[0] || d) === 'DecayingAttack')) delete b.miss;
-            const rest = j.kind === 's' ? { k: 's', cards: j.cards, lite: !!j.lite, plans: (j.plans || []).map(pl => [pl.label, pl.tg]) } : { k: 'f', tg: j.o && j.o.tg, runs: j.runs || 0 };
-            return pk + '|' + raidSimHash(raidSimStable([b, rest]));
-        }
-        function raidSimMemoCaps(j) { return j.kind === 's' ? (j.plans || []).map(pl => pl.cap) : [j.o && j.o.cap]; }
-        function raidSimMemoMatch(e, j) {
-            const lim = 3 * e.mx; if (!(lim > 0)) return false;
-            const big = (x) => x == null || !(x > 0) ? false : x >= lim;   // 0／沒給：不算夠多
-            const capOk = (a, b) => a === b || ((a == null || !(a > 0) || a === Infinity) && (b == null || !(b > 0) || b === Infinity)) || (big(a) && big(b));
-            const c1 = e.caps, c2 = raidSimMemoCaps(j); if (c1.length !== c2.length) return false;
-            for (let i = 0; i < c1.length; i++) if (!capOk(c1[i], c2[i])) return false;
-            const h1 = e.hp || {}, h2 = j.base.hp || {}, board = j.base.board || {};
+        function raidSimMemoBase(j) { const b = { ...j.base }; delete b.hp; if (!(b.deck || []).some(d => (d[0] || d) === 'DecayingAttack')) delete b.miss; return b; }
+        // 精算（f）：一種打法一筆；初篩（s，非輕量）：每種打法一筆（同樣的種子、次數）；輕量初篩：整個工作一筆
+        function raidSimMemoKeyF(pk, j) { return pk + '|f|' + raidSimHash(raidSimStable([raidSimMemoBase(j), j.o && j.o.tg, j.runs || 0])); }
+        function raidSimMemoKeyS(pk, j, tg) { return pk + '|s|' + raidSimHash(raidSimStable([raidSimMemoBase(j), j.cards, tg])); }
+        function raidSimMemoKeyL(pk, j) { return pk + '|l|' + raidSimHash(raidSimStable([raidSimMemoBase(j), j.cards, (j.plans || []).map(pl => [pl.label, pl.tg])])); }
+        // 剩血換了還能不能用：每個部位剩血一樣，或新舊兩次這一層都比「上次單刀最多扣的血」多（mxp；沒有就用 3×單刀最高總傷）
+        function raidSimMemoHpOk(e, j) {
+            const h1 = e.hp || {}, h2 = j.base.hp || {}, board = j.base.board || {}, lim = 3 * (e.mx || 0);
             for (const l of new Set([...Object.keys(h1), ...Object.keys(h2)])) {
                 const a = h1[l], b = h2[l]; if (JSON.stringify(a) === JSON.stringify(b)) continue;
                 const ly = board[l] && board[l].layer; if (ly !== 'armor' && ly !== 'body') continue;   // 禁打、骨架：剩血用不到
                 if (!a || !b) return false; const i = ly === 'armor' ? 0 : 1;
-                if (!(big(+a[i]) && big(+b[i]))) return false;
+                const d = e.mxp ? (e.mxp[l] || 0) * (1 + 1e-9) : lim; if (!(+a[i] > d && +b[i] > d) || !(d > 0 || e.mxp)) return false;
             }
             return true;
         }
-        function raidSimMemoApply(e, j) {   // 沿用：數字一樣，只換成這次的剩血上限（都夠多，min 的結果不變）
-            if (j.kind === 'f') { const { raw, avg, q25, q75, lo, hi, mx } = e.out; return { ...j.o, raw, avg, q25, q75, lo, hi, final: true, mx, memo: true }; }
-            const o = { ...raidSimClone(e.out), memo: true }; const pl = (j.plans || []).find(x => (x.tg || []).join() === (o.tg || []).join()); if (pl) o.cap = pl.cap; return o;
+        function raidSimMemoFind(key, j) { const L = key && raidSimJobMemo.get(key); return L ? L.find(x => raidSimMemoHpOk(x, j)) || null : null; }
+        function raidSimMemoAdd(key, j, ent, hp) {
+            if (!key || !(ent.mx >= 0)) return;
+            const L = raidSimJobMemo.get(key) || []; L.unshift({ hp: hp !== undefined ? hp : j.base.hp ? raidSimClone(j.base.hp) : null, ...ent }); if (L.length > 4) L.length = 4;
+            raidSimJobMemo.delete(key); raidSimJobMemo.set(key, L);
+            // 一位玩家一次可能就上萬種「牌組×打法」；一筆約 200 bytes，6 萬筆約十幾 MB
+            if (raidSimJobMemo.size > 60000) { let n = raidSimJobMemo.size - 45000; for (const k of raidSimJobMemo.keys()) { if (n-- <= 0) break; raidSimJobMemo.delete(k); } }
+        }
+        // 跟 simworker.js 的 final()、screen() 最後一段一模一樣的算法（剩血上限 cap 用這次的）
+        function raidSimMemoFinal(P, j, e) { const o = j.o, c = o.cap > 0 ? o.cap : Infinity, av = Math.min(e.raw, c), Q = P.rangeQ || [0.96, 1.04]; return { ...o, raw: e.raw, avg: av, q25: e.q25, q75: e.q75, lo: Math.min(av * Q[0], c), hi: Math.min(av * Q[1], c), final: true, memo: true }; }
+        function raidSimMemoScreen(j, known) {
+            const capOf = (pl) => pl.cap > 0 ? pl.cap : Infinity;
+            let rough = j.plans.map(pl => { const raw = known[pl.tg.join()]; return { plan: pl.label, tg: pl.tg, cap: pl.cap, raw, avg: Math.min(raw, capOf(pl)) }; });
+            const alts = rough.map(x => ({ plan: x.plan, tg: x.tg, raw: x.raw }));
+            if (rough.length > 2) rough = rough.sort((a, b) => b.avg - a.avg).slice(0, 2);
+            const b = rough.reduce((x, y) => !x || y.avg > x.avg ? y : x, null); return { cards: j.cards, ...b, alts, memo: true };
         }
         async function raidSimParallel(P, jobs, onProgress) {
             if (P && P.quickRuns > 0) jobs = jobs.map(j => j.kind === 'f' && !j.runs ? { ...j, runs: P.quickRuns } : j);   // 快速估算：精算 50 次
             const pool = raidSimPoolGet();
             if (!pool || !jobs.length) return pool ? [] : null;
-            if (RAID_SIM_MEMO_ON && !window.RAID_SIM_MEMO_OFF) {
-                if (P !== raidSimMemoPLast) { const q = { ...P }; ['fg', 'lowPri', 'idle', 'quickRuns', 'bg', 'who'].forEach(k => delete q[k]); raidSimMemoPKey = raidSimHash(raidSimStable(q)); raidSimMemoPLast = P; }
-                const keys = jobs.map(j => raidSimMemoKeyOf(raidSimMemoPKey, j)), res = new Array(jobs.length), miss = [];
-                jobs.forEach((j, i) => { const L = keys[i] && raidSimJobMemo.get(keys[i]); const e = L && L.find(x => raidSimMemoMatch(x, j)); if (e) { res[i] = raidSimMemoApply(e, j); raidSimMemoStat.hit++; } else { miss.push(i); if (keys[i]) raidSimMemoStat.miss++; } });
-                if (miss.length < jobs.length) {
-                    if (!miss.length) { if (onProgress) onProgress(1); return res; }
-                    const r = await raidSimParallelRun(P, miss.map(i => jobs[i]), onProgress ? (f) => onProgress((jobs.length - miss.length + f * miss.length) / jobs.length) : null, pool);
-                    if (!Array.isArray(r)) return r;
-                    miss.forEach((i, k) => { res[i] = r[k]; raidSimMemoPut(keys[i], jobs[i], r[k]); }); return res;
+            if (!RAID_SIM_MEMO_ON || window.RAID_SIM_MEMO_OFF) return raidSimParallelRun(P, jobs, onProgress, pool);
+            if (P !== raidSimMemoPLast) { const q = { ...P }; ['fg', 'lowPri', 'idle', 'quickRuns', 'bg', 'who'].forEach(k => delete q[k]); raidSimMemoPKey = raidSimHash(raidSimStable(q)); raidSimMemoPLast = P; }
+            const pk = raidSimMemoPKey, res = new Array(jobs.length), send = [], sendIdx = [], st = raidSimMemoStat;
+            jobs.forEach((j, i) => {
+                if (j && j.kind === 'f' && j.base && j.o) { const e = raidSimMemoFind(raidSimMemoKeyF(pk, j), j); if (e) { res[i] = raidSimMemoFinal(P, j, e); st.hit++; return; } st.miss++; }
+                else if (j && j.kind === 's' && j.base && !j.lite && Array.isArray(j.plans) && j.plans.length) {
+                    const known = {}; let n = 0; j.plans.forEach(pl => { const e = raidSimMemoFind(raidSimMemoKeyS(pk, j, pl.tg), j); if (e) { known[pl.tg.join()] = e.raw; n++; } });
+                    st.hit += n; st.miss += j.plans.length - n;
+                    if (n === j.plans.length) { res[i] = raidSimMemoScreen(j, known); return; }
+                    if (n) { send.push({ ...j, known }); sendIdx.push(i); return; }
                 }
-                const r = await raidSimParallelRun(P, jobs, onProgress, pool);
-                if (Array.isArray(r)) jobs.forEach((j, i) => raidSimMemoPut(keys[i], j, r[i]));
-                return r;
-            }
-            return raidSimParallelRun(P, jobs, onProgress, pool);
-        }
-        function raidSimMemoPut(key, j, out) {
-            if (!key || !out || typeof out !== 'object' || !(out.mx > 0)) return;
-            const L = raidSimJobMemo.get(key) || []; L.unshift({ hp: j.base.hp ? raidSimClone(j.base.hp) : null, caps: raidSimMemoCaps(j), mx: out.mx, out: raidSimClone(out) });   // 存一份複本：後面會改結果（乘校正、換部位） if (L.length > 4) L.length = 4;
-            raidSimJobMemo.delete(key); raidSimJobMemo.set(key, L);
-            if (raidSimJobMemo.size > 4000) { let n = raidSimJobMemo.size - 3000; for (const k of raidSimJobMemo.keys()) { if (n-- <= 0) break; raidSimJobMemo.delete(k); } }
+                else if (j && j.kind === 's' && j.base && j.lite) { const L = raidSimJobMemo.get(raidSimMemoKeyL(pk, j)); const e = L && L.find(x => raidSimMemoHpOk(x, j) && JSON.stringify(x.caps) === JSON.stringify((j.plans || []).map(pl => pl.cap))); if (e) { res[i] = { ...raidSimClone(e.out), memo: true }; st.hit++; return; } st.miss++; }
+                send.push(j); sendIdx.push(i);
+            });
+            if (!send.length) { if (onProgress) onProgress(1); return res; }
+            const r = await raidSimParallelRun(P, send, onProgress ? (f) => onProgress((jobs.length - send.length + f * send.length) / jobs.length) : null, pool);
+            if (!Array.isArray(r)) return r;
+            send.forEach((j, k) => { const i = sendIdx[k], o = r[k]; res[i] = o; if (!o || typeof o !== 'object' || !(o.mx >= 0)) return;
+                if (j.kind === 'f') raidSimMemoAdd(raidSimMemoKeyF(pk, j), j, { mx: o.mx, mxp: o.mxp || null, raw: o.raw, q25: o.q25, q75: o.q75 });
+                else if (j.kind === 's' && !j.lite) { const hp = j.base.hp ? raidSimClone(j.base.hp) : null; Object.entries(o.per || {}).forEach(([kk, x]) => { const pl = j.plans.find(p2 => p2.tg.join() === kk); if (pl) raidSimMemoAdd(raidSimMemoKeyS(pk, j, pl.tg), j, { mx: x.mx, mxp: x.mxp || null, raw: x.raw }, hp); }); }
+                else if (j.kind === 's' && j.lite) raidSimMemoAdd(raidSimMemoKeyL(pk, j), j, { mx: o.mx, mxp: o.mxp || null, caps: (j.plans || []).map(pl => pl.cap), out: raidSimClone(o) });
+            });
+            return res;
         }
         async function raidSimParallelRun(P, jobs, onProgress, pool) {
             const bg = !!(P && (P.bg || (raidBgMode > 0 && !P.fg)));   // 背景作業（伺服器沒有的刀、全公會配卡）

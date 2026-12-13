@@ -3,6 +3,7 @@
 importScripts('raidsim.js?v=39');
 const ready = fetch('skills.json?v=1').then(r => r.json()).then(sk => RaidSim.init(sk));
 const SCREEN_RUNS = 2, FINAL_RUNS = 100;
+let JM = 0;   // 這個工作裡單刀模擬最高打多少（主畫面判斷剩血會不會影響結果、能不能沿用用）
 // 節流：連續算 50ms 就休息 50ms（單一核心最多約 50%，低階筆電不會滿載）
 let BUSY_MS = 50, REST_MS = 50;   // 每批由主畫面指定：前景 50/50、背景 35/35
 let sliceAt = 0, lastAt = 0;
@@ -13,7 +14,7 @@ async function simMeanT(opt, runs, P) {
   const acc = { tap: 0, by: {}, total: 0 };
   for (let r = 0; r < runs; r++) {
     await tick();
-    const o = RaidSim.simAttack({ ...opt, seed: (opt.seed || 7) * 1000 + r + 1 }, P);
+    const o = RaidSim.simAttack({ ...opt, seed: (opt.seed || 7) * 1000 + r + 1 }, P); if (o.total > JM) JM = o.total;
     acc.tap += o.tap / runs; acc.total += o.total / runs;
     for (const id in o.by) acc.by[id] = (acc.by[id] || 0) + o.by[id] / runs;
   }
@@ -32,7 +33,7 @@ async function screen(P, base, cards, plans, lite) {   // lite：配卡用的輕
 }
 async function final(P, base, o, n) {
   const runs = [];
-  for (let k = 0; k < (n || FINAL_RUNS); k++) { await tick(); runs.push(RaidSim.simAttack({ ...base, targets: o.tg, seed: 1000 + k }, P).total); }
+  for (let k = 0; k < (n || FINAL_RUNS); k++) { await tick(); const t = RaidSim.simAttack({ ...base, targets: o.tg, seed: 1000 + k }, P).total; if (t > JM) JM = t; runs.push(t); }
   runs.sort((x, y) => x - y);
   const c = o.cap > 0 ? o.cap : Infinity, raw = runs.reduce((x, y) => x + y, 0) / runs.length;
   // 範圍（八成的刀落在哪）：照攻擊紀錄實測（網頁校正算的，放在 P.rangeQ），不用模擬的亂數（模擬比實際分散很多）
@@ -56,7 +57,7 @@ onmessage = async (e) => {
   const { id, P, jobs } = e.data; if (e.data.busy > 0) BUSY_MS = e.data.busy; if (e.data.rest > 0) REST_MS = e.data.rest;
   try {
     await ready;
-    const out = []; for (const j of jobs) out.push(await (j.kind === 's' ? screen(P, j.base, j.cards, j.plans, j.lite) : j.kind === 'q' ? quickPick(P, j.base, j.plans, j.caps) : j.kind === 'm' ? meanOf(P, j) : j.kind === 'e' ? simMeanT(j.opt, j.runs, P) : j.kind === 'r' ? rough1(P, j.base, j.cards, j.plans) : final(P, j.base, j.o, j.runs)));
+    const out = []; for (const j of jobs) { JM = 0; const r = await (j.kind === 's' ? screen(P, j.base, j.cards, j.plans, j.lite) : j.kind === 'q' ? quickPick(P, j.base, j.plans, j.caps) : j.kind === 'm' ? meanOf(P, j) : j.kind === 'e' ? simMeanT(j.opt, j.runs, P) : j.kind === 'r' ? rough1(P, j.base, j.cards, j.plans) : final(P, j.base, j.o, j.runs)); if (r && typeof r === 'object' && (j.kind === 's' || j.kind === 'f')) r.mx = JM; out.push(r); }
     postMessage({ id, out });
   } catch (err) { postMessage({ id, error: String(err && err.message || err) }); }
 };

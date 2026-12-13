@@ -16481,15 +16481,17 @@
              每個部位：剩血跟上次一樣，或新舊兩次這一層剩的血都比「這組牌在這個部位單刀最多扣的血」（mxp，模擬器 trackPart 記的）多，就不會打完這一層，結果跟重算完全相同（沒有 mxp 的舊 Worker 用 ≥ 3×mx）。
            只用在初篩（s）、精算（f）；腐敗突擊照缺血比例算，有帶時缺血比例也要一樣。同一場內才命中（換王、換等級、校正一變就不一樣） */
         const RAID_SIM_MEMO_ON = !window.RAID_SIM_MEMO_OFF, raidSimJobMemo = new Map(), raidSimMemoStat = { hit: 0, miss: 0 };
-        let raidSimMemoPLast = null, raidSimMemoPKey = '';
         function raidSimClone(x) { try { return structuredClone(x); } catch (e) { return JSON.parse(JSON.stringify(x)); } }
         function raidSimHash(str) { let h1 = 0x811c9dc5, h2 = 0x01000193; for (let i = 0; i < str.length; i++) { const c = str.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619); h2 = Math.imul(h2 + c, 2246822519) ^ (h2 >>> 13); } return (h1 >>> 0).toString(36) + (h2 >>> 0).toString(36) + str.length.toString(36); }
         function raidSimStable(v) { return JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.keys(x).sort().reduce((a, kk) => (a[kk] = x[kk], a), {}) : x); }
         function raidSimMemoBase(j) { const b = { ...j.base }; delete b.hp; if (!(b.deck || []).some(d => (d[0] || d) === 'DecayingAttack')) delete b.miss; return b; }
         // 精算（f）：一種打法一筆；初篩（s，非輕量）：每種打法一筆（同樣的種子、次數）；輕量初篩：整個工作一筆
-        function raidSimMemoKeyF(pk, j) { return pk + '|f|' + raidSimHash(raidSimStable([raidSimMemoBase(j), j.o && j.o.tg, j.runs || 0])); }
-        function raidSimMemoKeyS(pk, j, tg) { return pk + '|s|' + raidSimHash(raidSimStable([raidSimMemoBase(j), j.cards, tg])); }
-        function raidSimMemoKeyL(pk, j) { return pk + '|l|' + raidSimHash(raidSimStable([raidSimMemoBase(j), j.cards, (j.plans || []).map(pl => [pl.label, pl.tg])])); }
+        // 參數（不含剩血）每個 base 物件只雜湊一次（一個工作上萬種打法共用；base 建好後不會再改）
+        const raidSimMemoBHs = new WeakMap();
+        function raidSimMemoBH(j) { let h = raidSimMemoBHs.get(j.base); if (h === undefined) { h = raidSimHash(raidSimStable(raidSimMemoBase(j))); raidSimMemoBHs.set(j.base, h); } return h; }
+        function raidSimMemoKeyF(pk, j) { return pk + '|f|' + raidSimMemoBH(j) + '|' + raidSimStable([j.o && j.o.tg, j.runs || 0]); }
+        function raidSimMemoKeyS(pk, j, tg, ch) { return pk + '|s|' + raidSimMemoBH(j) + '|' + (ch || JSON.stringify(j.cards)) + '|' + tg.join(); }
+        function raidSimMemoKeyL(pk, j) { return pk + '|l|' + raidSimMemoBH(j) + '|' + raidSimHash(raidSimStable([j.cards, (j.plans || []).map(pl => [pl.label, pl.tg])])); }
         // 剩血換了還能不能用：每個部位剩血一樣，或新舊兩次這一層都比「上次單刀最多扣的血」多（mxp；沒有就用 3×單刀最高總傷）
         function raidSimMemoHpOk(e, j) {
             const h1 = e.hp || {}, h2 = j.base.hp || {}, board = j.base.board || {}, lim = 3 * (e.mx || 0);
@@ -16523,12 +16525,13 @@
             const pool = raidSimPoolGet();
             if (!pool || !jobs.length) return pool ? [] : null;
             if (!RAID_SIM_MEMO_ON || window.RAID_SIM_MEMO_OFF) return raidSimParallelRun(P, jobs, onProgress, pool);
-            if (P !== raidSimMemoPLast) { const q = { ...P }; ['fg', 'lowPri', 'idle', 'quickRuns', 'bg', 'who'].forEach(k => delete q[k]); raidSimMemoPKey = raidSimHash(raidSimStable(q)); raidSimMemoPLast = P; }
-            const pk = raidSimMemoPKey, res = new Array(jobs.length), send = [], sendIdx = [], st = raidSimMemoStat;
+            // 每次都重算：校正更新時是直接改同一個 P（raidDeckCalApply），只比物件會沿用到舊校正的結果
+            const q = { ...P }; ['fg', 'lowPri', 'idle', 'quickRuns', 'bg', 'who'].forEach(k => delete q[k]);
+            const pk = raidSimHash(raidSimStable(q)), res = new Array(jobs.length), send = [], sendIdx = [], st = raidSimMemoStat;
             jobs.forEach((j, i) => {
                 if (j && j.kind === 'f' && j.base && j.o) { const e = raidSimMemoFind(raidSimMemoKeyF(pk, j), j); if (e) { res[i] = raidSimMemoFinal(P, j, e); st.hit++; return; } st.miss++; }
                 else if (j && j.kind === 's' && j.base && !j.lite && Array.isArray(j.plans) && j.plans.length) {
-                    const known = {}; let n = 0; j.plans.forEach(pl => { const e = raidSimMemoFind(raidSimMemoKeyS(pk, j, pl.tg), j); if (e) { known[pl.tg.join()] = e.raw; n++; } });
+                    const known = {}, ch = JSON.stringify(j.cards); let n = 0; j.plans.forEach(pl => { const e = raidSimMemoFind(raidSimMemoKeyS(pk, j, pl.tg, ch), j); if (e) { known[pl.tg.join()] = e.raw; n++; } });
                     st.hit += n; st.miss += j.plans.length - n;
                     if (n === j.plans.length) { res[i] = raidSimMemoScreen(j, known); return; }
                     if (n) { send.push({ ...j, known }); sendIdx.push(i); return; }
@@ -16541,7 +16544,7 @@
             if (!Array.isArray(r)) return r;
             send.forEach((j, k) => { const i = sendIdx[k], o = r[k]; res[i] = o; if (!o || typeof o !== 'object' || !(o.mx >= 0)) return;
                 if (j.kind === 'f') raidSimMemoAdd(raidSimMemoKeyF(pk, j), j, { mx: o.mx, mxp: o.mxp || null, raw: o.raw, q25: o.q25, q75: o.q75 });
-                else if (j.kind === 's' && !j.lite) { const hp = j.base.hp ? raidSimClone(j.base.hp) : null; Object.entries(o.per || {}).forEach(([kk, x]) => { const pl = j.plans.find(p2 => p2.tg.join() === kk); if (pl) raidSimMemoAdd(raidSimMemoKeyS(pk, j, pl.tg), j, { mx: x.mx, mxp: x.mxp || null, raw: x.raw }, hp); }); }
+                else if (j.kind === 's' && !j.lite) { const hp = j.base.hp ? raidSimClone(j.base.hp) : null, ch = JSON.stringify(j.cards); Object.entries(o.per || {}).forEach(([kk, x]) => { const pl = j.plans.find(p2 => p2.tg.join() === kk); if (pl) raidSimMemoAdd(raidSimMemoKeyS(pk, j, pl.tg, ch), j, { mx: x.mx, mxp: x.mxp || null, raw: x.raw }, hp); }); }
                 else if (j.kind === 's' && j.lite) raidSimMemoAdd(raidSimMemoKeyL(pk, j), j, { mx: o.mx, mxp: o.mxp || null, caps: (j.plans || []).map(pl => pl.cap), out: raidSimClone(o) });
             });
             return res;

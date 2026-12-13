@@ -1,39 +1,45 @@
 // 推薦牌組的計算：主畫面把「快速篩選」「精算 100 次」的工作丟給 1 個 Worker，算 50ms 休息 50ms（單核最多約 50%）
 // 算法跟 index.html 的 raidSimScreen／raidSimFinal 完全一樣（同樣的亂數種子），結果不變，只是比較快
-importScripts('raidsim.js?v=38');
+importScripts('raidsim.js?v=40');
 const ready = fetch('skills.json?v=1').then(r => r.json()).then(sk => RaidSim.init(sk));
 const SCREEN_RUNS = 2, FINAL_RUNS = 100;
-let JM = 0;   // 這個工作裡單刀模擬最高打多少（主畫面判斷剩血會不會影響結果、能不能沿用用）
+let JM = 0, JMP = {};   // JMP：每個部位單刀最多扣多少血   // 這個工作裡單刀模擬最高打多少（主畫面判斷剩血會不會影響結果、能不能沿用用）
 // 節流：連續算 50ms 就休息 50ms（單一核心最多約 50%，低階筆電不會滿載）
 let BUSY_MS = 50, REST_MS = 50;   // 每批由主畫面指定：前景 50/50、背景 35/35
 let sliceAt = 0, lastAt = 0;
 // 這一段連續算了多久：中間閒置超過 REST_MS（等主畫面送下一批）就算休息過，重新計時；不管一批多短都照實際時間休息
+function trk(o) { if (o.total > JM) JM = o.total; const p = o.pd; if (p) for (const l in p) if (!(JMP[l] >= p[l])) JMP[l] = p[l]; return o; }
 async function tick() { const now = performance.now(); if (!sliceAt || now - lastAt > REST_MS) sliceAt = now; if (now - sliceAt >= BUSY_MS) { await new Promise(r => setTimeout(r, REST_MS)); sliceAt = performance.now(); } lastAt = performance.now(); }
 // 跟 RaidSim.simMean 一樣（同樣的亂數種子、同樣的結果），每跑一次檢查要不要休息
 async function simMeanT(opt, runs, P) {
   const acc = { tap: 0, by: {}, total: 0 };
   for (let r = 0; r < runs; r++) {
     await tick();
-    const o = RaidSim.simAttack({ ...opt, seed: (opt.seed || 7) * 1000 + r + 1 }, P); if (o.total > JM) JM = o.total;
+    const o = trk(RaidSim.simAttack({ ...opt, seed: (opt.seed || 7) * 1000 + r + 1, trackPart: true }, P));
     acc.tap += o.tap / runs; acc.total += o.total / runs;
     for (const id in o.by) acc.by[id] = (acc.by[id] || 0) + o.by[id] / runs;
   }
   return acc;
 }
 // cap：目標部位剩下的血，傷害算到那裡為止；alts：每種打法的粗算結果（推薦好幾組時重新分配部位用）
-async function screen(P, base, cards, plans, lite) {   // lite：配卡用的輕量版（粗算 1 次、細算 4 次）
+// known：主畫面已經有的打法結果（{ 部位清單: raw }，同樣的種子、次數算的，一模一樣），不用再跑；per：每種打法的 raw、單刀最多扣多少（主畫面存起來沿用）
+async function screen(P, base, cards, plans, lite, known) {   // lite：配卡用的輕量版（粗算 1 次、細算 4 次）
   const capOf = (pl) => pl.cap > 0 ? pl.cap : Infinity;
-  let rough = []; for (const pl of plans) { const raw = (await simMeanT({ ...base, targets: pl.tg, seed: 7 }, lite ? 1 : 2, P)).total; rough.push({ plan: pl.label, tg: pl.tg, cap: pl.cap, raw, avg: Math.min(raw, capOf(pl)) }); }
+  const per = {};
+  let rough = []; for (const pl of plans) { const kk = pl.tg.join(); let raw;
+    if (!lite && known && known[kk] != null) raw = known[kk];
+    else { const J0 = JM, P0j = JMP; JM = 0; JMP = {}; raw = (await simMeanT({ ...base, targets: pl.tg, seed: 7 }, lite ? 1 : 2, P)).total; per[kk] = { raw, mx: JM, mxp: JMP }; JM = Math.max(J0, JM); for (const l in JMP) if (!(P0j[l] >= JMP[l])) P0j[l] = JMP[l]; JMP = P0j; }
+    rough.push({ plan: pl.label, tg: pl.tg, cap: pl.cap, raw, avg: Math.min(raw, capOf(pl)) }); }
   const alts = rough.map(x => ({ plan: x.plan, tg: x.tg, raw: x.raw }));
   if (rough.length > 2) rough = rough.sort((a, b) => b.avg - a.avg).slice(0, 2);
-  if (!lite) { const b = rough.reduce((x, y) => !x || y.avg > x.avg ? y : x, null); return { cards, ...b, alts }; }   /* 第二段跟第一段同一組種子、同樣 2 次，結果一模一樣：直接用，不重跑 */
+  if (!lite) { const b = rough.reduce((x, y) => !x || y.avg > x.avg ? y : x, null); return { cards, ...b, alts, per }; }   /* 第二段跟第一段同一組種子、同樣 2 次，結果一模一樣：直接用，不重跑 */
   let best = null;
   for (const pl of rough) { const r = (await simMeanT({ ...base, targets: pl.tg, seed: 7 }, lite ? 4 : SCREEN_RUNS, P)).total; const v = Math.min(r, capOf(pl)); if (!best || v > best.avg) best = { ...pl, raw: r, avg: v }; }
   return { cards, ...best, alts };
 }
 async function final(P, base, o, n) {
   const runs = [];
-  for (let k = 0; k < (n || FINAL_RUNS); k++) { await tick(); const t = RaidSim.simAttack({ ...base, targets: o.tg, seed: 1000 + k }, P).total; if (t > JM) JM = t; runs.push(t); }
+  for (let k = 0; k < (n || FINAL_RUNS); k++) { await tick(); const t = trk(RaidSim.simAttack({ ...base, targets: o.tg, seed: 1000 + k, trackPart: true }, P)).total; runs.push(t); }
   runs.sort((x, y) => x - y);
   const c = o.cap > 0 ? o.cap : Infinity, raw = runs.reduce((x, y) => x + y, 0) / runs.length;
   // 範圍（八成的刀落在哪）：照攻擊紀錄實測（網頁校正算的，放在 P.rangeQ），不用模擬的亂數（模擬比實際分散很多）
@@ -57,7 +63,7 @@ onmessage = async (e) => {
   const { id, P, jobs } = e.data; if (e.data.busy > 0) BUSY_MS = e.data.busy; if (e.data.rest > 0) REST_MS = e.data.rest;
   try {
     await ready;
-    const out = []; for (const j of jobs) { JM = 0; const r = await (j.kind === 's' ? screen(P, j.base, j.cards, j.plans, j.lite) : j.kind === 'q' ? quickPick(P, j.base, j.plans, j.caps) : j.kind === 'm' ? meanOf(P, j) : j.kind === 'e' ? simMeanT(j.opt, j.runs, P) : j.kind === 'r' ? rough1(P, j.base, j.cards, j.plans) : final(P, j.base, j.o, j.runs)); if (r && typeof r === 'object' && (j.kind === 's' || j.kind === 'f')) r.mx = JM; out.push(r); }
+    const out = []; for (const j of jobs) { JM = 0; JMP = {}; const r = await (j.kind === 's' ? screen(P, j.base, j.cards, j.plans, j.lite, j.known) : j.kind === 'q' ? quickPick(P, j.base, j.plans, j.caps) : j.kind === 'm' ? meanOf(P, j) : j.kind === 'e' ? simMeanT(j.opt, j.runs, P) : j.kind === 'r' ? rough1(P, j.base, j.cards, j.plans) : final(P, j.base, j.o, j.runs)); if (r && typeof r === 'object' && (j.kind === 's' || j.kind === 'f')) { r.mx = JM; r.mxp = JMP; } out.push(r); }
     postMessage({ id, out });
   } catch (err) { postMessage({ id, error: String(err && err.message || err) }); }
 };

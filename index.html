@@ -15999,25 +15999,33 @@
         //   （部位不需要相連：一刀可以打任何部位組合）
         /* 一起打的部位要連在一起（點的時候要連貫）：頭－肚、肚－左右肩、肩－同側的手、肚－左右腳、兩腳相連。
            例：頭＋右腳中間隔著肚，沒辦法一起打（卡片限定頭腳時，原本「全部位」扣掉肚會變成頭＋腳） */
-        const RAID_PART_ADJ = { Head: ['ChestUpper'], ChestUpper: ['Head', 'ArmUpperLeft', 'ArmUpperRight', 'LegUpperLeft', 'LegUpperRight'], ArmUpperLeft: ['ChestUpper', 'HandLeft'], ArmUpperRight: ['ChestUpper', 'HandRight'], HandLeft: ['ArmUpperLeft'], HandRight: ['ArmUpperRight'], LegUpperLeft: ['ChestUpper', 'LegUpperRight'], LegUpperRight: ['ChestUpper', 'LegUpperLeft'] };
-        /* 中間隔著的部位如果打不到（骨架、禁打），手指滑過去不影響，算連在一起（例：Jukk 禁頭、肚子已經是骨架，四肢六個部位照樣一起打——實際攻擊紀錄就是這樣打的）；
+        const RAID_PART_ADJ = { Head: ['ChestUpper'], ChestUpper: ['Head', 'ArmUpperLeft', 'ArmUpperRight', 'LegUpperLeft', 'LegUpperRight', 'HandLeft', 'HandRight'], ArmUpperLeft: ['ChestUpper', 'HandLeft'], ArmUpperRight: ['ChestUpper', 'HandRight'], HandLeft: ['ArmUpperLeft', 'ChestUpper'], HandRight: ['ArmUpperRight', 'ChestUpper'], LegUpperLeft: ['ChestUpper', 'LegUpperRight'], LegUpperRight: ['ChestUpper', 'LegUpperLeft'] };
+        /* 手跟肚子直接相連：肩膀還有血、不打肩膀，手＋肚照樣連貫（使用者 12/14 確認）。
+           中間隔著的部位如果打不到（骨架、禁打），手指滑過去不影響，算連在一起（例：Jukk 禁頭、肚子已經是骨架，四肢六個部位照樣一起打——實際攻擊紀錄就是這樣打的）；
            隔著的是還能打的部位（盔甲、肉體）才算斷開（例：碎顱只打頭腳，肚子還有肉體時頭＋腳不能一起打）。board 沒給就用現在的盤面 */
         function raidLiveBoard() { const b = {}, ban = raidBannedParts || []; Object.entries((raidState && raidState.parts) || {}).forEach(([k, x]) => { b[k] = { layer: ban.includes(k) ? 'banned' : (x.armor > 0 ? 'armor' : x.body > 0 ? 'body' : 'skeleton') }; }); return b; }
         function raidPartsConnected(tg, board) { if (!tg || tg.length <= 1) return true; const B = board || raidLiveBoard(), pass = (k) => !(B[k] && (B[k].layer === 'armor' || B[k].layer === 'body'));
             const set = new Set(tg), seen = new Set([tg[0]]), st = [tg[0]];
             while (st.length) { const k = st.pop(); (RAID_PART_ADJ[k] || []).forEach(x => { if (!seen.has(x) && (set.has(x) || pass(x))) { seen.add(x); st.push(x); } }); }
             return tg.every(k => seen.has(k)); }
+        /* 補打法：照剩血多到少取前 2、3…個部位一起打。原本關著（算比較久），只試單打、頭肚、四肢、全部位：
+           追風 鏡子力＋冷酷之影＋萬花筒 打 2～3 部位 模擬 678M、實際 663M，只有單打肚 518M 的打法被試到，推薦改給 573M 的組合 */
+        const RAID_KPLANS_ON = true, RAID_SIM_RUNNER_UP = 0.05;
         function raidSimPlansFor(cards, a, b) {
             let plans, board; if (Array.isArray(a)) { plans = a; board = b; } else { board = a; plans = b; }   // (cards, plans) 或 (cards, board, plans)
             plans = (plans || []).filter(p => raidPartsConnected(p.tg, board));
             if (cards.some(c => RAID_SIM_SINGLE.has(c))) return plans.filter(p => p.tg.length === 1);
             const out = plans.slice(), has = new Set(plans.map(p => p.tg.slice().sort().join()));
-            const uni = [...new Set(plans.flatMap(p => p.tg))]; if (uni.length < 3 || !window.RAID_KPLANS_ON) return out;   // 補打法會增加計算時間：預設關閉（只給比對用）
+            const uni = [...new Set(plans.flatMap(p => p.tg))]; if (uni.length < 3 || !RAID_KPLANS_ON || window.RAID_KPLANS_OFF) return out;   // 補打法會增加計算時間：預設關閉（只給比對用）
             const P = (raidState && raidState.parts) || {}, hp = (k) => Math.max(0, Number((P[k] || {}).armor) || 0) + Math.max(0, Number((P[k] || {}).body) || 0);
             const withCap = plans.some(p => p.cap != null), capPer = {}; plans.forEach(p => { if (p.tg.length === 1 && p.cap != null) capPer[p.tg[0]] = p.cap; });
             const ord = uni.slice().sort((a, b) => (capPer[b] ?? hp(b)) - (capPer[a] ?? hp(a)));
-            for (let k = 2; k < ord.length; k++) { const tg = ord.slice(0, k), key = tg.slice().sort().join(); if (has.has(key)) continue; has.add(key);
-                const pl = { tg, label: '' }; if (withCap) pl.cap = tg.reduce((t, x) => t + (capPer[x] ?? hp(x)), 0); out.push(pl); }
+            /* 一次加一個部位：挑加進來之後部位還連得起來的、剩血最多的（例：右肩快打完不打，右手就接不上身體，不能跳過右肩打右手） */
+            const tg = [ord[0]];
+            while (tg.length < ord.length - 1) {
+                const nx = ord.find(x => !tg.includes(x) && raidPartsConnected(tg.concat([x]), board)); if (!nx) break; tg.push(nx);
+                const key = tg.slice().sort().join(); if (has.has(key)) continue; has.add(key);
+                const pl = { tg: tg.slice(), label: '' }; if (withCap) pl.cap = tg.reduce((t, x) => t + (capPer[x] ?? hp(x)), 0); out.push(pl); }
             return out;
         }
         // 爆裂詛咒、苦痛詛咒：詛咒甲會拖累全公會的傷害。牌組照最高傷害挑，挑好之後打得到詛咒甲的就改打詛咒甲
@@ -16683,8 +16691,23 @@
             quick.forEach((q, i) => { const a = allS[i]; if (!q || !a || !a.plansFull || !Array.isArray(q.alts)) return; const by = new Map(q.alts.map(x => [psig(x.tg), x])); q.alts = a.plansFull.map(p => { const x = by.get(psig(p.tg)); return x ? { ...x, tg: p.tg, plan: p.label } : null; }).filter(Boolean); });   // 省掉的打法照類型補回 alts
             quick.sort((a, b) => b.avg * raidSimDeckFactor(b.cards) - a.avg * raidSimDeckFactor(a.cards));
             const nTop = Math.min(quick.length, topN || (window.RAID_NTOP_OLD ? Math.max(80, n * 12) : Math.max(30, n * 13)));   // 精算幾組照剩幾刀：6 刀 78 組、3 刀 39 組、1 刀 30 組（刀少時最佳組合都在前面）   // 精算前 40 組（24 組時粗算誤差偶爾會刷掉好牌，Steven 少 0.7%）   // topN：配卡只精算前幾組（挑中但沒精算的，挑的時候會再補算）
+            const scr0 = quick.slice(0, nTop).map(o => o.avg);   // 粗篩（2 次）時最好的打法打多少
             const fin = await raidSimParallel(P, quick.slice(0, nTop).map(o => ({ kind: 'f', base: raidSimBase(env, me, o.cards), o, runs: lite ? 100 : mid ? RAID_SIM_MID_RUNS : undefined })), (f) => progress ? progress(`計算中 ${60 + Math.round(f * 40)}%`) : undefined);
             if (fin) fin.forEach((o, i) => { quick[i] = mid && !lite ? { ...o, final: false, mid: true } : o; });   // 30 次的只拿來排名：挑中時 raidSimPickPool 會補跑 100 次
+            if (fin && !lite && !mid && RAID_SIM_RUNNER_UP > 0 && !window.RAID_RUNNER_OFF) {
+                /* 粗篩只跑 2 次，打法多的時候（補 2～6 個部位的打法）隨機誤差會讓比較差的打法搶到第一（mfchen 戰鼓＋導火線＋放大：7 部位 1044M 被 6 部位 983M 搶走）。
+                   第二名的打法差不到 RAID_SIM_RUNNER_UP（5%）也精算 100 次，取精算比較高的 */
+                const byC = new Map(allS.map(a => [a.cards.slice().sort().join('+'), a])), jobs2 = [], idx2 = [];
+                for (let i = 0; i < nTop; i++) { const o = quick[i]; if (!o || !Array.isArray(o.alts) || !(scr0[i] > 0)) continue;
+                    const a = byC.get(o.cards.slice().sort().join('+')), pls = (a && (a.plansFull || a.plans)) || [], capOf = (tg) => { const pl = pls.find(p => p.tg.join() === tg.join()); return pl && pl.cap > 0 ? pl.cap : Infinity; };
+                    const best = o.alts.find(x => x.tg.join() === (o.tg || []).join()), bRaw = best ? best.raw : null;
+                    const x = o.alts.filter(x => x.tg.join() !== (o.tg || []).join() && x.raw !== bRaw).map(x => ({ x, v: Math.min(x.raw, capOf(x.tg)) })).sort((p, q) => q.v - p.v)[0];
+                    if (!x || !(x.v >= scr0[i] * (1 - RAID_SIM_RUNNER_UP))) continue;
+                    const pl = pls.find(p => p.tg.join() === x.x.tg.join());
+                    jobs2.push({ kind: 'f', base: raidSimBase(env, me, o.cards), o: { ...o, plan: x.x.plan, tg: x.x.tg, cap: pl ? pl.cap : undefined, raw: x.x.raw, avg: x.v } }); idx2.push(i); }
+                const f2 = jobs2.length ? await raidSimParallel(P, jobs2) : null;
+                if (f2) f2.forEach((r, k) => { const i = idx2[k]; if (r && r.avg > quick[i].avg) quick[i] = { ...r, alts: quick[i].alts }; });
+            }
             if (fin && mid && !lite) {   /* 30 次排名的前幾名（刀數×2，至少 8 組）直接補跑 100 次：前段互相比的組要準，不然常差一點的組會被刷掉 */
                 const top = quick.slice(0, nTop).map((o, i) => [o, i]).sort((a, b) => b[0].avg * raidSimDeckFactor(b[0].cards) - a[0].avg * raidSimDeckFactor(a[0].cards)).slice(0, Math.max(8, n * 2));
                 const f2 = await raidSimParallel(P, top.map(([o]) => ({ kind: 'f', base: raidSimBase(env, me, o.cards), o })));

@@ -9,6 +9,10 @@ function configurations(env) {
   for (const id of ['A', 'B']) {
     const password = env['GUILD_' + id + '_PASSWORD'];
     if (id === 'B' && !password) continue;
+    if (id === 'B' && !env.B_WATCHER_APP_TOKEN?.trim()) {
+      console.warn('B_WATCHER_APP_TOKEN 尚未設定，僅啟用 A 公會。');
+      continue;
+    }
     if (!password || password.trim().length < 12 || out.some(g => g.password === password))
       throw Error('Set distinct GUILD_A_PASSWORD and GUILD_B_PASSWORD (12+ characters)');
     const config = id === 'A' ? env : Object.fromEntries(Object.entries(env)

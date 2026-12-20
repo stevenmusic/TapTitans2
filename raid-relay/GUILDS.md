@@ -14,7 +14,7 @@
 
 - 請選用兩組不同的隨機長密碼，至少 12 字元。舊版網頁曾公開遊戲 Token，請撤銷舊值並換發，僅存於 Render。
 - A 保留原本資料庫。B 使用另一個全新的 Turso 資料庫，兩組 Player Token 必須確實屬於各自公會。程式只檢查主機名稱及 Player Token 不重複，無法確認玩家所屬公會。請在發放密碼前分別核對名單。
-- 尚未設定 B 時可完全省略 GUILD_B_PASSWORD，只啟用 A。若已設定 B 密碼，B 的其他四項也必須填妥，否則服務會拒絕啟動。
+- 尚未設定 B 時可完全省略 GUILD_B_PASSWORD，只啟用 A。若已設定 B 密碼但缺少 B_WATCHER_APP_TOKEN，服務只啟用 A，B 無法登入。補上 B_WATCHER_APP_TOKEN 前須填妥其餘 B 設定。
 - B 的選用設定一律使用 B_ 前綴。若使用 GitHub 備份，兩邊請各用不同的私人儲存庫。健康檢查使用 /。
 - 同步更新 GitHub Pages 與 Render，網頁須包含 guild-auth.js。請勿將任何密碼或金鑰提交到 GitHub。
 

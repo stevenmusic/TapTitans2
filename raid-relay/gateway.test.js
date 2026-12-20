@@ -17,6 +17,9 @@ test('rejects shared credentials or storage', () => {
   assert.throws(() => configurations(env));
   env.B_TURSO_DATABASE_URL = 'libsql://example2.turso.io';
   assert.equal(configurations(env).length, 2);
+  const pending = configurations({ ...env, B_WATCHER_APP_TOKEN: '  ' });
+  assert.deepEqual(pending.map(g => g.id), ['A']);
+  assert.equal(pending[0].config.WATCHER_PLAYER_TOKEN, 'player');
   env.GUILD_B_PASSWORD = env.GUILD_A_PASSWORD;
   assert.throws(() => configurations(env));
 });

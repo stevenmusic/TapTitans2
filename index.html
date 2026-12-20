@@ -76,8 +76,17 @@
         html:is([data-guild="A"],[data-guild="B"]) #guild-bar { display:block; }
         #guild-bar strong { display:block; padding:6px 12px; font-size:13px; color:#8b263e; }
         #guild-bar strong::before { content:"目前使用 · "; font-weight:400; }
-        #guild-bar button::before { content:"⇄"; width:19px; text-align:center; color:#8b263e; font-size:17px; }
-        #guild-quick:has(button) + #guild-manage::before { content:"⚙"; }
+        #guild-dialog .guild-section { border-top:1px solid #e6d8d5; padding-top:12px; margin-top:14px; }
+        #guild-dialog .guild-status.guild-list { display:flex; gap:10px; align-items:center; }
+        #guild-dialog #raid-connect-status { text-align:left; font-size:13px; overflow-wrap:anywhere; }
+        #guild-dialog .guild-status button { flex-shrink:0; }
+        #guild-dialog summary { cursor:pointer; font-size:14px; font-weight:700; }
+        #guild-dialog details .guild-list { margin-top:10px; }
+        #guild-dialog output:not(:empty) { display:block; margin-top:8px; overflow-wrap:anywhere; }
+        #guild-list { margin-top:12px; }
+        #guild-dialog #guild-list small { margin:2px 0; }
+        #guild-dialog #guild-list button { padding:8px; }
+        #guild-dialog { max-height:85dvh; overflow:auto; }
         .guild-list button { font:inherit; font-size:14px; font-weight:700; color:#842540; background:#fff; border:1px solid #dfcbd1; border-radius:10px; padding:9px 12px; cursor:pointer; }
         #guild-dialog { width:min(340px,88vw); box-sizing:border-box; border:0; padding:20px; border-radius:18px; background:#fffaf7; color:#492935; }
         #guild-dialog::backdrop { background:rgba(30,14,20,.52); }
@@ -87,7 +96,7 @@
         #guild-dialog small { display:block; color:#77636b; margin:6px 0 14px; line-height:1.5; }
         #guild-dialog output { color:#992344; font-size:14px; }
     </style>
-    <script src="guild-auth.js?v=2"></script>
+    <script src="guild-auth.js?v=3"></script>
     <style>
          html:not([data-guild="guest"]) #guild-login, html:not([data-guild]) #export-raidstatus,
         html[data-guild="guest"] :is(#export-raidstatus,#raid-tab-gear) { display:none !important; }
@@ -3095,17 +3104,32 @@
 <body>
     <dialog id="guild-dialog" aria-labelledby="guild-heading">
         <div style="display:flex;align-items:center;justify-content:space-between">
-            <strong id="guild-heading">管理登入紀錄</strong>
+            <strong id="guild-heading">公會設定</strong>
             <button type="button" aria-label="關閉" style="background:none;border:0;font-size:24px;color:inherit" onclick="this.closest('dialog').close()">×</button>
         </div>
-        <small>這台裝置會記住登入 90 天。共用裝置請在離開前登出所有公會。</small>
         <div id="guild-list" class="guild-list"></div>
-        <form id="guild-add" method="post" style="margin-top:18px">
+        <div class="guild-section">
+            <div class="guild-status guild-list">
+                <span class="raid-settings-status-mini" id="raid-connect-status">尚未連線</span>
+                <button type="button" onclick="checkRaidSubscription(this)">檢查訂閱</button>
+            </div>
+            <output id="subscription-result" role="status"></output>
+        </div>
+        <form id="guild-add" class="guild-section" method="post">
             <label for="guild-add-password">登入其他公會</label>
             <input id="guild-add-password" type="password" name="password" autocomplete="current-password" class="player-name-input" placeholder="輸入公會密碼" required>
             <button type="submit" class="btn-raid-connect" disabled>登入並切換</button>
             <output role="status"></output>
         </form>
+        <details class="guild-section">
+            <summary>更多工具</summary>
+            <div class="guild-list">
+                <button type="button" onclick="subscribeBackgroundPush()">開啟背景通知</button>
+                <output id="push-subscribe-status" role="status"></output>
+                <small id="raid-ios-hint" style="display:none">iOS 請先加入主畫面，再從主畫面開啟通知。</small>
+                <button type="button" onclick="this.closest('dialog').close(); openRaidPip()">浮動小工具</button>
+            </div>
+        </details>
     </dialog>
 
     <!-- ══════════════════════════════════════════════════════════
@@ -3566,7 +3590,6 @@
                 <button class="back-btn" onclick="showView('home')" title="返回首頁">←</button>
                 <div class="nav-title" data-i18n="raidStatusPageTitle">突襲狀態</div>
                 <div style="grid-column:3; justify-self:end; display:flex; gap:6px; align-items:center;">
-                    <button id="raid-tab-gear" class="nav-gear-btn raid-tab-gear" onclick="toggleRaidSettingsSheet()" title="連線設定" aria-label="連線設定"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:block; margin:auto;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
                     <span class="lang-toggle-btn" style="visibility:hidden;" aria-hidden="true">EN</span>
                 </div>
             </div>
@@ -3585,41 +3608,10 @@
 
                 
 
-                <div id="raid-settings-sheet" style="display:none; width:100%;">
-                <div class="raid-settings-card" id="raid-connect-card">
-                    <button type="button" class="raid-settings-toggle" onclick="toggleRaidSettingsPanel()">
-                        <span data-i18n="raidConnectTitle">連線設定</span>
-                        <span class="raid-settings-status-mini" id="raid-connect-status">尚未連線</span>
-                        <span class="raid-settings-arrow" id="raid-settings-arrow">▾</span>
-                    </button>
-                    <div class="raid-settings-body" id="raid-settings-body">
-                        <button class="btn-raid-tool" type="button" onclick="checkRaidSubscription(this)">檢查訂閱</button>
-                        <output id="subscription-result" role="status" style="font-size:14px;overflow-wrap:anywhere"></output>
-                        <button id="guild-logout" type="button" class="btn-raid-tool">登出目前公會</button>
-                        <button class="btn-raid-tool ic ic-bell" onclick="requestRaidNotifyPermission()" data-i18n="btnRaidNotify" style="width:100%; display:none;">開啟通知</button>
-                        <button class="btn-raid-tool ic ic-bell" onclick="subscribeBackgroundPush()" style="width:100%;">開啟通知（不用開網頁也會收到）</button>
-                        <div id="push-subscribe-status" style="font-size:12px; color:#8a7a6a; margin-top:4px;"></div>
-                        <div class="raid-ios-hint" id="raid-ios-hint" style="display:none;" data-i18n="raidNotifyNeedHomeScreen">
-                            📱 iOS 上要先把此網頁「加入主畫面」，並從主畫面圖示打開，才能開啟通知（Safari／Chrome／Edge 都適用）
-                        </div>
-                        <div style="display:none; border-top:1px solid #e5dcd2; margin-top:8px; padding-top:10px;">
-                            <button class="btn-raid-tool" onclick="toggleRaidDebugPanel()" style="width:100%;">🐛 除錯：顯示原始收到的資料</button>
-                            <div id="raid-debug-panel" style="display:none; margin-top:8px;">
-                                <div style="font-size:12px; color:#8a7a6a; margin-bottom:6px;">突襲期間會即時記錄最近 5 筆事件，畫面卡住時可以截圖或複製這裡的內容回報</div>
-                                <pre id="raid-debug-output" style="white-space:pre-wrap; word-break:break-all; font-size:12px; background:#f7f1e8; border:1px solid #e5dcd2; border-radius:8px; padding:8px; max-height:260px; overflow-y:auto; margin:0;">（尚未收到任何突襲事件資料）</pre>
-                                <button class="btn-backup import tt-btn2 ic ic-copy" style="margin-top:8px;" onclick="copyRaidDebugOutput()">複製除錯資料</button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <button class="btn-raid-pip-float ic ic-pip" onclick="openRaidPip()" id="raid-pip-btn" data-i18n="btnRaidPip">浮動小工具</button>
-                </div>
-
                 <div id="raid-tab-live">
                 <div class="raid-empty-state" id="raid-empty-state">
-                    <span data-i18n="raidEmptyState">尚未有任何突襲資料，請先連線或使用示範模式</span><br>
-                    <button class="btn-raid-tool" style="margin-top:10px; width:auto; padding:8px 18px;" onclick="toggleRaidSettingsSheet(true)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:inline-block; vertical-align:-2px; margin-right:4px;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>連線設定</button>
+                    <span data-i18n="raidEmptyState">尚未收到突襲資料，請到公會設定檢查訂閱。</span><br>
+                    <button class="btn-raid-tool" style="margin-top:10px;width:auto;padding:8px 18px;" onclick="document.getElementById('guild-manage').click()">公會設定</button>
                 </div>
 
                 <div id="raid-live-wrap" style="display:none; width:100%;">
@@ -3757,12 +3749,11 @@
         <div id="guild-bar" onclick="if (event.target.closest('button')) closeAppNavMenu()">
             <strong></strong>
             <div id="guild-quick"></div>
-            <button type="button" id="guild-manage">管理登入</button>
+            <button type="button" id="guild-manage">公會設定</button>
         </div>
         <button onclick="closeAppNavMenu(); showView('abyssList');"><svg class="nav-mi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>深淵</button>
         <button onclick="closeAppNavMenu(); showView('skillPlan');"><svg class="nav-mi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2.2"/><circle cx="6" cy="17" r="2.2"/><circle cx="18" cy="17" r="2.2"/><path d="M12 7.2v4.3M12 11.5l-4.8 3.8M12 11.5l4.8 3.8"/></svg>技能配點</button>
         <button onclick="closeAppNavMenu(); showView('players');"><svg class="nav-mi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5"/><circle cx="17" cy="9" r="2.5"/><path d="M16.5 14.6c2.7.2 4.5 2.2 4.5 5.4"/></svg><span data-nav-label="players"></span></button>
-        <button onclick="closeAppNavMenu(); showView('raidStatus'); toggleRaidSettingsSheet(true);"><svg class="nav-mi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span data-nav-label="settings"></span></button>
         <button style="display:none !important;" onclick="closeAppNavMenu(); openSimImport();"><svg class="nav-mi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.8"/><path d="M21 16l-5-5-9 9"/></svg>匯入模擬器圖片</button>
         <button onclick="closeAppNavMenu(); openTicketCalc();"><svg class="nav-mi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a2 2 0 0 0 2-2h14a2 2 0 0 0 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 0-2 2H5a2 2 0 0 0-2-2v-2a2 2 0 0 0 0-4z"/><path d="M14 6v12" stroke-dasharray="2 2"/></svg>門票試算</button>
     </div>
@@ -3832,7 +3823,7 @@
                 btnRaidPip: '浮動小工具',
                 raidStatusNotConnected: '尚未連線',
                 raidStatusDemoRunning: '🎬 示範模式中（假資料）',
-                raidEmptyState: '尚未有任何突襲資料，請先連線或使用示範模式',
+                raidEmptyState: '尚未收到突襲資料，請到公會設定檢查訂閱。',
                 raidTargetArmorLabel: '🛡️ 先拆盔甲（肉體先別打）：',
                 raidAllParts: '全部位',
                 raidTargetFocusLabel: '💧 盔甲全破，建議集火：',
@@ -3856,7 +3847,7 @@
                 raidNotifyGranted: '✓ 已開啟通知',
                 raidNotifyDenied: '通知權限被拒絕，請至瀏覽器設定手動開啟',
                 raidBossChangedNotify: '換王了！目前為',
-                raidNotifyNeedHomeScreen: '📱 iOS 上要先把此網頁「加入主畫面」，並從主畫面圖示打開，才能開啟通知（Safari／Chrome／Edge 都適用）',
+                raidNotifyNeedHomeScreen: 'iOS 請先加入主畫面，再從主畫面開啟通知。',
                 raidRecentAttacksTitle: '最近攻擊',
                 raidNoRecentAttacks: '尚無攻擊紀錄',
                 abyssListPageTitle: '深淵錦標賽懶人包',
@@ -3975,7 +3966,7 @@
             { view: 'raidCrystal', zh: '水晶', en: 'Crystal', color: '#1565c0' },
             { fn: 'openCardLevels()', zh: '卡片', en: 'Cards', color: '#5e35b1' }   // 卡片等級（之後放升級建議）；深淵移到右上選單
         ];
-        const APP_NAV_EXTRA_LABELS = { players: ['玩家資料庫', 'Player Database'], settings: ['連線設定', 'Connection'] };
+        const APP_NAV_EXTRA_LABELS = { players: ['玩家資料庫', 'Player Database'] };
         function renderAppNav() {
             document.querySelectorAll('.nav-header').forEach(header => {
                 if (header.id === 'nav-header-abyss-detail') return;
@@ -4688,7 +4679,6 @@
             renderAbyssList();
             initAbyssSkillTrees();
             renderPlayersList();
-            toggleRaidSettingsPanel(false);
             updateRaidIosHint();
             autoConnectRaidOnLoad();
 
@@ -6096,30 +6086,7 @@
             el.removeAttribute('data-i18n');
         }
 
-        function toggleRaidSettingsPanel(forceExpanded) {
-            const card = document.getElementById('raid-connect-card');
-            if (!card) return;
-            const shouldExpand = (typeof forceExpanded === 'boolean') ? forceExpanded : !card.classList.contains('expanded');
-            card.classList.toggle('expanded', shouldExpand);
-            if (forceExpanded === false) toggleRaidSettingsSheet(false);
-        }
-
-        /* ── 突襲狀態：即時／紀錄 分頁、⚙ 設定區 ── */
         const RAID_TOOL_KEY = 'tt2_raid_tool';
-        function toggleRaidSettingsSheet(force) {
-            const sheet = document.getElementById('raid-settings-sheet');
-            if (!sheet) return;
-            const show = (typeof force === 'boolean') ? force : sheet.style.display === 'none';
-            sheet.style.display = show ? 'block' : 'none';
-            const gearBtn = document.getElementById('raid-tab-gear');
-            if (gearBtn) gearBtn.classList.toggle('active', show);
-            const emptyBtn = document.querySelector('#raid-empty-state button');
-            if (emptyBtn) emptyBtn.style.display = show ? 'none' : ''; // 設定已經打開，就不用再顯示這顆捷徑
-            if (show) {
-                document.getElementById('raid-connect-card').classList.add('expanded');
-                window.scrollTo({ top: 0, behavior: 'smooth' }); // 設定區在頁面最上方
-            }
-        }
         // 目前戰況在上、場次統計在下，同一頁上下滑動；進頁面時自動打開上次用的統計功能
         function switchRaidTab() {
             loadSharedSessionMenu();
@@ -19113,7 +19080,7 @@
         function onWatcherReady(relayUrl) {
             raidConnState = 'connected';
             raidConnectedAt = Date.now();
-            setRaidConnectStatus('✓ 已連線', 'ok');
+            setRaidConnectStatus('已連線', 'ok');
             ensureServerRaidDataFresh().catch(() => {});   // 斷線重連很頻繁時，90 秒內不會一直重抓整場紀錄
             fetchRaidLiveEssentials(relayUrl).then(() => renderRaidStatus()).catch(() => {});   // 目前王狀態很小，連上就抓，「尚未收到真實攻擊資料」才會馬上消失
             startRaidLogAutoSync(relayUrl);
@@ -19647,7 +19614,6 @@
             btn.classList.add('active');
             btn.textContent = t('btnRaidDemoStop');
             raidDemoTimer = setInterval(simulateRaidAttack, 900);
-            toggleRaidSettingsPanel(false);
         }
 
         // 卡片英文代號 → 中文名稱對照表
@@ -20120,7 +20086,7 @@
                 });
                 if (!saveResp.ok) throw new Error('HTTP ' + saveResp.status);
 
-                setPushStatusText('✓ 已開啟背景推播，關掉網頁也會收到通知');
+                setPushStatusText('已開啟背景通知');
             } catch (e) {
                 console.error('訂閱背景推播失敗:', e);
                 setPushStatusText('設定失敗：' + (e && e.message ? e.message : String(e)));

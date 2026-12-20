@@ -155,8 +155,6 @@ const guildAuth = (() => {
     };
     const records = ids.map(id => ({ id, ...saved(id) })).filter(r => r.token);
     document.querySelector('#guild-bar strong').textContent = '公會 ' + root.dataset.guild;
-    const manage = document.querySelector('#guild-manage');
-    manage.textContent = records.length > 1 ? '管理登入' : '切換公會';
     for (const entry of records) {
       const current = entry.token === token && active;
       const row = document.createElement('div');
@@ -173,7 +171,6 @@ const guildAuth = (() => {
           else renderSaved();
         };
         add(active ? quick : guest, (active ? '切換至 ' : '進入 ') + '公會 ' + entry.id, select);
-        add(row, '切換', select);
       }
       add(row, '登出', () => logout(entry.token));
       list.append(row);
@@ -194,9 +191,8 @@ const guildAuth = (() => {
       form.querySelector('button[type=submit]').disabled = false;
     }
     const dialog = document.querySelector('#guild-dialog');
-    document.querySelector('#guild-manage').onclick = () => { renderSaved(); dialog.showModal(); };
-    dialog.onclose = () => { dialog.querySelector('form').reset(); dialog.querySelector('output').textContent = ''; };
-    document.querySelector('#guild-logout').onclick = () => logout(token);
+    document.querySelector('#guild-manage').onclick = () => { renderSaved(); dialog.showModal(); dialog.scrollTop = 0; };
+    dialog.onclose = () => { dialog.querySelector('form').reset(); dialog.querySelectorAll('output').forEach(el => el.textContent = ''); dialog.querySelector('details').open = false; };
     if (!(await ready)) {
       root.dataset.guild = 'guest';
       if (token) document.querySelector('#guild-login output').textContent = '無法驗證登入狀態，請重新整理或再次登入。';

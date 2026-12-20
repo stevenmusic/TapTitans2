@@ -5982,6 +5982,31 @@
            按下連線、或重新整理網頁。背景同步下面用「silent」參數控制要不要重畫。
            ══════════════════════════════════════════════════════════ */
 
+        // 只讀取該公會已快取的查詢結果，絕不顯示上游原文或玩家資料。
+        function clanQuerySummary(snapshot) {
+            const last = snapshot.lastTry;
+            if (!last) return snapshot.at ? '有舊成員資料，本次啟動後尚未查詢' : '尚未查詢成員';
+            const time = new Date(last.at).toLocaleString('zh-TW', { hour12: false });
+            if (snapshot.at && snapshot.at >= last.at && !last.error && Array.isArray(snapshot.data?.players_data))
+                return time + ' 成員查詢成功（' + snapshot.data.players_data.length + ' 人）';
+            let error;
+            try { error = JSON.parse(last.error)?._error; } catch {}
+            const code = Number(error?.http_code);
+            const msg = String(error?.message || last.error || '');
+            const hint = [
+                [/rate.limit|too many requests|12 hours/i, '查詢頻率限制'],
+                [/officer|grand master|clan rank/i, '公會職位'],
+                [/not in (a )?clan|no clan/i, '找不到所屬公會'],
+                [/expired/i, '授權過期'],
+                [/player[ _-]?token/i, 'Player Token'],
+                [/(app(lication)?|api)[ _-]?token/i, 'Application Token'],
+                [/permission|forbidden|not authorized/i, '授權權限']
+            ].find(([pattern]) => pattern.test(msg));
+            return time + ' 成員查詢未成功（' + (last.status ? 'HTTP ' + last.status : '連線異常')
+                + (Number.isInteger(code) && code >= 100 && code <= 599 ? '，API ' + code : '') + '）'
+                + (hint ? '，回應提及' + hint[1] : '');
+        }
+
         async function checkRaidSubscription(btn) {
             const out = document.getElementById('subscription-result');
             btn.disabled = true;
@@ -5999,6 +6024,14 @@
                     (reason[f?.reason] || '訂閱失敗') + (hints[f?.hint] ? '，回應提及' + hints[f.hint] : '，原因未明');
                 if (connected && last?.status) text += '（HTTP ' + last.status + (f?.apiStatus ? '，API ' + f.apiStatus : '') + '）';
                 out.textContent = '公會 ' + guild + ' · ' + text;
+                if (f?.reason === 'refused') {
+                    let detail = '無法讀取成員查詢狀態';
+                    try {
+                        const cached = await fetch(guildAuth.origin + '/clan-data');
+                        if (cached.ok) detail = clanQuerySummary(await cached.json());
+                    } catch {}
+                    out.append(document.createElement('br'), detail);
+                }
             } catch { out.textContent = '無法查詢，請重新整理後再試。'; }
             finally { btn.disabled = false; }
         }

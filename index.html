@@ -119,7 +119,7 @@
                 const args = arguments;
                 if (!loading) loading = new Promise((resolve, reject) => {
                     const sc = document.createElement('script');
-                    sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js';
+                    sc.src = './vendor/html2canvas.min.js';
                     sc.crossOrigin = 'anonymous';
                     sc.onload = resolve;
                     sc.onerror = () => { loading = null; reject(new Error('截圖套件載入失敗')); };
@@ -1160,7 +1160,8 @@
             justify-content: center; align-items: center; flex-direction: column;
             padding: 20px; box-sizing: border-box;
         }
-        #result-modal img { max-width: 100%; max-height: 70vh; border-radius: 8px; }
+        #image-container { max-width: 100%; color: white; }
+        #result-modal img { -webkit-touch-callout: default; max-width: 100%; max-height: 70vh; border-radius: 8px; }
         #result-modal p { margin-top: 10px; font-size: 13px; color: #f4ece1; text-align: center; }
         .modal-btn-row {
             display: flex;
@@ -3763,7 +3764,7 @@
         <p data-i18n="modalImageReady">💡 配卡圖已生成！請【長按下方圖片】即可儲存至手機相簿</p>
         <div id="image-container"></div>
         <div class="modal-btn-row">
-            <button class="btn-share" id="btn-share-image" onclick="shareCurrentImage()" data-i18n="btnShareImage">📤 分享到 LINE／Discord</button>
+            <button class="btn-share" id="btn-share-image" onclick="shareCurrentImage()" data-i18n="btnShareImage">分享到 LINE／Discord</button>
             <button class="btn-close" onclick="closeModal()" data-i18n="btnBackToEdit">返回修改</button>
         </div>
     </div>
@@ -3935,7 +3936,7 @@
                 modalImageReady: '💡 配卡圖已生成！請【長按下方圖片】即可儲存至手機相簿',
                 modalReportReady: '突襲戰報已生成，長按圖片儲存',
                 btnBackToEdit: '返回修改',
-                btnShareImage: '📤 分享到 LINE／Discord',
+                btnShareImage: '分享到 LINE／Discord',
                 shareFailed: '此瀏覽器不支援直接分享圖片，請長按上方圖片儲存後手動傳送',
                 tierPartTriggerDefault: '部位 ▾',
                 tierPartAll: '全部位', tierPartSingle: '任一單部位', tierPartSingleShort: '單部位',
@@ -17368,7 +17369,7 @@
 
         /* ── 共用場次選單（四個功能按鈕上方）──
            選一場之後，攻擊紀錄／牌組參考／瘋狂&鏡子使用／漏打名單都顯示這一場；
-           每場右邊的「戰報」開啟該場戰報面板 */
+           每場右邊的「戰報」直接產生可儲存的圖片 */
         let sharedSessionStart = null; // null = 最新一場
 
         function getSharedSession() {
@@ -17390,7 +17391,7 @@
             if (activeIdx >= SHARED_SESSION_RECENT_COUNT) sharedSessionMenuShowOlder = true; // 選到的在收合區時自動展開
             const row = (x, i) => {
                 const isActive = i === activeIdx;
-                return `<div style="display:flex; gap:6px; align-items:stretch;"><button onclick="selectSharedSession(${i})" style="flex:1; min-width:0; text-align:left; padding:5px 12px; border-radius:10px; border:1px solid ${isActive ? '#8b263e' : 'var(--tt-line)'}; background:${isActive ? '#8b263e' : '#fff'}; box-shadow:${isActive ? 'none' : 'var(--tt-shadow)'}; color:${isActive ? '#fff' : '#4a3728'}; font-size:13px; font-weight:700; font-family:inherit; cursor:pointer;">${escapeHtml(formatSessionLabelShort(x))}丨（${x.attackCount != null ? x.attackCount : (x.attacks || []).length} 筆）</button><button class="tt-btn2" onclick="openSessionReport(${i})" title="查看這一場的戰報" style="flex:0 0 auto; padding:0 14px; border-radius:10px; font-size:13px; white-space:nowrap;">戰報</button></div>`;
+                return `<div style="display:flex; gap:6px; align-items:stretch;"><button onclick="selectSharedSession(${i})" style="flex:1; min-width:0; text-align:left; padding:5px 12px; border-radius:10px; border:1px solid ${isActive ? '#8b263e' : 'var(--tt-line)'}; background:${isActive ? '#8b263e' : '#fff'}; box-shadow:${isActive ? 'none' : 'var(--tt-shadow)'}; color:${isActive ? '#fff' : '#4a3728'}; font-size:13px; font-weight:700; font-family:inherit; cursor:pointer;">${escapeHtml(formatSessionLabelShort(x))}丨（${x.attackCount != null ? x.attackCount : (x.attacks || []).length} 筆）</button><button class="tt-btn2" onclick="saveSessionReportImage(${i})" title="把這一場的戰報存成圖片" style="flex:0 0 auto; padding:0 14px; border-radius:10px; font-size:13px; white-space:nowrap;">戰報</button></div>`;
             };
             const recent = sessions.slice(0, SHARED_SESSION_RECENT_COUNT).map((x, i) => row(x, i)).join('');
             const olderList = sessions.slice(SHARED_SESSION_RECENT_COUNT);
@@ -18656,17 +18657,20 @@
             return report;
         }
 
-        function openSessionReport(idx) {
+        // 場次右邊的「戰報」：直接把這一場的戰報存成圖片（含關卡、加成、士氣）
+        async function saveSessionReportImage(idx) {
             const session = buildRaidSessions()[idx];
             if (!session) return;
-            sharedSessionStart = session.startedAt;
-            renderSharedSessionMenu();
-            const panel = document.getElementById('panel-report');
-            if (panel.style.display === 'block') renderRaidReportPanel(session);
-            else toggleRaidToolPanel('report');
-            panel.scrollIntoView({ block: 'center' });
+            let report;
+            try { report = await loadSessionReport(session); }
+            catch (e) { alert('取得戰報失敗，請稍後再試'); return; }
+            const a = report.attackCount ? analyzeReportCsv(report.csv) : null;
+            if (!a) { alert('這一場目前沒有攻擊紀錄'); return; }
+            raidReportCurrent = { session, report, a };
+            saveRaidReportImage();
         }
 
+        // 面板上目前顯示的那一場（跟場次列的「戰報」按鈕分開記，面板的儲存圖片永遠存面板上看到的那場）
         let raidReportPanelCurrent = null, raidReportPanelToken = 0;
         function saveRaidReportPanelImage() {
             if (!raidReportPanelCurrent) return;

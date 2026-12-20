@@ -2820,7 +2820,7 @@ const history = id === 'A' ? {
     { startedAt: '2026-08-23T14:30:11Z', buffType: 'afflictionDamage' } // M-93 苦痛傷害
   ]
 } : {};
-return { app, connect, history };
+return { app, connect, history, db };
 }
 
 if (require.main === module) {

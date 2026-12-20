@@ -30,9 +30,34 @@ const guildAuth = (() => {
     Object.defineProperty(window, name, { configurable: true, value: scoped });
   }
 
+  const ids = ['A', 'B'];
+  const slot = id => 'tt2_saved_guild_' + id;
+  function saved(id) {
+    try {
+      const entry = JSON.parse(storage.getItem(slot(id)));
+      if (entry?.expires > Date.now() && /^[a-f0-9]{64}$/.test(entry.token)) return entry;
+    } catch {}
+    return null;
+  }
+  function remember(entry) {
+    const value = JSON.stringify({ token: entry.token, expires: entry.expires });
+    if (storage.getItem(slot(entry.guild)) !== value) storage.setItem(slot(entry.guild), value);
+  }
+  function forget(value) {
+    for (const id of ids) if (saved(id)?.token === value) storage.removeItem(slot(id));
+  }
+  function activate(value) {
+    storage.setItem(sessionKey, value);
+    root.style.visibility = 'hidden';
+    location.hash = 'raid';
+    location.reload();
+  }
   function reset() {
     root.style.visibility = 'hidden';
-    if (storage.getItem(sessionKey) === token) storage.removeItem(sessionKey);
+    if (storage.getItem(sessionKey) === token) {
+      forget(token);
+      storage.removeItem(sessionKey);
+    }
     location.reload();
   }
   function sync() {
@@ -47,12 +72,20 @@ const guildAuth = (() => {
       if (response.status === 401) { reset(); return false; }
       if (!response.ok) return false;
       const { guild, expires, history } = await response.json();
-      if (!['A', 'B'].includes(guild) || !(expires > Date.now())) return false;
+      if (!ids.includes(guild) || !(expires > Date.now())) return false;
+      if (storage.getItem(sessionKey) !== token) return false;
+      remember({ guild, expires, token });
       Object.assign(levels, history?.levels || {});
       buffs.push(...(history?.buffs || []));
       prefix = 'tt2_guild_' + guild + ':';
       root.dataset.guild = guild;
-      setTimeout(reset, expires - Date.now());
+      // Browser timers overflow after ~24.8 days.
+      function checkExpiry() {
+        const left = expires - Date.now();
+        if (left <= 0) reset();
+        else setTimeout(checkExpiry, Math.min(left, 86400000));
+      }
+      checkExpiry();
       active = true;
       return true;
     } catch { return false; }
@@ -65,14 +98,14 @@ const guildAuth = (() => {
     const h = new Headers(init?.headers || input.headers);
     h.set('Authorization', headers.Authorization);
     const r = await nativeFetch(input, { ...init, headers: h, redirect: 'error', cache: init?.cache || 'default' });
-    if (r.status === 401 && !(await nativeFetch(origin + '/auth/session', { headers })).ok) reset();
+    if (r.status === 401 && (await nativeFetch(origin + '/auth/session', { headers })).status === 401) reset();
     return r;
   };
   async function login(event) {
     event.preventDefault();
     const form = event.currentTarget;
     const status = form.querySelector('output');
-    const button = form.querySelector('button');
+    const button = form.querySelector('button[type=submit]');
     button.disabled = true;
     status.textContent = '正在驗證…';
     try {
@@ -87,27 +120,91 @@ const guildAuth = (() => {
       }
       const session = await response.json();
       if (!/^[a-f0-9]{64}$/.test(session.token)) throw Error();
-      storage.setItem(sessionKey, session.token);
-      location.hash = 'raid';
-      location.reload();
+      if (!ids.includes(session.guild) || !(session.expires > Date.now())) throw Error();
+      const old = saved(session.guild);
+      remember(session);
+      if (old && old.token !== session.token) await revoke(old.token);
+      activate(session.token);
     } catch { status.textContent = '連線失敗，請確認網路及瀏覽器儲存權限'; }
     finally { button.disabled = false; form.reset(); }
   }
-  async function logout() {
+  async function revoke(value) {
     try {
-      const r = await nativeFetch(origin + '/auth/logout', { method: 'POST', headers });
-      if (!r.ok && r.status !== 401) throw Error();
-    } catch { alert('伺服器未確認登出，請確認網路後重試。'); return; }
-    reset();
+      const r = await nativeFetch(origin + '/auth/logout', { method: 'POST', redirect: 'error',
+        headers: { Authorization: 'Bearer ' + value } });
+      return r.ok || r.status === 401;
+    } catch { return false; }
+  }
+  async function logout(value) {
+    if (!(await revoke(value))) return alert('無法確認登出，請確認網路後重試。');
+    forget(value);
+    if (value === token) reset();
+    else renderSaved();
+  }
+  function renderSaved() {
+    const list = document.querySelector('#guild-list');
+    const quick = document.querySelector('#guild-quick');
+    const guest = document.querySelector('#guild-saved');
+    for (const el of [list, quick, guest]) el.replaceChildren();
+    const add = (parent, label, click) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = label;
+      btn.onclick = click;
+      parent.append(btn);
+    };
+    const records = ids.map(id => ({ id, ...saved(id) })).filter(r => r.token);
+    document.querySelector('#guild-bar strong').textContent = '公會 ' + root.dataset.guild;
+    const manage = document.querySelector('#guild-manage');
+    manage.textContent = records.length > 1 ? '管理登入' : '切換公會';
+    for (const entry of records) {
+      const current = entry.token === token && active;
+      const row = document.createElement('div');
+      const label = document.createElement('span');
+      label.textContent = '公會 ' + entry.id + (current ? '（使用中）' : '');
+      const until = document.createElement('small');
+      until.textContent = new Date(entry.expires).toLocaleDateString('zh-TW') + ' 到期';
+      label.append(until);
+      row.append(label);
+      if (!current) {
+        const select = () => {
+          const latest = saved(entry.id);
+          if (latest) activate(latest.token);
+          else renderSaved();
+        };
+        add(active ? quick : guest, (active ? '切換至 ' : '進入 ') + '公會 ' + entry.id, select);
+        add(row, '切換', select);
+      }
+      add(row, '登出', () => logout(entry.token));
+      list.append(row);
+    }
+    if (records.length > 1) add(list, '登出此裝置所有公會', async () => {
+      for (const entry of records) {
+        if (entry.token === token) continue;
+        if (!(await revoke(entry.token))) return alert('部分登入無法移除，請重試。');
+        forget(entry.token);
+      }
+      await logout(token);
+    });
+    document.querySelector('#guild-add').style.display = records.length >= ids.length ? 'none' : 'grid';
   }
   window.addEventListener('DOMContentLoaded', async () => {
-    document.querySelector('#guild-login').addEventListener('submit', login);
-    document.querySelector('#guild-login button').disabled = false;
-    document.querySelector('#guild-logout').addEventListener('click', logout);
+    for (const form of document.querySelectorAll('#guild-login, #guild-add')) {
+      form.addEventListener('submit', login);
+      form.querySelector('button[type=submit]').disabled = false;
+    }
+    const dialog = document.querySelector('#guild-dialog');
+    document.querySelector('#guild-manage').onclick = () => { renderSaved(); dialog.showModal(); };
+    dialog.onclose = () => { dialog.querySelector('form').reset(); dialog.querySelector('output').textContent = ''; };
+    document.querySelector('#guild-logout').onclick = () => logout(token);
     if (!(await ready)) {
       root.dataset.guild = 'guest';
       if (token) document.querySelector('#guild-login output').textContent = '無法驗證登入狀態，請重新整理或再次登入。';
     }
+    renderSaved();
+    window.addEventListener('storage', event => {
+      if (ids.some(id => slot(id) === event.key)) renderSaved();
+    });
   });
   return { ready, origin, levels, buffs, get active() { return active; }, get prefix() { return prefix; },
     socketAuth: () => ({ token }) };

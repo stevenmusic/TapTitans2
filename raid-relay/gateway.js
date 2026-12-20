@@ -40,19 +40,11 @@ function gateway(guilds) {
   const app = express();
   const server = require('node:http').createServer(app);
   const io = new Server(server, { cors: { origin: '*' }, serveClient: false });
-  const sessions = new Map(), attempts = new Map();
+  const attempts = new Map();
+  const sessions = require('./sessions').sessionStore(guilds);
   const digest = s => crypto.createHash('sha256').update(s).digest();
-  function lookup(token) {
-    const session = sessions.get(token);
-    return session && session.expires > Date.now() ? session : null;
-  }
-  function revoke(token) {
-    const session = sessions.get(token);
-    sessions.delete(token);
-    if (session) for (const socket of session.sockets) socket.disconnect(true);
-  }
   const timer = setInterval(() => {
-    for (const token of sessions.keys()) if (!lookup(token)) revoke(token);
+    sessions.expire();
     for (const [ip, bucket] of attempts) if (bucket.until <= Date.now()) attempts.delete(ip);
   }, 30000);
   timer.unref();
@@ -72,25 +64,25 @@ function gateway(guilds) {
     const hash = digest(typeof password === 'string' ? password : '');
     const guild = guilds.find(g => crypto.timingSafeEqual(hash, digest(g.password)));
     if (!guild) { bucket.count++; return res.sendStatus(401); }
-    const token = crypto.randomBytes(32).toString('hex');
-    const expires = Date.now() + 7 * 86400000;
-    sessions.set(token, { guild, expires, sockets: new Set(), active: () => !!lookup(token) });
-    res.json({ token, guild: guild.id, expires });
+    sessions.issue(guild).then(result => res.json(result), () => res.sendStatus(503));
   });
-  app.use((req, res, next) => {
+  app.use(async (req, res, next) => {
     const token = /^Bearer ([a-f0-9]{64})$/.exec(req.get('Authorization') || '')?.[1];
-    req.guildSession = lookup(token);
+    try { req.guildSession = await sessions.lookup(token); }
+    catch { return res.sendStatus(503); }
     if (!req.guildSession) return res.sendStatus(401);
-    req.logout = () => revoke(token);
+    req.logout = () => sessions.revoke(token, req.guildSession);
     next();
   });
   app.get('/auth/session', (req, res) => res.json({ guild: req.guildSession.guild.id, history: req.guildSession.guild.history, expires: req.guildSession.expires }));
-  app.post('/auth/logout', (req, res) => { req.logout(); res.sendStatus(204); });
+  app.post('/auth/logout', (req, res) => { req.logout().then(() => res.sendStatus(204), () => res.sendStatus(503)); });
   app.use(require('./traffic'));
   app.use(require('compression')({ threshold: 512, level: 4 }));
   app.use((req, res) => req.guildSession.guild.app(req, res));
-  io.use((socket, next) => {
-    const session = lookup(socket.handshake.auth?.token);
+  io.use(async (socket, next) => {
+    let session;
+    try { session = await sessions.lookup(socket.handshake.auth?.token); }
+    catch { return next(Error('Session store unavailable')); }
     if (!session) return next(Error('Unauthorized'));
     socket.data.session = session;
     next();

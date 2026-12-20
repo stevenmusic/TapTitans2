@@ -1,24 +1,17 @@
-// TT2 Raid Relay Server（單一公會版本）
-// 這支程式是一個小型中繼站：
-//   瀏覽器/App  <--普通連線，無header限制-->  這支relay server  <--Node.js可自由帶header-->  GameHive官方API
-//
-// 用途：瀏覽器沒辦法直接呼叫GameHive的REST /subscribe（會被CORS擋），
-// 也沒辦法在WebSocket連線時帶自訂header（瀏覽器規格限制），
-// 所以由這支跑在伺服器上的程式代為處理這兩件事，再把資料轉發給前端。
-
+// Each guild has its own closures, database, files and watcher.
+const { gateway, configurations } = require('./gateway');
 const express = require('express');
-const cors = require('cors');
-const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
-const { Server } = require('socket.io');
 const { io: ioClient } = require('socket.io-client');
 const webpush = require('web-push');
 const { createClient } = require('@libsql/client');
 
+function createGuild({ id, config }) {
+const dataDir = id === 'A' ? __dirname : path.join(__dirname, 'guild-b');
+fs.mkdirSync(dataDir, { recursive: true });
 const app = express();
-app.use(cors());
 // 預設 100KB 太小了——匯入舊資料時，一次會送好幾千筆攻擊紀錄過來，輕鬆超過這個限制
 app.use(express.json({ limit: '25mb' }));
 
@@ -28,41 +21,19 @@ function sanitizeToken(raw) {
   return (raw || '').replace(/\s+/g, '');
 }
 
-app.get('/', (req, res) => {
-  res.send('TT2 Raid Relay is running.');
-});
-
-const SUBSCRIBE_CACHE_MS = 60000;
-const subscribeCache = new Map();
-
-app.post('/subscribe', async (req, res) => {
-  const appToken = sanitizeToken((req.body || {}).appToken);
-  const playerToken = sanitizeToken((req.body || {}).playerToken);
-  if (!appToken || !playerToken) {
-    return res.status(400).json({ error: 'missing appToken or playerToken' });
+// One upstream subscription per guild. Browsers cannot supply GameHive credentials.
+const clients = new Set();
+let subscribed = false;
+function broadcast(name, payload) {
+  for (const socket of clients) {
+    if (socket.data.session.active()) socket.emit(name, payload);
   }
-  const cached = subscribeCache.get(playerToken);
-  if (cached && (Date.now() - cached.at) < SUBSCRIBE_CACHE_MS) {
-    return res.status(cached.status).type('application/json').send(cached.text);
-  }
-  try {
-    const resp = await fetch(`${RAID_REST_BASE}/raid/subscribe`, {
-      method: 'POST',
-      headers: { 'API-Authenticate': appToken, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ player_tokens: [playerToken] })
-    });
-    const text = await resp.text();
-    subscribeCache.set(playerToken, { status: resp.status, text, at: Date.now() });
-    res.status(resp.status).type('application/json').send(text);
-  } catch (e) {
-    console.error('subscribe proxy error:', e);
-    res.status(502).json({ error: String(e) });
-  }
-});
-
-process.on('unhandledRejection', (err) => { console.error('[unhandledRejection]', err && err.stack ? err.stack : err); });
-const server = http.createServer(app);
-const io = new Server(server, { cors: { origin: '*' } });
+}
+function connect(socket) {
+  clients.add(socket);
+  socket.on('disconnect', () => clients.delete(socket));
+  if (subscribed) socket.emit('raid:connect');
+}
 
 const FORWARD_EVENTS = [
   'sub_start', 'start', 'sub_cycle', 'cycle_reset',
@@ -70,119 +41,8 @@ const FORWARD_EVENTS = [
   'unsub_clan', 'target', 'join', 'leave', 'kick', 'morale', 'clan_sync'
 ];
 
-const SHARED_DISCONNECT_GRACE_MS = 30000;
-const SHARED_RECONNECT_DELAY_MS = 5000;
-const SHARED_MAX_BACKOFF_MS = 3 * 60 * 1000;
-const sharedConnections = new Map();
-
-function connectSharedGameSocket(entry) {
-  if (entry.stopped) return;
-  // 重連前先把舊的 socket 徹底清乾淨（跟 startWatcher() 的寫法一致）——
-  // 不然舊 socket 殘留的事件監聽器還在，理論上可能重複轉發事件給訂閱的瀏覽器
-  if (entry.gameSocket) {
-    entry.gameSocket.removeAllListeners();
-    entry.gameSocket.disconnect();
-  }
-  entry.gameSocket = ioClient('https://tt2-public.gamehivegames.com/raid', {
-    path: '/api/socket.io',
-    transports: ['websocket'],
-    extraHeaders: { 'API-Authenticate': entry.appToken },
-    reconnection: false
-  });
-
-  entry.gameSocket.on('connect', () => {
-    console.log(`已連上 GameHive raid socket（共用連線，目前 ${entry.subscribers.size} 人在看）`);
-    entry.consecutiveFailures = 0;
-    entry.subscribers.forEach((s) => s.emit('raid:connect', {}));
-  });
-  entry.gameSocket.on('connect_error', (err) => {
-    console.error('GameHive socket連線錯誤:', err && err.message);
-    entry.subscribers.forEach((s) => s.emit('raid:connect_error', { message: err && err.message ? err.message : String(err) }));
-    scheduleSharedReconnect(entry);
-  });
-  entry.gameSocket.on('disconnect', () => {
-    entry.subscribers.forEach((s) => s.emit('raid:disconnect', {}));
-    if (entry.subscribers.size > 0 && !entry.stopped) scheduleSharedReconnect(entry);
-  });
-
-  FORWARD_EVENTS.forEach((evt) => {
-    entry.gameSocket.on(evt, (payload) => {
-      entry.subscribers.forEach((s) => s.emit(`raid:${evt}`, payload));
-    });
-  });
-  entry.gameSocket.onAny((eventName, payload) => {
-    entry.subscribers.forEach((s) => s.emit('raid:debug_any', { eventName, payload }));
-  });
-}
-
-function scheduleSharedReconnect(entry) {
-  clearTimeout(entry.reconnectTimer);
-  entry.consecutiveFailures++;
-  const delay = Math.min(SHARED_RECONNECT_DELAY_MS * Math.pow(2, entry.consecutiveFailures - 1), SHARED_MAX_BACKOFF_MS);
-  console.log(`共用連線第 ${entry.consecutiveFailures} 次失敗，${Math.round(delay / 1000)} 秒後重試`);
-  entry.reconnectTimer = setTimeout(() => connectSharedGameSocket(entry), delay);
-}
-
-function getOrCreateSharedConnection(appToken, playerToken) {
-  let entry = sharedConnections.get(playerToken);
-  if (entry) {
-    clearTimeout(entry.disconnectTimer);
-    entry.stopped = false;
-    return entry;
-  }
-  entry = {
-    gameSocket: null, subscribers: new Set(), disconnectTimer: null, reconnectTimer: null,
-    appToken, playerToken, consecutiveFailures: 0, stopped: false
-  };
-  sharedConnections.set(playerToken, entry);
-  connectSharedGameSocket(entry);
-  return entry;
-}
-
-io.on('connection', (browserSocket) => {
-  console.log('前端連線進來:', browserSocket.id);
-  let joinedPlayerToken = null;
-
-  browserSocket.on('connect-raid', async (data) => {
-    const appToken = sanitizeToken(data && data.appToken);
-    const playerToken = sanitizeToken(data && data.playerToken);
-    if (!appToken || !playerToken) {
-      browserSocket.emit('raid:connect_error', { message: '缺少 Application Token 或 Player Token' });
-      return;
-    }
-    const entry = getOrCreateSharedConnection(appToken, playerToken);
-    entry.subscribers.add(browserSocket);
-    joinedPlayerToken = playerToken;
-    if (entry.gameSocket.connected) browserSocket.emit('raid:connect', {});
-  });
-
-  browserSocket.on('disconnect', () => {
-    console.log('前端離線:', browserSocket.id);
-    if (!joinedPlayerToken) return;
-    const entry = sharedConnections.get(joinedPlayerToken);
-    if (!entry) return;
-    entry.subscribers.delete(browserSocket);
-    if (entry.subscribers.size === 0) {
-      entry.disconnectTimer = setTimeout(() => {
-        if (entry.subscribers.size === 0) {
-          entry.stopped = true;
-          clearTimeout(entry.reconnectTimer);
-          if (entry.gameSocket) entry.gameSocket.disconnect();
-          sharedConnections.delete(joinedPlayerToken);
-          console.log('共用連線已無人使用，已中斷');
-        }
-      }, SHARED_DISCONNECT_GRACE_MS);
-    }
-  });
-});
-
-const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => {
-  console.log(`TT2 Raid Relay listening on port ${PORT}`);
-});
-
-const WATCHER_APP_TOKEN = sanitizeToken(process.env.WATCHER_APP_TOKEN);
-const WATCHER_PLAYER_TOKEN = sanitizeToken(process.env.WATCHER_PLAYER_TOKEN);
+const WATCHER_APP_TOKEN = sanitizeToken(config.WATCHER_APP_TOKEN);
+const WATCHER_PLAYER_TOKEN = sanitizeToken(config.WATCHER_PLAYER_TOKEN);
 const WATCHER_RECONNECT_DELAY_MS = 8000;
 const WATCHER_MAX_BACKOFF_MS = 60 * 1000;   // 最長 1 分鐘重連一次：遊戲維修結束後要盡快連回去，不然開頭幾分鐘的攻擊會漏抓
 let watcherConsecutiveFailures = 0;
@@ -192,9 +52,9 @@ function watcherNextBackoffMs() {
   return Math.min(delay, WATCHER_MAX_BACKOFF_MS);
 }
 
-const CURRENT_BOSS_STATE_PATH = path.join(__dirname, 'current_boss_state.json');
-const CYCLE_SUMMARIES_PATH = path.join(__dirname, 'cycle_summaries.json');
-const SUBSCRIPTIONS_PATH = path.join(__dirname, 'push_subscriptions.json');
+const CURRENT_BOSS_STATE_PATH = path.join(dataDir, 'current_boss_state.json');
+const CYCLE_SUMMARIES_PATH = path.join(dataDir, 'cycle_summaries.json');
+
 
 function readJsonSafe(filePath, fallback) {
   try {
@@ -225,8 +85,8 @@ function writeJsonSafe(filePath, data) {
    在這次執行期間，重啟就會消失），先求網站能動，設定好之後就會
    自動恢復正常寫入，不用改任何程式碼。
    ══════════════════════════════════════════════════════════ */
-const TURSO_DATABASE_URL = process.env.TURSO_DATABASE_URL || '';
-const TURSO_AUTH_TOKEN = process.env.TURSO_AUTH_TOKEN || '';
+const TURSO_DATABASE_URL = config.TURSO_DATABASE_URL || '';
+const TURSO_AUTH_TOKEN = config.TURSO_AUTH_TOKEN || '';
 const tursoEnabled = Boolean(TURSO_DATABASE_URL);
 if (!tursoEnabled) {
   console.warn('尚未設定 TURSO_DATABASE_URL / TURSO_AUTH_TOKEN，攻擊紀錄暫時只存在記憶體裡（重啟就會消失），設定好環境變數後重新部署即可恢復正常寫入。');
@@ -347,6 +207,7 @@ const dbReady = (async () => {
     )
   `);
 
+  if (id !== 'A') return;
   // 從舊版裝置救回來的歷史攻擊紀錄，不是每一筆都有記到「屬於哪一場」的標記
   // （早期版本沒有穩定記錄這個欄位），沒有標記的攻擊會靠時間去猜屬於哪一場，
   // 這裡把已知的歷史場次起始時間先建好基準點，猜測才不會跑到別場去。
@@ -830,15 +691,15 @@ async function upsertRaidSessionIfNew(startedAt, levelTier) {
    檔案而不是更新既有檔案，也不需要像以前一樣先 GET 查詢 sha，少一次網路
    來回。
    ══════════════════════════════════════════════════════════ */
-const GITHUB_BACKUP_TOKEN = process.env.GITHUB_BACKUP_TOKEN || '';
-const GITHUB_BACKUP_REPO = process.env.GITHUB_BACKUP_REPO || '';
-const GITHUB_BACKUP_DIR = process.env.GITHUB_BACKUP_DIR || 'raid-relay/backups/daily'; // 按日分檔的資料夾（裡面是日期子資料夾，每個子資料夾裝當天的增量小檔案）
-const GITHUB_BACKUP_LEGACY_PATH = process.env.GITHUB_BACKUP_PATH || 'raid-relay/backups/attack-log-latest.json'; // 改版前的舊檔案，只用來相容還原
-const GITHUB_BACKUP_BRANCH = process.env.GITHUB_BACKUP_BRANCH || 'main';
+const GITHUB_BACKUP_TOKEN = config.GITHUB_BACKUP_TOKEN || '';
+const GITHUB_BACKUP_REPO = config.GITHUB_BACKUP_REPO || '';
+const GITHUB_BACKUP_DIR = config.GITHUB_BACKUP_DIR || 'raid-relay/backups/daily'; // 按日分檔的資料夾（裡面是日期子資料夾，每個子資料夾裝當天的增量小檔案）
+const GITHUB_BACKUP_LEGACY_PATH = config.GITHUB_BACKUP_PATH || 'raid-relay/backups/attack-log-latest.json'; // 改版前的舊檔案，只用來相容還原
+const GITHUB_BACKUP_BRANCH = config.GITHUB_BACKUP_BRANCH || 'main';
 // 現在每次備份只傳「這次新增的部分」，負擔非常小、不會隨時間或歷史總筆數
 // 增加而變肥，預設 1 小時一次很安全；不放心可以用環境變數調整成
 // 4 * 60 * 60 * 1000（4 小時）或 8 * 60 * 60 * 1000（8 小時）
-const GITHUB_BACKUP_INTERVAL_MS = Number(process.env.GITHUB_BACKUP_INTERVAL_MS) || 60 * 60 * 1000;
+const GITHUB_BACKUP_INTERVAL_MS = Number(config.GITHUB_BACKUP_INTERVAL_MS) || 60 * 60 * 1000;
 const githubBackupEnabled = Boolean(GITHUB_BACKUP_TOKEN && GITHUB_BACKUP_REPO);
 if (!githubBackupEnabled) {
   console.warn('尚未設定 GITHUB_BACKUP_TOKEN / GITHUB_BACKUP_REPO，攻擊紀錄不會自動備份進 GitHub repo（Turso 資料庫還是照常運作，這只是多一層保險，可以不設定）。');
@@ -1006,13 +867,13 @@ let watcherRaidTitans = [];
 let watcherSpawnSequence = [];
 
 let cycleSummaries = readJsonSafe(CYCLE_SUMMARIES_PATH, []);
-let pushSubscriptions = readJsonSafe(SUBSCRIPTIONS_PATH, []);
+let pushSubscriptions = [];
 
 // 找回孤兒資料：之前短暫跑過「多公會版」時，資料被寫到 watcher_data/default/ 這個
 // 子資料夾裡，回到單一公會版本之後這裡不會再去讀那份資料，先撿回來合併，避免那段
 // 期間記錄到的攻擊紀錄、每輪總結永遠消失
 function recoverOrphanedMultiTenantData() {
-  const orphanDir = path.join(__dirname, 'watcher_data', 'default');
+  const orphanDir = path.join(dataDir, 'watcher_data', 'default');
   if (!fs.existsSync(orphanDir)) return;
 
   // 攻擊紀錄改用 Google 試算表之後採全新記錄模式，不再從這個孤兒資料夾撿回舊的
@@ -1057,7 +918,7 @@ let watcherCurrentRaidStartedAt = null; // 這場突襲的開始時間，用來�
 let watcherCurrentRaidLevel = null; // 這場突襲的等級（畫面顯示成 M-62 這種格式）
 
 function saveCycleSummaries() { writeJsonSafe(CYCLE_SUMMARIES_PATH, cycleSummaries); }
-function savePushSubscriptions() { writeJsonSafe(SUBSCRIPTIONS_PATH, pushSubscriptions); }
+
 function currentBossStateSnapshot() {
   return {
     bossTotal: watcherBossTotal, currentEnemyId: watcherCurrentEnemyId, bossName: watcherBossName,
@@ -1115,12 +976,12 @@ async function restoreBossStateFromDb() {
 }
 restoreBossStateFromDb();
 
-const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY || '';
-const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY || '';
-const VAPID_SUBJECT = process.env.VAPID_SUBJECT || 'mailto:example@example.com';
+const VAPID_PUBLIC_KEY = config.VAPID_PUBLIC_KEY || '';
+const VAPID_PRIVATE_KEY = config.VAPID_PRIVATE_KEY || '';
+const VAPID_SUBJECT = config.VAPID_SUBJECT || 'mailto:example@example.com';
 const pushEnabled = Boolean(VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY);
 if (pushEnabled) {
-  webpush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
+  console.log('Push enabled', id);
 } else {
   console.warn('尚未設定 VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY，推播功能停用。');
 }
@@ -1136,16 +997,13 @@ app.post('/push/subscribe', (req, res) => {
   if (!subscription || !subscription.endpoint || !subscription.keys || !subscription.keys.p256dh || !subscription.keys.auth) {
     return res.status(400).json({ error: 'invalid subscription' });
   }
-  if (!pushSubscriptions.some(s => s.endpoint === subscription.endpoint)) {
-    pushSubscriptions.push(subscription);
-    savePushSubscriptions();
-    console.log(`[push] 新增訂閱，目前共 ${pushSubscriptions.length} 筆`);
-  }
+  pushSubscriptions = pushSubscriptions.filter(s => s.endpoint !== subscription.endpoint);
+  pushSubscriptions.push({ ...subscription, session: req.guildSession });
   res.json({ ok: true, enabled: pushEnabled });
 });
 app.post('/push/unsubscribe', (req, res) => {
   pushSubscriptions = pushSubscriptions.filter(s => s.endpoint !== (req.body || {}).endpoint);
-  savePushSubscriptions();
+
   res.json({ ok: true });
 });
 
@@ -1158,27 +1016,20 @@ async function sendPushToAll(title, body, tag) {
   const payload = JSON.stringify({ title, body, tag });
   // 同時送給所有訂閱者，不要一個一個等——訂閱數一多，前面卡一個慢的
   // 會拖累後面每一個人收到通知的時間
-  const results = await Promise.allSettled(pushSubscriptions.map((sub) => webpush.sendNotification(sub, payload)));
-  const stillValid = [];
-  results.forEach((result, i) => {
-    if (result.status === 'fulfilled') {
-      stillValid.push(pushSubscriptions[i]);
-      return;
+  const vapidDetails = { subject: VAPID_SUBJECT, publicKey: VAPID_PUBLIC_KEY, privateKey: VAPID_PRIVATE_KEY };
+  pushSubscriptions = pushSubscriptions.filter(s => s.session.active());
+  await Promise.all(pushSubscriptions.map(async sub => {
+    try {
+      await webpush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys }, payload, { vapidDetails });
+    } catch (err) {
+      if (PUSH_PERMANENT_FAILURE_CODES.has(err.statusCode))
+        pushSubscriptions = pushSubscriptions.filter(s => s !== sub);
     }
-    const err = result.reason;
-    if (!PUSH_PERMANENT_FAILURE_CODES.has(err && err.statusCode)) {
-      console.error('推播失敗:', err && err.statusCode, err && err.message);
-      stillValid.push(pushSubscriptions[i]);
-    }
-  });
-  if (stillValid.length !== pushSubscriptions.length) {
-    pushSubscriptions = stillValid;
-    savePushSubscriptions();
-  }
+  }));
 }
 
-const LINE_CHANNEL_ACCESS_TOKEN = process.env.LINE_CHANNEL_ACCESS_TOKEN || '';
-const LINE_GROUP_ID = process.env.LINE_GROUP_ID || '';
+const LINE_CHANNEL_ACCESS_TOKEN = config.LINE_CHANNEL_ACCESS_TOKEN || '';
+const LINE_GROUP_ID = config.LINE_GROUP_ID || '';
 // LINE 功能暫時整個關閉（用不到，而且 webhook 沒有簽章驗證，放著開會被冒充呼叫、
 // 白白燒 Claude API 額度）。之後要重新啟用的話，先把下面這行改回
 // Boolean(LINE_CHANNEL_ACCESS_TOKEN && LINE_GROUP_ID)，並且務必先幫 /line/webhook
@@ -1206,7 +1057,7 @@ async function sendLineMessage(text, mentionAll) {
   }
 }
 // ── Claude API：讓官方帳號能用自然語言回答關於這個工具的問題 ──
-const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY || '';
+const ANTHROPIC_API_KEY = config.ANTHROPIC_API_KEY || '';
 const TT2_TOOLKIT_URL = 'https://stevenmusic.github.io/TapTitans2/';
 const claudeEnabled = Boolean(ANTHROPIC_API_KEY);
 if (!claudeEnabled) {
@@ -1554,7 +1405,7 @@ async function backfillClanMemberEvents() {
       try { await saveClanMemberEvent(row.event, JSON.parse(row.data || 'null'), Number(row.captured_at)); } catch (e) {}
     }
     // 這個功能上線前就被踢、事件沒存到的人，直接補一筆
-    await saveClanMemberEvent('kick', { player: { player_code: 'm6xbddy', name: 'Import' } }, Date.parse('2026-10-31T03:30:00Z'));
+    if (id === 'A') await saveClanMemberEvent('kick', { player: { player_code: 'm6xbddy', name: 'Import' } }, Date.parse('2026-10-31T03:30:00Z'));
   } catch (e) {
     console.error('補成員異動失敗:', e && e.message ? e.message : e);
   }
@@ -1688,6 +1539,14 @@ function clanDataStart() {   // 背景側錄連上 /raid 之後才查（官方�
 }
 
 function watcherSubscribe() {
+  const source = watcherSocket;
+  function retry() {
+    if (source !== watcherSocket || !source.connected) return;
+    broadcast('raid:connect_error', { message: '訂閱失敗' });
+    setTimeout(() => {
+      if (source === watcherSocket && source.connected && !subscribed) watcherSubscribe();
+    }, 60000);
+  }
   fetch(`${RAID_REST_BASE}/raid/subscribe`, {
     method: 'POST',
     headers: { 'API-Authenticate': WATCHER_APP_TOKEN, 'Content-Type': 'application/json' },
@@ -1696,18 +1555,21 @@ function watcherSubscribe() {
     const text = await resp.text();
     let parsed = null;
     try { parsed = JSON.parse(text); } catch (e) { /* ignore */ }
-    if (!resp.ok || (parsed && parsed._error) || (parsed && parsed.ok && parsed.ok.length === 0)) {
-      console.error(`[watcher] 訂閱失敗：${text}`);
+    if (source !== watcherSocket || !source.connected) return;
+    if (!parsed || parsed.refused?.length || !resp.ok || (parsed && parsed._error) || (parsed && parsed.ok && parsed.ok.length === 0)) {
+      console.error('[watcher] 訂閱失敗', id, resp.status);
+      retry();
     } else {
-      console.log(`[watcher] 訂閱成功：${text}`);
+      subscribed = true;
+      broadcast('raid:connect');
     }
-    watcherDebug.lastSubscribe = { at: new Date().toISOString(), status: resp.status, body: text.slice(0, 500) };
+    watcherDebug.lastSubscribe = { at: new Date().toISOString(), status: resp.status, subscribed };
     // 官方訂閱回傳的公會成員名單（目前真的在公會的人），記在記憶體給 /clan-members 用
     try {
       const clan = parsed && Array.isArray(parsed.ok) && parsed.ok[0];
       if (clan && Array.isArray(clan.member_list) && clan.member_list.length) clanMembersNow = { at: Date.now(), members: clan.member_list.map(m => ({ name: m.name, playerCode: m.player_code })) };
     } catch (e) {}
-  }).catch((e) => console.error('[watcher] 訂閱請求失敗:', e));
+  }).catch(() => retry());
 }
 
 // 下一場的預告：上一場打完、下一場還沒開打時，官方會送來下一場的資料（有 start_at、沒有 raid_started_at）。
@@ -1989,6 +1851,7 @@ function startWatcher() {
     return;
   }
 
+  subscribed = false;
   clearTimeout(watcherReconnectTimer);
   if (watcherSocket) {
     watcherSocket.removeAllListeners();
@@ -1997,6 +1860,7 @@ function startWatcher() {
   }
 
   watcherSocket = ioClient('https://tt2-public.gamehivegames.com/raid', {
+    forceNew: true,
     path: '/api/socket.io',
     transports: ['websocket'],
     extraHeaders: { 'API-Authenticate': WATCHER_APP_TOKEN },
@@ -2019,6 +1883,8 @@ function startWatcher() {
     watcherReconnectTimer = setTimeout(startWatcher, delay);
   });
   watcherSocket.on('disconnect', () => {
+    subscribed = false;
+    broadcast('raid:disconnect');
     console.log('[watcher] 斷線，準備重連');
     watcherDebug.lastDisconnect = new Date().toISOString();
     watcherConsecutiveFailures++;
@@ -2048,6 +1914,7 @@ function startWatcher() {
   // 不管官方送來什麼事件都記一筆，找出加成到底放在哪個事件（名稱不在上面清單裡的也存原始內容）
   const knownEvents = new Set(['sub_start', 'start', 'sub_cycle', 'cycle_reset', 'attack']);
   watcherSocket.onAny((eventName, payload) => {
+    if (FORWARD_EVENTS.includes(eventName)) broadcast('raid:' + eventName, payload);
     watcherDebug.eventCounts[eventName] = (watcherDebug.eventCounts[eventName] || 0) + 1;
     watcherDebug.lastEvents.unshift({ at: new Date().toISOString(), event: eventName, keys: payload && typeof payload === 'object' ? Object.keys(payload) : typeof payload });
     watcherDebug.lastEvents.length = Math.min(watcherDebug.lastEvents.length, 30);
@@ -2192,7 +2059,7 @@ app.get('/deck-scenarios', async (req, res) => {
   res.json({ scenarios: deckScenarios });
 });
 
-const SCENARIO_ADMIN_KEY = process.env.SCENARIO_ADMIN_KEY || '';
+const SCENARIO_ADMIN_KEY = config.SCENARIO_ADMIN_KEY || '';
 // 檢查一個情境的格式，整理成只留需要的欄位；格式不對回傳 null
 function cleanDeckScenario(s) {
   const n = (x) => Number.isInteger(x) && x >= 0 && x <= 8;
@@ -2608,7 +2475,7 @@ app.get('/disk-usage', (req, res) => {
   const targets = ['current_boss_state.json', 'cycle_summaries.json', 'push_subscriptions.json', 'watcher_data', 'node_modules', '.git', '.'];
   const result = {};
   targets.forEach((name) => {
-    const full = path.join(__dirname, name);
+    const full = path.join(dataDir, name);
     try {
       result[name] = fs.existsSync(full) ? dirSizeBytes(full) : null; // null = 這個檔案/資料夾不存在
     } catch (e) {
@@ -2861,7 +2728,7 @@ app.get('/raid-morale-debug', safeRoute(async (req, res) => {
 
 app.get('/watcher-debug', (req, res) => {
   res.json({
-    serverCommit: (process.env.RENDER_GIT_COMMIT || 'unknown').slice(0, 7),
+    serverCommit: (config.RENDER_GIT_COMMIT || 'unknown').slice(0, 7),
     connected: !!(watcherSocket && watcherSocket.connected),
     tokensConfigured: !!(WATCHER_APP_TOKEN && WATCHER_PLAYER_TOKEN),
     consecutiveFailures: watcherConsecutiveFailures,
@@ -2876,7 +2743,7 @@ app.get('/raid-event-samples', safeRoute(async (req, res) => {
   const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 10, 1), 50);
   const result = await db.execute({ sql: 'SELECT started_at, event, captured_at, data FROM raid_event_samples ORDER BY captured_at DESC LIMIT ?', args: [limit] });
   res.json({
-    serverCommit: (process.env.RENDER_GIT_COMMIT || 'unknown').slice(0, 7), // Render 部署的版本，確認是不是最新版
+    serverCommit: (config.RENDER_GIT_COMMIT || 'unknown').slice(0, 7), // Render 部署的版本，確認是不是最新版
     samples: result.rows.map(r => ({ startedAt: r.started_at, event: r.event, capturedAt: r.captured_at, data: JSON.parse(r.data || 'null') }))
   });
 }));
@@ -2915,3 +2782,33 @@ async function simExpBackfill() {
   } catch (e) { console.error('[simexp] 補算失敗:', e && e.message ? e.message : e); }
 }
 setTimeout(simExpBackfill, 90 * 1000);
+
+const history = id === 'A' ? {
+  levels: { '2026-11-12T02:30:20Z': 46 },
+  buffs: [
+    { startedAt: '2026-10-24T02:30:00Z', buffType: 'timeBoost' }, // M-37 時間增益
+    { startedAt: '2026-10-15T14:30:00Z', buffType: 'burstDamage' }, // M-22 爆裂傷害
+    { startedAt: '2026-10-07T15:30:00Z', buffType: 'burstChance' }, // M-14 爆裂機會
+    // 以下依 GameHive 每週 raid seed（該週該關卡的 area_buffs）補上
+    { startedAt: '2026-09-30T14:40:10Z', buffType: 'burstDamage' }, // M-50 爆裂傷害
+    { startedAt: '2026-09-22T14:30:17Z', buffType: 'burstDamage' }, // M-44 爆裂傷害
+    { startedAt: '2026-09-20T14:35:30Z', buffType: 'timeBoost' }, // M-41 時間增益
+    { startedAt: '2026-09-17T02:30:59Z', buffType: 'timeBoost' }, // M-100 時間增益
+    { startedAt: '2026-09-13T14:40:10Z', buffType: 'afflictionChance' }, // M-99 苦痛機會
+    { startedAt: '2026-09-10T02:30:11Z', buffType: 'burstChance' }, // M-98 爆裂機會
+    { startedAt: '2026-09-06T14:40:10Z', buffType: 'afflictionDamage' }, // M-97 苦痛傷害
+    { startedAt: '2026-09-02T15:40:09Z', buffType: 'allDamage' }, // M-96 全突襲傷害
+    { startedAt: '2026-08-30T14:30:12Z', buffType: 'afflictionChance' }, // M-95 苦痛機會
+    { startedAt: '2026-08-26T15:31:40Z', buffType: 'burstDamage' }, // M-94 爆裂傷害
+    { startedAt: '2026-08-23T14:30:11Z', buffType: 'afflictionDamage' } // M-93 苦痛傷害
+  ]
+} : {};
+return { app, connect, history };
+}
+
+if (require.main === module) {
+  const guilds = configurations(process.env);
+  for (const guild of guilds) Object.assign(guild, createGuild(guild));
+  gateway(guilds).listen(process.env.PORT || 3000, () => console.log('TT2 relay ready'));
+}
+module.exports = { createGuild };

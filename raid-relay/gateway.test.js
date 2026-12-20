@@ -1,0 +1,60 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const { io } = require('socket.io-client');
+const { gateway, configurations } = require('./gateway');
+
+test('rejects shared credentials or storage', () => {
+  const env = { GUILD_A_PASSWORD: 'test-password-A', GUILD_B_PASSWORD: 'test-password-B' };
+  for (const prefix of ['', 'B_']) {
+    env[prefix+'TURSO_DATABASE_URL'] = 'libsql://example.turso.io';
+    env[prefix+'TURSO_AUTH_TOKEN'] = 'test';
+    env[prefix+'WATCHER_APP_TOKEN'] = 'app';
+    env[prefix+'WATCHER_PLAYER_TOKEN'] = 'player';
+  }
+  assert.throws(() => configurations(env));
+  env.B_WATCHER_PLAYER_TOKEN = 'player2';
+  assert.throws(() => configurations(env));
+  env.B_TURSO_DATABASE_URL = 'libsql://example2.turso.io';
+  assert.equal(configurations(env).length, 2);
+  env.GUILD_B_PASSWORD = env.GUILD_A_PASSWORD;
+  assert.throws(() => configurations(env));
+});
+
+test('guild selection is server-side for HTTP and sockets', { timeout: 8000 }, async t => {
+  const guilds = ['A','B'].map(id => ({
+    id, password: 'test-password-' + id,
+    app: (req, res) => res.send(id),
+    connect: socket => socket.emit('guild', id)
+  }));
+  const server = gateway(guilds).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const sockets = [];
+  t.after(() => { sockets.forEach(s => s.close()); server.close(); });
+  function socket(token) {
+    const s = io(url, { transports: ['websocket'], auth: { token, guild:'A' }, reconnection:false });
+    sockets.push(s);
+    return s;
+  }
+  const login = password => fetch(url + '/auth/login', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ password })
+  });
+  assert.equal((await login('wrong')).status, 401);
+  assert.equal((await fetch(url+'/full-attack-log')).status, 401);
+  assert.equal((await fetch(url+'/kv/demo',{method:'POST'})).status, 401);
+  await once(socket('invalid'), 'connect_error');
+  for (const { id, password } of guilds) {
+    const { token } = await (await login(password)).json();
+    const headers = { Authorization:'Bearer '+token };
+    assert.equal(await (await fetch(url+'/current-boss-status?guild=A',{ headers })).text(), id);
+    const s = socket(token);
+    assert.deepEqual(await once(s,'guild'),[id]);
+    const disconnected = once(s,'disconnect');
+    assert.equal((await fetch(url+'/auth/logout',{headers,method:'POST'})).status,204);
+    await disconnected;
+    assert.equal((await fetch(url+'/auth/session',{headers})).status,401);
+  }
+  for (let i=0;i<9;i++) await login('bad');
+  assert.equal((await login('bad')).status,429);
+});

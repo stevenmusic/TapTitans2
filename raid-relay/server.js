@@ -2205,7 +2205,11 @@ app.get('/attacks-since', (req, res) => {
   const attacks = [];
   attacksByDedupKey.forEach((a) => { if (a.ts > since) attacks.push(a); });
   attacks.sort((x, y) => x.ts - y.ts);
-  res.json({ attacks: attacks.slice(0, 3000), now: Date.now() });
+  // 補漏只要識別碼，避免每台裝置反覆下載同一批卡片與部位明細。
+  if (req.query.keys === '1') return res.json({ keys: attacks.map(attackDedupKey) });
+  const page = attacks.slice(0, 3000);
+  if (req.query.stable === '1') return res.json({ attacks: page });
+  res.json({ attacks: page, now: Date.now() });
 });
 
 app.get('/current-boss-status', (req, res) => {

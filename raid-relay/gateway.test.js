@@ -61,3 +61,28 @@ test('guild selection is server-side for HTTP and sockets', { timeout: 8000 }, a
   for (let i=0;i<9;i++) await login('bad');
   assert.equal((await login('bad')).status,429);
 });
+
+test('private JSON is compressed and revalidated only after authentication', async t => {
+  const payload = { data: 'sample '.repeat(1000) };
+  const server = gateway([{ id: 'A', password: 'test-password-A',
+    app: (req, res) => res.json(payload) }]).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const { token } = await (await fetch(url + '/auth/login', { method: 'POST',
+    headers: {'Content-Type':'application/json'}, body: JSON.stringify({ password:'test-password-A' }) })).json();
+  const headers = { Authorization: 'Bearer ' + token, 'Accept-Encoding': 'gzip' };
+  const r = await fetch(url + '/clan-data', { headers });
+  assert.equal(r.headers.get('content-encoding'), 'gzip');
+  assert.match(r.headers.get('vary'), /Authorization/i);
+  assert.match(r.headers.get('cache-control'), /private, no-cache, must-revalidate/);
+  assert.deepEqual(await r.json(), payload);
+  headers['If-None-Match'] = r.headers.get('etag');
+  headers['Cache-Control'] = 'max-age=0'; // Model browser revalidation, not a forced reload.
+  const read = () => fetch(url + '/clan-data', { headers, cache: 'default' });
+  assert.equal((await read()).status, 304);
+  payload.data = 'updated';
+  assert.deepEqual(await (await read()).json(), payload);
+  await fetch(url+'/auth/logout', { method:'POST', headers });
+  assert.equal((await read()).status, 401);
+});

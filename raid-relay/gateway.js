@@ -58,7 +58,7 @@ function gateway(guilds) {
   timer.unref();
   server.on('close', () => clearInterval(timer));
   app.set('trust proxy', 1);
-  app.use(require('cors')());
+  app.use(require('cors')({ maxAge: 600 }));
   app.use((req, res, next) => { res.set('Cache-Control', 'private, no-store'); next(); });
   app.get('/', (_, res) => res.send('TT2 Raid Relay is running.'));
   app.post('/auth/login', express.json({ limit: '2kb' }), (req, res) => {
@@ -86,6 +86,8 @@ function gateway(guilds) {
   });
   app.get('/auth/session', (req, res) => res.json({ guild: req.guildSession.guild.id, history: req.guildSession.guild.history, expires: req.guildSession.expires }));
   app.post('/auth/logout', (req, res) => { req.logout(); res.sendStatus(204); });
+  app.use(require('./traffic'));
+  app.use(require('compression')({ threshold: 512, level: 4 }));
   app.use((req, res) => req.guildSession.guild.app(req, res));
   io.use((socket, next) => {
     const session = lookup(socket.handshake.auth?.token);

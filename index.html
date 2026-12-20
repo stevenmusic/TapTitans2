@@ -6560,9 +6560,11 @@
             const relayUrl = RAID_DEFAULT_RELAY_URL;
             try {
                 const since = Math.min(...due.map(x => x.at)) - 10 * 60000;
-                const r = await fetch(`${relayUrl}/attacks-since?ts=${since}`, { cache: 'no-store' });
+                const r = await fetch(`${relayUrl}/attacks-since?ts=${since}&keys=1`);
                 if (!r.ok) throw new Error('HTTP ' + r.status);
-                const have = new Set(((await r.json()).attacks || []).map(a => `${a.attackDatetime || a.ts}_${a.player}`));
+                const data = await r.json();
+                if (!Array.isArray(data.keys) && !Array.isArray(data.attacks)) throw Error('Invalid verification response');
+                const have = new Set(data.keys || data.attacks.map(a => `${a.attackDatetime || a.ts}_${a.player}`));
                 const missing = due.filter(x => !have.has(`${x.entry.attackDatetime}_${x.entry.player}`)).map(x => x.entry);
                 if (missing.length) {
                     await fetch(`${relayUrl}/full-attack-log/import`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ attacks: missing }) });
@@ -6589,7 +6591,7 @@
             try {
                 const relayUrl = RAID_DEFAULT_RELAY_URL;
                 const since = Math.max(...serverAttackLogCache.map(a => Number(a.ts) || 0)) - 10 * 60000;
-                const r = await fetch(`${relayUrl}/attacks-since?ts=${since}`, { cache: 'no-store' });
+                const r = await fetch(`${relayUrl}/attacks-since?ts=${since}&stable=1`);
                 if (!r.ok) return;
                 const have = new Set(serverAttackLogCache.map(e => `${e.attackDatetime || e.ts}_${e.player}`));
                 const fresh = ((await r.json()).attacks || []).filter(a => a && a.raidStartedAt === latestSession.startedAt && !have.has(`${a.attackDatetime || a.ts}_${a.player}`));
@@ -19032,7 +19034,7 @@
         // 後者會把整場攻擊紀錄（可能上千筆、每筆帶卡片明細）整包傳輸，Render 免費方案
         // 一個月只有 5GB 流量，背景每 30 秒對每個開著網頁的人都傳一次整場資料，很快就會
         // 把額度用完、帳號被停用（這件事已經真實發生過一次）。
-        const RAID_LOG_SYNC_INTERVAL_MS = 30000; // 每 30 秒同步一次（只是輕量資料，拉長也沒差）
+        const RAID_LOG_SYNC_INTERVAL_MS = 120000; // 即時事件由 Socket 接收，每兩分鐘額外核對一次
         let raidLogSyncTimer = null;
 
         function startRaidLogAutoSync(relayUrl) {

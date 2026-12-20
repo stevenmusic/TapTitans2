@@ -64,7 +64,7 @@ const guildAuth = (() => {
     if (!(await ready)) return new Response(null, { status: 401 });
     const h = new Headers(init?.headers || input.headers);
     h.set('Authorization', headers.Authorization);
-    const r = await nativeFetch(input, { ...init, headers: h, redirect: 'error', cache: 'no-store' });
+    const r = await nativeFetch(input, { ...init, headers: h, redirect: 'error', cache: init?.cache || 'default' });
     if (r.status === 401 && !(await nativeFetch(origin + '/auth/session', { headers })).ok) reset();
     return r;
   };

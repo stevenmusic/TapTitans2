@@ -7344,7 +7344,7 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_VER = 126;
+        const RAID_RECO_VER = 127;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -9189,10 +9189,10 @@
            所以只選一個部位時，一刀同時打好幾個部位的牌組不會符合。
 
            右邊直接顯示這組牌組的攻擊紀錄實際「一刀打到哪些部位」（打法），不用模糊的說法：
-           ・一個部位：頭部　　・兩個以上部位：頭部＋左腳（一刀同時打到）
+           ・一個部位：頭部　　・兩個以上部位：頭部＋肚子（一刀同時打到）
            ・多部位≥6：一刀同時打到 6 個以上部位
            ・任一單部位：一半以上的刀只打單一部位，而且歷史上單打過 5 個以上不同的部位
-           只列符合目前目標的打法，標籤盡量合併：頭部、肚子＝分別單打；頭部＋左腳＝一刀同時打。
+           只列符合目前目標的打法，標籤盡量合併：頭部、肚子＝分別單打；頭部＋肚子＝一刀同時打。
            ══════════════════════════════════════════════════════════ */
         let deckSubtab = 'topdecks';
         const byPartTop = 15;               // 固定統計每場總傷前 15 名（前幾名的牌組差別不大，不用讓使用者選）
@@ -11472,6 +11472,17 @@
                 r.targets = pick.map(asTarget); r.partLabel = '';
             });
         }
+        // 補部位或依剩血排序後，不能把隔開的部位標成同一刀。
+        picked.forEach(r => {
+            const parts = (r.targets || []).map(t => t.part);
+            if (raidPartsConnected(parts)) return;
+            const group = raidLargestConnectedGroup(parts);
+            r.targets = group.map(asTarget);
+            r.allParts = false;
+            r.focus = 0;
+            r.hideParts = false;
+            r.partLabel = '';
+        });
         // 最後統一檢查：列出的部位已經涵蓋所有能打的部位（扣掉禁打、骨架，2 個以上）＝全部位，不一個一個列名稱；
         // 寫數量的牌組（Focus Three／Four、淨化爆裂＋暴食蜂擁…）照舊寫「N部位」
         picked.forEach(r => {
@@ -12744,7 +12755,7 @@
             raidRecoServerLast.why = '';
             if (!raidClanData) { await raidLoadClanData().catch(() => null); for (let i = 0; i < 40 && !raidClanData && raidClanDataLoading; i++) await new Promise(res => setTimeout(res, 300)); }
             const k0 = raidRecoRunKey(r); if (!k0) { raidRecoServerLast.why = raidClanData ? '沒有帳號代碼（或水晶模擬中）' : '帳號資料沒載到'; return null; }
-            const vers = [0, 1, 2, 3, 4, 5].map(d => RAID_RECO_VER - d), keys = vers.map(v => k0.replace(`recorun_v${RAID_RECO_VER}_`, `recorun_v${v}_`));
+            const vers = [0, 1, 2, 3, 4, 5].map(d => RAID_RECO_VER - d).filter(v => v >= 127), keys = vers.map(v => k0.replace(`recorun_v${RAID_RECO_VER}_`, `recorun_v${v}_`));
             let got = await kvGetMany(keys, true);
             if (got === null) { await new Promise(res => setTimeout(res, 1500)); got = await kvGetMany(keys, true); }   // 連線失敗：等一下再試一次
             if (got === null) { raidRecoServerLast.why = '伺服器連不上'; return null; }
@@ -12913,7 +12924,7 @@
             const { hitParts } = raidSimPartFns(scene);
             const own = Object.keys(me.lv).filter(c => me.lv[c] > 0 && !used.has(c) && !RAID_SIM_EXCLUDE.has(c) && raidCardImage(c)).sort((a, b) => me.lv[b] - me.lv[a]).slice(0, 20), items = [], usesB = raidDeckUsesMap();   // 等級前 20 高的卡（31 張全試約 4500 組、慢 4 倍，最強的組合幾乎都在前 20 張）
             for (let a = 0; a < own.length; a++) for (let b = a + 1; b < own.length; b++) for (let c = b + 1; c < own.length; c++) { const cards = [own[a], own[b], own[c]]; if (raidSimDeckBanned(cards) || !raidDeckRecorded(cards, usesB)) continue; const hp = hitParts(cards); if (!hp.length) continue;
-                const plans = hp.map(x => ({ tg: [x], label: '' })); if (hp.length > 1 && raidPartsConnected(hp, env.board)) plans.push({ tg: hp, label: '' }); items.push({ cards, plans }); }
+                const plans = hp.map(x => ({ tg: [x], label: '' })); if (hp.length > 1 && raidPartsConnected(hp)) plans.push({ tg: hp, label: '' }); items.push({ cards, plans }); }
             if (!items.length) return null;
             const pool = (await raidSimEvalPool(P, env, me, items, 1, null, Math.max(k, 12))).filter(o => o.final).sort((a, b) => b.avg - a.avg);
             return pool.slice(0, k).map(o => o.cards);
@@ -15802,34 +15813,62 @@
         // 只能打單一部位的卡（圖騰之力）：有這張卡的牌組只考慮單打一個部位的打法
         const RAID_SIM_SINGLE = new Set(['TotemFairySkill']);
         // 打幾個部位傷害最高要實際試：除了單一部位、頭肚、頭肚以外、全部，再補「剩血最多的前 k 個部位」（k＝2～全部−1），部位數卡在中間的最佳打法才不會漏掉
-        //   （部位不需要相連：一刀可以打任何部位組合）
         /* 一起打的部位要連在一起（點的時候要連貫）：頭－肚、肚－左右肩、肩－同側的手、肚－左右腳、兩腳相連。
            例：頭＋右腳中間隔著肚，沒辦法一起打（卡片限定頭腳時，原本「全部位」扣掉肚會變成頭＋腳） */
         const RAID_PART_ADJ = { Head: ['ChestUpper'], ChestUpper: ['Head', 'ArmUpperLeft', 'ArmUpperRight', 'LegUpperLeft', 'LegUpperRight', 'HandLeft', 'HandRight'], ArmUpperLeft: ['ChestUpper', 'HandLeft'], ArmUpperRight: ['ChestUpper', 'HandRight'], HandLeft: ['ArmUpperLeft', 'ChestUpper'], HandRight: ['ArmUpperRight', 'ChestUpper'], LegUpperLeft: ['ChestUpper', 'LegUpperRight'], LegUpperRight: ['ChestUpper', 'LegUpperLeft'] };
-        /* 手跟肚子直接相連：肩膀還有血、不打肩膀，手＋肚照樣連貫（使用者 12/14 確認）。
-           中間隔著的部位如果打不到（骨架、禁打），手指滑過去不影響，算連在一起（例：Jukk 禁頭、肚子已經是骨架，四肢六個部位照樣一起打——實際攻擊紀錄就是這樣打的）；
-           隔著的是還能打的部位（盔甲、肉體）才算斷開（例：碎顱只打頭腳，肚子還有肉體時頭＋腳不能一起打）。board 沒給就用現在的盤面 */
-        function raidLiveBoard() { const b = {}, ban = raidBannedParts || []; Object.entries((raidState && raidState.parts) || {}).forEach(([k, x]) => { b[k] = { layer: ban.includes(k) ? 'banned' : (x.armor > 0 ? 'armor' : x.body > 0 ? 'body' : 'skeleton') }; }); return b; }
-        function raidPartsConnected(tg, board) { if (!tg || tg.length <= 1) return true; const B = board || raidLiveBoard(), pass = (k) => !(B[k] && (B[k].layer === 'armor' || B[k].layer === 'body'));
-            const set = new Set(tg), seen = new Set([tg[0]]), st = [tg[0]];
-            while (st.length) { const k = st.pop(); (RAID_PART_ADJ[k] || []).forEach(x => { if (!seen.has(x) && (set.has(x) || pass(x))) { seen.add(x); st.push(x); } }); }
-            return tg.every(k => seen.has(k)); }
+        // A、B 同一刀只能經過選中的部位。骨架、禁打及未知部位都不能當作橋樑。
+        function raidPartsConnected(tg) {
+            if (!tg || tg.length <= 1) return true;
+            const pending = new Set(tg);
+            const stack = [tg[0]];
+            pending.delete(tg[0]);
+            while (stack.length) {
+                for (const next of RAID_PART_ADJ[stack.pop()] || []) {
+                    if (pending.delete(next)) stack.push(next);
+                }
+            }
+            return pending.size === 0;
+        }
+        // 保留最多原選定部位，數量相同時保留原本排序較前的組合。
+        function raidLargestConnectedGroup(parts) {
+            const remaining = new Set(parts);
+            let best = [];
+            while (remaining.size) {
+                const group = [remaining.values().next().value];
+                remaining.delete(group[0]);
+                for (const part of group) {
+                    for (const next of RAID_PART_ADJ[part] || []) {
+                        if (remaining.delete(next)) group.push(next);
+                    }
+                }
+                if (group.length > best.length) best = group;
+            }
+            return parts.filter(k => best.includes(k));
+        }
         /* 補打法：照剩血多到少取前 2、3…個部位一起打。原本關著（算比較久），只試單打、頭肚、四肢、全部位：
            追風 鏡子力＋冷酷之影＋萬花筒 打 2～3 部位 模擬 678M、實際 663M，只有單打肚 518M 的打法被試到，推薦改給 573M 的組合 */
         const RAID_KPLANS_ON = true, RAID_SIM_RUNNER_UP = 0.05;
         function raidSimPlansFor(cards, a, b) {
-            let plans, board; if (Array.isArray(a)) { plans = a; board = b; } else { board = a; plans = b; }   // (cards, plans) 或 (cards, board, plans)
-            plans = (plans || []).filter(p => raidPartsConnected(p.tg, board));
+            let plans = Array.isArray(a) ? a : b;   // (cards, plans) 或 (cards, board, plans)
+            plans = (plans || []).filter(p => raidPartsConnected(p.tg));
             if (cards.some(c => RAID_SIM_SINGLE.has(c))) return plans.filter(p => p.tg.length === 1);
             const out = plans.slice(), has = new Set(plans.map(p => p.tg.slice().sort().join()));
             const uni = [...new Set(plans.flatMap(p => p.tg))]; if (uni.length < 3 || !RAID_KPLANS_ON || window.RAID_KPLANS_OFF) return out;   // 補打法會增加計算時間：預設關閉（只給比對用）
             const P = (raidState && raidState.parts) || {}, hp = (k) => Math.max(0, Number((P[k] || {}).armor) || 0) + Math.max(0, Number((P[k] || {}).body) || 0);
             const withCap = plans.some(p => p.cap != null), capPer = {}; plans.forEach(p => { if (p.tg.length === 1 && p.cap != null) capPer[p.tg[0]] = p.cap; });
+            // 碎顱等限定頭腳的牌，排除頭＋雙腳後，仍可單獨試雙腳。
+            const legs = ['LegUpperLeft', 'LegUpperRight'];
+            if (legs.every(k => uni.includes(k)) && !has.has(legs.join())) {
+                const pair = { tg: legs, label: '' };
+                if (withCap) pair.cap = legs.reduce((sum, k) => sum + (capPer[k] ?? hp(k)), 0);
+                out.push(pair);
+                has.add(legs.join());
+            }
             const ord = uni.slice().sort((a, b) => (capPer[b] ?? hp(b)) - (capPer[a] ?? hp(a)));
-            /* 一次加一個部位：挑加進來之後部位還連得起來的、剩血最多的（例：右肩快打完不打，右手就接不上身體，不能跳過右肩打右手） */
+            /* 一次加一個部位：挑加進來之後部位還連得起來的、剩血最多的 */
             const tg = [ord[0]];
             while (tg.length < ord.length - 1) {
-                const nx = ord.find(x => !tg.includes(x) && raidPartsConnected(tg.concat([x]), board)); if (!nx) break; tg.push(nx);
+                const nx = ord.find(x => !tg.includes(x) && raidPartsConnected(tg.concat([x]))); if (!nx) break; tg.push(nx);
                 const key = tg.slice().sort().join(); if (has.has(key)) continue; has.add(key);
                 const pl = { tg: tg.slice(), label: '' }; if (withCap) pl.cap = tg.reduce((t, x) => t + (capPer[x] ?? hp(x)), 0); out.push(pl); }
             return out;
@@ -16476,6 +16515,12 @@
         // 第一段：所有候選牌組快速篩一次、前段的精算 200 次，回傳每組的傷害表（同一人同一個部位狀態可以重複用）
         const RAID_SIM_MID_ON = false, RAID_SIM_MID_RUNS = 30;   /* 關：30 次排名會讓挑出的組合跟 100 次不同（合計差約 1%） */   // 排名用：前幾十組先各跑 30 次排名，挑中的組再補跑 100 次（顯示的應打一樣是 100 次、種子 1000 起）
         async function raidSimEvalPool(P, env, me, all, n, progress, topN, lite, mid) { mid = mid && RAID_SIM_MID_ON;   // lite：配卡用的輕量版（模擬次數約減半，只是打分數不用那麼精準）
+            // 晨星等特殊打法可略過 raidSimPlansFor，進入模擬前統一檢查。
+            all = all.map(item => {
+                const plans = item.plans.filter(p => p.tg.length && raidPartsConnected(p.tg));
+                return plans.length === item.plans.length ? item : { ...item, plans };
+            }).filter(item => item.plans.length);
+            if (!all.length) return [];
             // 多核心平行算（Web Worker）；不支援或出錯就照原本一組一組在主畫面算，結果一樣
             /* 收斂打法（無損）：模擬器只看部位類型（頭／肚／手臂含手／腳）、層別、詛咒，同一組種子。兩種打法的部位逐一同類（順序也一樣），
                就是盤面上互換兩個一模一樣的部位，模擬結果相同，只算一次；剩血少（hpSim，照實際破甲）的部位照名字單獨算。

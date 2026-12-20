@@ -4625,6 +4625,7 @@
         /* ── DOMContentLoaded ── */
         window.addEventListener('DOMContentLoaded', async () => {
             await guildAuth.ready;
+            CARD_USAGE_TRACKED = document.documentElement.dataset.guild === 'B' ? CARD_USAGE_B : CARD_USAGE_A;
             setupCrystalZoneClear();
             window.scrollTo(0, 0);
             restoreState();
@@ -6971,39 +6972,28 @@
         }
 
         /* ══════════════════════════════════════════════════════════
-           卡片使用檢查：從中繼伺服器的 /full-attack-log 抓完整攻擊紀錄，
-           以「使用者自行填入的突襲開始時間」為基準，每 12 小時算一輪，
-           列出每一輪裡出刀時沒有帶「瘋狂無效」「鏡子力」的人（只列名字）。
-           不偵測輪次有沒有打完，指定時間內沒用到就列出來。
+           卡片使用檢查依登入公會選擇卡片，按場次開始時間每 12 小時統計。
            ══════════════════════════════════════════════════════════ */
         const CARD_USAGE_START_KEY = 'tt2_card_usage_raid_start';
         const CARD_USAGE_ROUND_MS = 12 * 3600 * 1000; // 一輪 12 小時
 
-        const CARD_USAGE_TRACKED = [
-            { id: 'CrushingVoid', zh: '瘋狂無效', en: 'Insanity Void', emoji: '🟣' },
-            { id: 'MirrorForce',  zh: '鏡子力',   en: 'Mirror Force',  emoji: '🪞' }
+        const voidUsageCard = { id: 'CrushingVoid', zh: '瘋狂無效', en: 'Insanity Void', emoji: '🟣' };
+        const CARD_USAGE_A = [
+            voidUsageCard,
+            { id: 'MirrorForce', zh: '鏡子力', en: 'Mirror Force', emoji: '🪞' }
         ];
+        const CARD_USAGE_B = [
+            voidUsageCard,
+            { id: 'TeamTactics', zh: '團隊戰術', en: 'Team Tactics', emoji: '🤝' },
+            { id: 'FinisherAttack', zh: '凱旋行軍', en: 'Victory March', emoji: '🏆' },
+            { id: 'BarbedMorningstar', zh: '帶刺的晨星', en: 'Barbed Morningstar', emoji: '🌟' }
+        ];
+        let CARD_USAGE_TRACKED = CARD_USAGE_A;
 
-        // 卡片圖片：從 cards.js 的 PRESET_CARDS 裡用檔名比對
-        // （瘋狂無效 = IMG_0093、鏡子力 = IMG_0069）
-        const CARD_USAGE_IMG_PATTERNS = {
-            CrushingVoid: /IMG[_-]?0093|crush|void|insanity|瘋狂|無效/i,
-            MirrorForce: /IMG[_-]?0069|mirror|鏡子|镜子/i
-        };
         function cardUsageImgSrc(apiId) {
-            if (typeof PRESET_CARDS !== 'undefined' && Array.isArray(PRESET_CARDS)) {
-                const re = CARD_USAGE_IMG_PATTERNS[apiId];
-                if (re) {
-                    const hit = PRESET_CARDS.find(src => typeof src === 'string' && re.test(decodeURIComponent(src)));
-                    if (hit) return hit;
-                }
-            }
-            return null;
+            return RAID_CARD_IMAGE[apiId] || null;
         }
 
-        /* 面板標題跟選單按鈕改用「卡片圖示 & 卡片圖示 使用」顯示：
-           圖片從 cards.js 找（跟名單區同一套 cardUsageImgSrc），
-           找不到圖時退回用 emoji 🟣🪞，語言切換時會重新套一次 */
         function cardUsageIconHtml(tc, size) {
             const img = cardUsageImgSrc(tc.id);
             const label = escapeHtml(currentLang === 'en' ? tc.en : tc.zh);
@@ -7014,10 +7004,15 @@
         function applyCardUsageIconTitles() {
             if (typeof CARD_USAGE_TRACKED === 'undefined') return;
             const suffix = (currentLang === 'en') ? ' Usage' : ' 使用';
-            const build = (size, withSuffix = true) =>
-                `${cardUsageIconHtml(CARD_USAGE_TRACKED[0], size)}<span style="margin:0 3px;">&</span>${cardUsageIconHtml(CARD_USAGE_TRACKED[1], size)}${withSuffix ? `<span>${suffix}</span>` : ''}`;
+            const build = (size, withSuffix = true) => {
+                const icons = CARD_USAGE_TRACKED.map(tc => cardUsageIconHtml(tc, size));
+                const group = icons.length === 2
+                    ? icons.join('<span style="margin:0 3px;">&</span>')
+                    : `<span style="display:inline-flex; gap:2px; align-items:center;">${icons.join('')}</span>`;
+                return group + (withSuffix ? `<span>${suffix}</span>` : '');
+            };
             const btn = document.getElementById('raid-tool-btn-cardusage');
-            if (btn) btn.innerHTML = build(18, false);
+            if (btn) btn.innerHTML = build(CARD_USAGE_TRACKED.length > 2 ? 14 : 18, false);
             const title = document.getElementById('card-usage-panel-title');
             if (title) title.innerHTML = build(20);
         }
@@ -7224,7 +7219,7 @@
                     (missCountByPlayer.get(b) || 0) - (missCountByPlayer.get(a) || 0) || a.localeCompare(b, 'zh'));
 
                 // 總覽表：每列一位玩家（編號＋名字），每輪一組欄位（標題「第N輪」橫跨兩欄），
-                // 組內依序是瘋狂無效、鏡子力兩張卡的圖示。● ＝ 那輪有用、○ ＝ 那輪出刀了但沒用、
+                // 組內依序是公會追蹤的卡片圖示。● ＝ 那輪有用、○ ＝ 那輪出刀了但沒用、
                 // 那輪沒出刀也算漏用，一樣顯示 ✕。輪次太多時整張表可左右滑動，名字欄固定在左邊
                 const cardCols = CARD_USAGE_TRACKED.length;
                 const thBase = 'padding:4px 3px; border-bottom:1px solid #e5d9c5; background:#fdf9f3;';
@@ -7283,7 +7278,7 @@
                     </div>
                 `;
 
-                // 每輪統計表：瘋狂無效／鏡子力的使用人數，以及每輪總傷害跟平均傷害
+                // 每輪統計表：各追蹤卡片的使用人數，以及每輪總傷害跟平均傷害
                 // （平均＝這輪總傷害 ÷ 這輪出刀次數，跟遊戲 Card Usages 的 RAW AVG Damage 同一種算法）。
                 // 表格很精簡，所以所有輪次都列出來，不像下面格狀總覽只取最近 7 輪
                 const fmtDmg = (n) => {
@@ -7309,7 +7304,7 @@
                     </tr>
                 `;
                 const roundStatsSection = `
-                    <div style="background:#fdf9f3; border:1px solid #e5d9c5; border-radius:10px; padding:10px 10px; margin-bottom:10px;">
+                    <div style="overflow-x:auto; max-width:100%; box-sizing:border-box; background:#fdf9f3; border:1px solid #e5d9c5; border-radius:10px; padding:10px 10px; margin-bottom:10px;">
                         <table style="width:100%; border-collapse:collapse; font-size:12px; color:#5a4a3a; font-variant-numeric:tabular-nums;">
                             <thead>
                                 <tr style="color:#8a7a6a; font-size:12px;">

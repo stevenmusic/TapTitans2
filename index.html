@@ -3561,6 +3561,8 @@
                         <span class="raid-settings-arrow" id="raid-settings-arrow">▾</span>
                     </button>
                     <div class="raid-settings-body" id="raid-settings-body">
+                        <button class="btn-raid-tool" type="button" onclick="checkRaidSubscription(this)">檢查訂閱</button>
+                        <output id="subscription-result" role="status" style="font-size:14px;overflow-wrap:anywhere"></output>
                         <button id="guild-logout" type="button" class="btn-raid-tool">登出／切換公會</button>
                         <button class="btn-raid-tool ic ic-bell" onclick="requestRaidNotifyPermission()" data-i18n="btnRaidNotify" style="width:100%; display:none;">開啟通知</button>
                         <button class="btn-raid-tool ic ic-bell" onclick="subscribeBackgroundPush()" style="width:100%;">開啟通知（不用開網頁也會收到）</button>
@@ -5979,6 +5981,27 @@
            內容。真正重畫畫面只會發生在使用者自己觸發的動作：打開面板、切換場次、
            按下連線、或重新整理網頁。背景同步下面用「silent」參數控制要不要重畫。
            ══════════════════════════════════════════════════════════ */
+
+        async function checkRaidSubscription(btn) {
+            const out = document.getElementById('subscription-result');
+            btn.disabled = true;
+            out.textContent = '檢查中…';
+            try {
+                const response = await fetch(guildAuth.origin + '/subscription-status', { cache: 'no-store' });
+                if (!response.ok) throw Error();
+                const { guild, connected, last } = await response.json();
+                const reason = { refused: '訂閱遭拒', empty_ok: '未收到成功訂閱名單', api_error: '遊戲 API 回報錯誤',
+                    http_error: '遊戲服務回應異常', invalid_response: '回應格式異常', network_error: '訂閱請求連線失敗' };
+                const hints = { rate_limit: '請求頻率限制', no_clan: '找不到所屬公會', clan_role: '公會職位', permission: '授權權限',
+                    expired: '授權過期', player_token: 'Player Token', app_token: 'Application Token', already_subscribed: '重複訂閱' };
+                const f = last?.failure;
+                let text = !connected ? '尚未連上 GameHive' : !last ? '已連線，等待訂閱回應' : last.subscribed ? '已連線，訂閱成功' :
+                    (reason[f?.reason] || '訂閱失敗') + (hints[f?.hint] ? '，回應提及' + hints[f.hint] : '，原因未明');
+                if (connected && last?.status) text += '（HTTP ' + last.status + (f?.apiStatus ? '，API ' + f.apiStatus : '') + '）';
+                out.textContent = '公會 ' + guild + ' · ' + text;
+            } catch { out.textContent = '無法查詢，請重新整理後再試。'; }
+            finally { btn.disabled = false; }
+        }
 
         function autoConnectRaidOnLoad() {
             if (guildAuth.active) connectRaidAPI(true);

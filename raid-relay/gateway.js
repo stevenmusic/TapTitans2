@@ -60,7 +60,7 @@ function gateway(guilds) {
   app.set('trust proxy', 1);
   app.use(require('cors')({ maxAge: 600 }));
   app.use((req, res, next) => { res.set('Cache-Control', 'private, no-store'); next(); });
-  app.get('/', (_, res) => res.send('TT2 Raid Relay is running.'));
+  app.get('/', (_, res) => res.set('X-Relay-Version', (process.env.RENDER_GIT_COMMIT || 'local').slice(0, 7)).send('TT2 Raid Relay is running.'));
   app.post('/auth/login', express.json({ limit: '2kb' }), (req, res) => {
     let bucket = attempts.get(req.ip);
     if (!bucket || bucket.until <= Date.now()) {

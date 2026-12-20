@@ -1,6 +1,7 @@
 // Each guild has its own closures, database, files and watcher.
 const { gateway, configurations } = require('./gateway');
 const express = require('express');
+const subscriptionFailure = require('./subscription-diagnostics');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
@@ -1556,20 +1557,26 @@ function watcherSubscribe() {
     let parsed = null;
     try { parsed = JSON.parse(text); } catch (e) { /* ignore */ }
     if (source !== watcherSocket || !source.connected) return;
-    if (!parsed || parsed.refused?.length || !resp.ok || (parsed && parsed._error) || (parsed && parsed.ok && parsed.ok.length === 0)) {
-      console.error('[watcher] 訂閱失敗', id, resp.status);
+    const failure = subscriptionFailure(parsed, resp.status);
+    if (failure) {
+      console.error('[watcher] 訂閱失敗', id, resp.status, JSON.stringify(failure));
       retry();
     } else {
       subscribed = true;
       broadcast('raid:connect');
     }
-    watcherDebug.lastSubscribe = { at: new Date().toISOString(), status: resp.status, subscribed };
+    watcherDebug.lastSubscribe = { at: new Date().toISOString(), status: resp.status, subscribed, failure };
     // 官方訂閱回傳的公會成員名單（目前真的在公會的人），記在記憶體給 /clan-members 用
     try {
       const clan = parsed && Array.isArray(parsed.ok) && parsed.ok[0];
       if (clan && Array.isArray(clan.member_list) && clan.member_list.length) clanMembersNow = { at: Date.now(), members: clan.member_list.map(m => ({ name: m.name, playerCode: m.player_code })) };
     } catch (e) {}
-  }).catch(() => retry());
+  }).catch(() => {
+    if (source !== watcherSocket || !source.connected) return;
+    watcherDebug.lastSubscribe = { at: new Date().toISOString(), status: null, subscribed: false, failure: { reason: 'network_error' } };
+    console.error('[watcher] 訂閱失敗', id, 'network_error');
+    retry();
+  });
 }
 
 // 下一場的預告：上一場打完、下一場還沒開打時，官方會送來下一場的資料（有 start_at、沒有 raid_started_at）。
@@ -1869,6 +1876,7 @@ function startWatcher() {
 
   watcherSocket.on('connect', () => {
     console.log('[watcher] 已連上 GameHive');
+    watcherDebug.lastSubscribe = null;
     watcherDebug.lastConnectAt = new Date().toISOString();
     watcherConsecutiveFailures = 0;
     watcherSubscribe();
@@ -2729,6 +2737,11 @@ app.get('/raid-morale-debug', safeRoute(async (req, res) => {
   const result = await db.execute('SELECT started_at, data FROM raid_snapshots ORDER BY captured_at DESC LIMIT 20');
   res.json({ sessions: result.rows.map(r => ({ startedAt: r.started_at, fields: findMoraleFields(JSON.parse(r.data || 'null')) })) });
 }));
+
+// Only expose the current guild's sanitized subscription result.
+app.get('/subscription-status', (req, res) => {
+  res.json({ guild: id, connected: !!watcherSocket?.connected, last: watcherDebug.lastSubscribe || null });
+});
 
 app.get('/watcher-debug', (req, res) => {
   res.json({

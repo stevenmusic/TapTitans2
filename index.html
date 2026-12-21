@@ -7414,7 +7414,7 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_VER = 136;
+        const RAID_RECO_VER = 137;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -15331,7 +15331,7 @@
                 return out;
             };
             // 留一組瘋狂無效等肉體多再打：瘋狂無效的組用「能打的部位全部變肉體」算，其他 n−1 組照現在的狀態，6 組合計最高（每一組瘋狂無效的候選都試，其他組照樣找最佳解）
-            let pick0, voidO = null, msO = null, normalSum = null, poolAll = null;
+            let pick0, voidBoard = null, voidO = null, msO = null, normalSum = null, poolAll = null;
             const reservedO = () => [voidO, msO].filter(Boolean);   // 留到時機再打的組（瘋狂無效、帶刺的晨星）：之後扣部位剩血、補位、換卡都從這裡拿用掉的卡，新增保留的組只要加在這裡   // poolAll：挑 6 組用的傷害表（被前面的組打掉部位、掉分的組，從這裡找替換）
             const VOID = 'CrushingVoid';
             if (info.voidMode && openNow.filter(k => env.hp[k] > env.hpA[k]).length >= 6 && me.lv[VOID] > 0 && !used.has(VOID)) {
@@ -15359,7 +15359,7 @@
                     const own0 = Object.keys(me.lv).filter(c => c !== VOID && me.lv[c] > 0 && !used.has(c) && !RAID_SIM_EXCLUDE.has(c) && raidCardImage(c)).sort((a, b) => me.lv[b] - me.lv[a]);
                     const own = own0.filter((c, i) => i < 20 || mates.has(c)), vlist = [];
                     for (let a = 0; a < own.length; a++) for (let b = a + 1; b < own.length; b++) { const cards = [VOID, own[a], own[b]]; if (raidSimDeckBanned(cards) || !fF.playable(cards)) continue;
-                        const hp = fF.hitParts(cards).filter(k => sceneF[k] === 'body'); const plans = []; envF.plans.forEach(pl => { const tg = pl.tg.filter(k => hp.includes(k)); if (tg.length && !plans.some(x => x.tg.join() === tg.join())) plans.push({ tg, label: pl.label }); });
+                        const hp = fF.hitParts(cards); const plans = []; envF.plans.forEach(pl => { const tg = pl.tg.filter(k => hp.includes(k)); if (tg.length && !plans.some(x => x.tg.join() === tg.join())) plans.push({ tg, label: pl.label }); });
                         const pl2 = raidSimPlansFor(cards, envF.board, plans).map(p => ({ ...p, cap: p.tg.reduce((s,k) => s + envF.hp[k], 0) })); if (pl2.length) vlist.push({ cards, plans: pl2 }); }
                     return vlist.length ? (await raidSimEvalPool(P, envF, me, vlist, 1, seg(0, 8), 30)).filter(o => o.final).sort((a, b) => b.avg - a.avg).slice(0, 8) : [];
                 })(); raidSimMemo.set(vKey, vpoolP); vpoolP.catch(() => raidSimMemo.delete(vKey)); if (raidSimMemo.size > 300) raidSimMemo.delete(raidSimMemo.keys().next().value); }
@@ -15368,8 +15368,8 @@
                 // 預留組也要逐一比較連通打法，不能沿用兩次粗篩選出的部位數。
                 await Promise.all(vpool.map(async o => {
                     const { plans } = deckDamagePlans(envF, o.cards);
-                    const bodyPlans = plans.filter(p => p.tg.every(k => sceneF[k] === 'body'));
-                    if (bodyPlans.length) Object.assign(o, await raidSimDeck(P, envF, me, o.cards, bodyPlans));
+                    // 六肉體是出刀時機，第七個有甲部位也能一起打。
+                    if (plans.length) Object.assign(o, await raidSimDeck(P, envF, me, o.cards, plans));
                 }));
                 const got = await gotP; got.add.forEach(it => extra.push(it)); const all = raidVerifyWeights(raidAvoidAdj(raidPhaseWeights(raidDecayAdj(mergeFlak(got.pool)), phaseK), phaseK, env));
                 poolAll = all; const normal = await raidSimPickPool(P, env, me, all.slice(), n); normalSum = normal.reduce((t, o) => t + (o.avg || 0) * showF(o.cards), 0);
@@ -15382,7 +15382,7 @@
                 /* 留瘋狂組的各種搭配＋不留，合計差不到 1% 的挑常打的 */
                 const chV = raidPopChoose(vfin.concat([{ sm: normalW, decks: normal, normal: true }])); best = chV && !chV.normal ? chV : null;
                 if (window.RAID_VOID_LOG) console.log('VOIDCMP', name, 'void', best ? Math.round(best.sm / 1e6) + ' ' + best.V.cards.join('+') + ' ' + Math.round(best.V.avg / 1e6) : '-', 'normal', Math.round(normalSum / 1e6), 'n', n);
-                if (best) { pick0 = best.others; voidO = best.V; } else pick0 = normal;   // 以傷害為主：留瘋狂無效那組合計比較高才留，不強制
+                if (best) { pick0 = best.others; voidO = best.V; voidBoard = boardF; } else pick0 = normal;   // 以傷害為主：留瘋狂無效那組合計比較高才留，不強制
             } else { raidSimRankBusy++; try { const got = await raidSimPoolGetOrEval(poolKey, P, env, me, list.concat(extra || []), n, seg(P0, P1), fast ? 12 : null, fast || !RAID_SIM_SWAP_ON ? null : (pool) => expand(pool, env, playable, hitParts, null, RAID_SIM_SWAP_K, RAID_SIM_SWAP_TOP)); got.add.forEach(it => extra.push(it)); poolAll = n === 1 ? raidDecayAdj(mergeFlak(got.pool)).map(o => ({ ...o, selW: 1 })) : raidVerifyWeights(raidAvoidAdj(raidPhaseWeights(raidDecayAdj(mergeFlak(got.pool)), phaseK), phaseK, env)); pick0 = await raidSimPickPool(P, env, me, poolAll, n); /* 剩最後 1 刀：直接挑傷害最高的（不看打王階段、驗證打折） */ } finally { raidSimRankBusy--; } }
             if (info.poolOut) info.poolOut.pool = poolAll;
             // 帶刺的晨星等時機（info.msCand：晨星組在時機盤面的傷害）：保留晨星＋其他 n−1 組的合計比較高才留（跟瘋狂無效一樣以傷害為主，用已經算好的候選，不整套重算）
@@ -15491,7 +15491,7 @@
             pick.forEach(scaleShow); reservedO().forEach(scaleShow);
             rows.sort((x, y) => (x.simDmg.depOrder ?? 99) - (y.simDmg.depOrder ?? 99) || (y.simDmg.avg || 0) - (x.simDmg.avg || 0));   // 照打的順序（扣部位剩血時假設的順序），同順序再照應打
             if (msO) rows.push({ cards: byPartOrderCards(msO.cards), rawCards: msO.cards, targets: (msO.tg || []).map(k => ({ part: k, layer: msO.ms && msO.ms.mode === 'armor' ? 'armor' : 'body', cursed: false })), allParts: false, simDmg: msO, msLater: true, msMode: msO.ms ? msO.ms.mode : 'armor' });
-            if (voidO) rows.push({ cards: byPartOrderCards(voidO.cards), rawCards: voidO.cards, targets: voidO.tg.map(k => ({ part: k, layer: 'body', cursed: false })), allParts: voidO.tg.length >= 2 && voidO.tg.length >= env.open.length, simDmg: voidO, voidLater: true, voidNow: !!info.voidNow, normalSum });
+            if (voidO) rows.push({ cards: byPartOrderCards(voidO.cards), rawCards: voidO.cards, targets: voidO.tg.map(k => ({ part: k, layer: voidBoard[k].layer, cursed: !!voidBoard[k].cursed })), allParts: voidO.tg.length >= 2 && voidO.tg.length >= env.open.length, simDmg: voidO, voidLater: true, voidNow: !!info.voidNow, normalSum });
             // 總檢查：所有組的卡不能重複（前面好幾個步驟都會動到組合，不管哪一步漏掉，這裡一律擋下）——
             //   有重複就拿掉傷害低的那組（留到時機的組優先保留），再從候選補一組卡片不重複、傷害最高的
             { const seen = new Set(), keep = [], drop = [], isRes = (x) => !!(x.voidLater || x.msLater);
@@ -16132,9 +16132,17 @@
         // 只能打單一部位的卡（圖騰之力）：有這張卡的牌組只考慮單打一個部位的打法
         const RAID_SIM_SINGLE = new Set(['TotemFairySkill']);
         // 打幾個部位傷害最高要實際試：除了單一部位、頭肚、頭肚以外、全部，再補「剩血最多的前 k 個部位」（k＝2～全部−1），部位數卡在中間的最佳打法才不會漏掉
-        /* 一起打的部位要連在一起（點的時候要連貫）：頭－肚、肚－左右肩、肩－同側的手、肚－左右腳、兩腳相連。
-           例：頭＋右腳中間隔著肚，沒辦法一起打（卡片限定頭腳時，原本「全部位」扣掉肚會變成頭＋腳） */
-        const RAID_PART_ADJ = { Head: ['ChestUpper'], ChestUpper: ['Head', 'ArmUpperLeft', 'ArmUpperRight', 'LegUpperLeft', 'LegUpperRight', 'HandLeft', 'HandRight'], ArmUpperLeft: ['ChestUpper', 'HandLeft'], ArmUpperRight: ['ChestUpper', 'HandRight'], HandLeft: ['ArmUpperLeft', 'ChestUpper'], HandRight: ['ArmUpperRight', 'ChestUpper'], LegUpperLeft: ['ChestUpper', 'LegUpperRight'], LegUpperRight: ['ChestUpper', 'LegUpperLeft'] };
+        // 肚子以外的七部位也連成一圈，左右手各接同側的肩和腳。
+        const RAID_PART_ADJ = {
+            Head: ['ChestUpper', 'ArmUpperLeft', 'ArmUpperRight'],
+            ChestUpper: ['Head', 'ArmUpperLeft', 'ArmUpperRight', 'LegUpperLeft', 'LegUpperRight', 'HandLeft', 'HandRight'],
+            ArmUpperLeft: ['Head', 'ChestUpper', 'HandLeft'],
+            ArmUpperRight: ['Head', 'ChestUpper', 'HandRight'],
+            HandLeft: ['ArmUpperLeft', 'ChestUpper', 'LegUpperLeft'],
+            HandRight: ['ArmUpperRight', 'ChestUpper', 'LegUpperRight'],
+            LegUpperLeft: ['ChestUpper', 'HandLeft', 'LegUpperRight'],
+            LegUpperRight: ['ChestUpper', 'HandRight', 'LegUpperLeft']
+        };
         // A、B 同一刀只能經過選中的部位。骨架、禁打及未知部位都不能當作橋樑。
         function raidPartsConnected(tg) {
             if (!tg || tg.length <= 1) return true;

@@ -81,6 +81,19 @@ const assert = require('node:assert/strict');
         const tg = env.open.filter((_, i) => mask & (1 << i));
         if (raidPartsConnected(tg) !== subsets.has(tg.sort().join())) throw Error('subset ' + tg);
       }
+      // 肚子禁打時仍能沿外圈打七部位，任一塊變骨架後剩下六塊仍然相連。
+      const ring = ['Head','ArmUpperLeft','HandLeft','LegUpperLeft','LegUpperRight','HandRight','ArmUpperRight'];
+      const plague = ['PlagueAttack','SandsOfTime','CrushingVoid'];
+      for (const [i,k] of ring.entries()) {
+        const next = ring[(i+1)%7];
+        if (!raidPartsConnected([k,next]) || !raidPartsConnected([next,k])) throw Error('missing edge ' + k);
+        if (!raidPartsConnected(ring.filter(x => x !== k))) throw Error('broken ring ' + k);
+      }
+      if (raidPartsConnected(['Head','LegUpperLeft']) || raidPartsConnected(['HandLeft','LegUpperRight'])) throw Error('illegal shortcut');
+      const outer = {board: {ChestUpper:{layer:'banned'}}, hp: {}};
+      ring.forEach((k,i) => { outer.board[k] = {layer:i ? 'body' : 'armor'}; outer.hp[k] = 1e10; });
+      const outerPlans = deckDamagePlans(outer, plague).plans;
+      if (outerPlans.some(p => p.tg.includes('ChestUpper')) || new Set(outerPlans.map(p => p.tg.length)).size !== 7) throw Error('missing seven-part plan');
       const candidates = plans.map(pl => raidSimFinal(P, env, me, { ...pl, cards: deckSimCards }));
       const best = candidates.reduce((a, b) => b.avg > a.avg ? b : a);
       if (best.avg !== deckSimRes.avg || best.tg.join() !== deckSimRes.tg.join()) throw Error('not the best plan');

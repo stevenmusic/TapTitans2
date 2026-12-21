@@ -7412,7 +7412,7 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_VER = 129;
+        const RAID_RECO_VER = 130;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -12856,7 +12856,7 @@
             raidRecoServerLast.why = '';
             if (!raidClanData) { await raidLoadClanData().catch(() => null); for (let i = 0; i < 40 && !raidClanData && raidClanDataLoading; i++) await new Promise(res => setTimeout(res, 300)); }
             const k0 = raidRecoRunKey(r); if (!k0) { raidRecoServerLast.why = raidClanData ? '沒有帳號代碼（或水晶模擬中）' : '帳號資料沒載到'; return null; }
-            const vers = [0, 1, 2, 3, 4, 5].map(d => RAID_RECO_VER - d).filter(v => v >= 129), keys = vers.map(v => k0.replace(`recorun_v${RAID_RECO_VER}_`, `recorun_v${v}_`));
+            const vers = [0, 1, 2, 3, 4, 5].map(d => RAID_RECO_VER - d).filter(v => v >= 130), keys = vers.map(v => k0.replace(`recorun_v${RAID_RECO_VER}_`, `recorun_v${v}_`));
             let got = await kvGetMany(keys, true);
             if (got === null) { await new Promise(res => setTimeout(res, 1500)); got = await kvGetMany(keys, true); }   // 連線失敗：等一下再試一次
             if (got === null) { raidRecoServerLast.why = '伺服器連不上'; return null; }
@@ -13321,8 +13321,6 @@
             return html;
         }
         const raidLogRecoHtml = new Map(Object.entries((raidLogUiLoaded && raidLogUiLoaded.htmlVer === RAID_RECO_VER && raidLogUiLoaded.html) || {}));
-        /* 舊版算法存的畫面也不丟：當「上次的推薦」先顯示（標舊的推薦・重新計算中），算好再換掉。打開網頁永遠先看到上次算好的，不會是空的 */
-        const raidRecoOldVerHtml = (raidLogUiLoaded && raidLogUiLoaded.htmlVer !== RAID_RECO_VER && raidLogUiLoaded.html) || {};   // 存的畫面是舊版算法算的就不用   // 玩家 → 上次算好的內容，重畫時先放回去，不會閃一下空白（重新整理後也先用存下來的）
         // 重新計算時先顯示上一次的推薦（清楚顯示，上面標「舊的推薦・重新計算中 x%」、左邊橘色線），算好再換掉，不會清空
         // 上一次算好的推薦（照推薦打了一組、其他都沒變時直接拿掉那組沿用）
         const raidRecoLast = new Map(), raidRecoEmptyRetry = new Map(), raidRecoForce = new Set();
@@ -13385,7 +13383,7 @@
             { const pw = raidRecoPowerWhy(L.pw, pwNow); if (pw) { raidRecoReuse.why = pw; return null; } }   // 要沿用的組，卡片等級變了
             return rows;
         }
-        const raidLogRecoStale = new Map(Object.entries(raidRecoOldVerHtml)), raidRecoWritten = new Map();   // raidRecoWritten：玩家 → 最後寫上畫面的是第幾次計算   // 玩家 → 上一次算好的內容（狀態變了、正在重算）
+        const raidLogRecoStale = new Map(), raidRecoWritten = new Map();   // raidRecoWritten：玩家 → 最後寫上畫面的是第幾次計算   // 玩家 → 上一次算好的內容（狀態變了、正在重算）
         function raidRecoStaleKeep(name) { const h = raidLogRecoHtml.get(name); if (h) raidLogRecoStale.set(name, h); }
         /* 舊的推薦只在「同一隻王、同一輪、他還沒再出刀」時才顯示：他出刀後、換王後算的推薦已經不對（裡面有他剛用掉的卡、或是上一隻王的部位），
            寧可顯示「計算中 %」也不要顯示錯的（Steven：開打後看到的「舊的推薦」不是他出刀前那份） */
@@ -14847,7 +14845,7 @@
                 plans = raidSimPlansFor(cards3, env.board, plans).map(pl => ({ ...pl, cap: pl.tg.reduce((t, k) => t + (env.hp[k] || 0), 0) }));
                 if (!plans.length) { deckSimRes = { err: '這組打不到選的部位' }; return; }
                 await new Promise(r => setTimeout(r, 0));
-                const r = raidSimFinal(P, env, me, raidSimScreen(P, env, me, cards3, plans));
+                const r = raidSimDeck(P, env, me, cards3, plans);
                 // 每張卡各打多少（跟遊戲的攻擊數據一樣分開列）：同一個打法再跑 100 次取平均
                 const bd = RaidSim.simMean({ ...raidSimBase(env, me, cards3), targets: r.tg, seed: 7 }, 100, P);
                 const sc = bd.total > 0 ? Math.min(1, r.avg / bd.total) : 1;   // 部位剩的血不夠打完時，照比例縮
@@ -15428,25 +15426,41 @@
             const rows = raidLogRecoRows.get(name);
             const v = raidAccountInfo(name);
             if (!rows || !rows.length || !v || !raidState || !raidState.parts) return;
-            let P; try { P = raidPlayerP(await raidSimLoad(), name); } catch (e) { return; }
+            let P;
+            try { P = raidPlayerP(await raidSimLoad(), v.raw.player_code || name); } catch (e) { return; }
             const env = await raidSimEnv();
             const me = raidSimPlayerNow(v, env);
-            const sig = JSON.stringify([env.board, env.morale, raidState.bossName, env.mirror, env.season, raidHpBuckets(env), Object.entries(me.lv).filter(([, l]) => l > 0).map(([c, l]) => c + l).sort().join()]);
+            // 與牌組頁共用精算。選牌時的 simDmg 可能來自舊盤面或先前的卡等。
+            const sig = JSON.stringify([P, env.season, env.hp, raidState.bossName]);
+            let cache = raidSimDmgCache.get(name);
+            if (!cache || cache.sig !== sig) {
+                cache = { sig, results: new Map() };
+                raidSimDmgCache.set(name, cache);
+            }
             for (let i = 0; i < rows.length; i++) {
                 if (raidLogRecoRows.get(name) !== rows) return;   // 推薦換了：外面會再補一次新的
                 box = raidLogRecoBox(name) || box;   // 算的途中畫面可能重畫過（框換了一個新的），每次都抓目前畫面上的
                 const el = box.querySelector(`.rl-reco-dmg[data-i="${i}"]`);
                 if (!el) continue;
-                const cards = rows[i].rawCards || rows[i].cards || [];
+                const row = rows[i], cards = row.cards || row.rawCards || [];
                 if (cards.length !== 3 || cards.some(c => !me.lv[c])) { el.textContent = ''; continue; }
-                const tg = (rows[i].targets || []).map(t => t.part).filter(k => env.open.includes(k));
-                const key = name + '|' + cards.slice().sort().join('+') + '|' + tg.join() + '|' + sig;
-                let res = rows[i].simDmg || raidSimDmgCache.get(key);
+                // 留給下隻王或指定階段的牌組，使用該預測盤面的結果。
+                const future = row.nextBoss || row.voidLater || row.finLater || row.msLater || row.flakLater;
+                let res = future && row.simDmg;
                 if (!res) {
-                    el.textContent = '應打 計算中…';
-                    await new Promise(rs => setTimeout(rs, 0));
-                    res = raidSimDeck(P, env, me, cards, tg.length ? [{ tg, label: '' }] : env.plans);
-                    raidSimDmgCache.set(key, res);
+                    const tg = (row.targets || []).map(t => t.part);
+                    if (tg.some(k => !env.open.includes(k))) { el.textContent = '部位已變更'; continue; }
+                    const plans = tg.length ? [{ tg, cap: tg.reduce((t, k) => t + (env.hp[k] || 0), 0) }] : env.plans;
+                    const key = JSON.stringify([raidSimBase(env, me, cards), plans]);
+                    res = cache.results.get(key);
+                    if (!res) {
+                        el.textContent = '應打 計算中…';
+                        await new Promise(rs => setTimeout(rs, 0));
+                        if (raidLogRecoRows.get(name) !== rows) return;
+                        res = raidSimDeck(P, env, me, cards, plans);
+                        if (cache.results.size >= 32) cache.results.clear();
+                        cache.results.set(key, res);
+                    }
                 }
                 el.innerHTML = `應打 ${formatNumAlwaysM(res.avg)}` + (isFinite(res.lo) && isFinite(res.hi) ? `<span style="display:block; font-weight:600; color:#8a7a6a; font-size:12px; white-space:nowrap; margin:0 -8px; letter-spacing:-0.3px; text-align:center;">(${formatNumAlwaysM(res.lo)}～${formatNumAlwaysM(res.hi)})</span>` : '');   // 範圍算不出來（還沒精算）就只顯示應打
             }

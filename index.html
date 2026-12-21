@@ -7414,7 +7414,7 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_VER = 140;
+        const RAID_RECO_VER = 141;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -13260,7 +13260,7 @@
             const ph = raidPhaseInfo(env); const plan = raidMorningPlan(env.board, env.hpA || {}, hpB, ph && ph.order); if (!plan) return null;
             /* 要等到晨星時機，公會還要拆多少盔甲：現在是盔甲、時機盤面變成肉體的部位，盔甲加起來（跟瘋狂無效等 6 肉體、凱旋等 6 骨架一樣要檢查等不等得到） */
             const msNeed = Object.keys(plan.board).filter(k => env.board[k] && env.board[k].layer === 'armor' && plan.board[k].layer === 'body').reduce((t, k) => t + ((env.hpA || {})[k] || 0), 0);
-            const hpSimS = { ...(env.hpSim || {}) }, hpS = { ...env.hp }, hpAS = { ...env.hpA }, missS = { ...(env.miss || {}) }; Object.keys(plan.board).forEach(k => { if (env.board[k].layer === 'armor' && plan.board[k].layer === 'body') { hpSimS[k] = [0, hpB[k] || 0]; hpS[k] = hpB[k] || 0; hpAS[k] = 0; delete missS[k]; } });
+            const hpSimS = { ...(env.hpSim || {}) }, hpS = { ...env.hp }, hpAS = { ...env.hpA }, missS = { ...(env.miss || {}) }; Object.keys(plan.board).forEach(k => { if (env.board[k].layer === 'armor' && plan.board[k].layer === 'body') { hpSimS[k] = [0, hpB[k] || 0]; hpS[k] = hpB[k] || 0; hpAS[k] = 0; missS[k] = raidExposedMiss(missS[k]); } });
             const envS = { ...env, board: plan.board, hpSim: hpSimS, hp: hpS, hpA: hpAS, miss: missS }, sceneS = {}; Object.keys(plan.board).forEach(k => { const b = plan.board[k]; sceneS[k] = b.layer === 'armor' ? (b.cursed ? 'cursed' : 'armor') : b.layer; });
             const fS = raidSimPartFns(sceneS), usesM = raidDeckUsesMap();
             const tgs = [plan.tg].concat(plan.tg.length > 1 ? plan.tg.map(k => [k]) : []);   // 全部一起打，或只打其中一塊
@@ -13362,8 +13362,16 @@
             const env = await raidSimEnv(), me = raidSimPlayerNow(v, env);
             if (!(me.lv[VOID] > 0)) return '<div style="font-size:12px; color:#8a7a6a;">沒有瘋狂無效這張卡。</div>';
             const boardF = {}; Object.entries(env.board).forEach(([k, b]) => { boardF[k] = (b.layer === 'armor' || b.layer === 'body') ? { layer: 'body' } : b; });
-            const envF = { ...env, board: boardF }, sceneF = {}; Object.keys(boardF).forEach(k => { sceneF[k] = boardF[k].layer; });
-            const key = r.player + '|' + [...used].sort().join() + '|' + raidCalSig() + '|' + JSON.stringify(sceneF) + '|' + raidHpBuckets(env);
+            const envF = { ...env, board: boardF, hp:{...env.hp}, hpA:{...env.hpA}, hpSim:{...env.hpSim}, miss:{...env.miss} };
+            for (const k of env.open) {
+                if (env.board[k].layer !== 'armor') continue;
+                envF.hp[k] -= env.hpA[k];
+                envF.hpA[k] = 0;
+                envF.hpSim[k] = [0, envF.hp[k]];
+                envF.miss[k] = raidExposedMiss(env.miss?.[k]);
+            }
+            const sceneF = {}; Object.keys(boardF).forEach(k => { sceneF[k] = boardF[k].layer; });
+            const key = r.player + '|' + [...used].sort().join() + '|' + raidCalSig() + '|' + JSON.stringify([sceneF,envF.hp,envF.miss]);
             if (raidVoidTopCache.has(key)) return raidVoidTopCache.get(key);
             const fF = raidSimPartFns(sceneF);
             /* 跟推薦一樣：瘋狂無效＋手上任意兩張（等級前 20 高＋公會跟瘋狂搭過的卡），不限公會打過的組合 */
@@ -15216,6 +15224,11 @@
             });
             pick.sort((a, b) => (a.depOrder ?? 99) - (b.depOrder ?? 99) || b.avg - a.avg);   // 照打的順序（第 1 組先打），不照扣血後的傷害重排：順序一變，前面的組先扣掉的血就不一樣
         }
+        // 破甲只清空盔甲。新露出的肉體沿用原缺血比例，未知時視為滿血，
+        // 不能刪除整筆資料，否則腐敗突擊會套用舊紀錄的估算倍率。
+        function raidExposedMiss(pair) {
+            return [1, Number.isFinite(pair?.[1]) ? pair[1] : 0];
+        }
         // 按拆甲順序獨立建立預留盤面，不改動當前血量、禁打或骨架。
         async function raidPeakReserves(P, env, me, order, candidates, exact = false) {
             const types = { CrushingVoid: 'void', BarbedMorningstar: 'morning', FlakShot: 'flak' };
@@ -15230,7 +15243,7 @@
                 hp[k] -= hpA[k];
                 hpA[k] = 0;
                 hpSim[k] = [0, hp[k]];
-                delete miss[k];
+                miss[k] = raidExposedMiss(miss[k]);
                 board[k] = {layer:'body', cursed:false};
                 count++;
                 const E = {...env, board:{...board}, hp:{...hp}, hpA:{...hpA}, hpSim:{...hpSim}, miss:{...miss}};
@@ -15261,7 +15274,7 @@
             const phaseK = fast ? null : raidPhaseInfo(env), phaseSig = phaseK ? '|ph' + phaseK.phase + ':' + phaseK.order.join(',') : '';   // 階段變了（例如瘋狂無效都用完）推薦要重算
             const dataSig = 'd' + (data && Array.isArray(data.decks) ? data.decks.length : 0) + 'u' + ((() => { try { const m = raidDeckUsesMap(); return m ? m.size : 0; } catch (e) { return 0; } })());   // 候選牌組資料不同（沒載完、比較舊）算出的推薦不能共用
             const lvSig = 'L' + Object.keys(me.lv || {}).sort().map(c => c + (Math.round((me.lv[c] || 0) * 10) / 10)).join(',');   // 卡片等級（換突襲水晶、升級）變了：暫存的推薦不能用
-            const key = phaseSig + '|' + dataSig + '|' + lvSig + '|' + (info.extraDecks || []).map(c => c.slice().sort().join('+')).join(',') + '|' + (info.msCand ? 'ms' + (info.msCand.alts || [info.msCand]).map(o => o.cards.slice().sort().join('+')).join(',') : '') + '|' + (info.voidMode ? (info.voidNow ? 'voidnow|' : 'void|') : '') + 'r56|' + raidRecoModeKey() + JSON.stringify([env.hp, env.hpA]) + JSON.stringify(env.miss || {}) + '|' + raidCalSig() + '|' + name + '|' + [...used].sort().join() + '|' + n + '|' + (fast ? 'fast|' : '') + JSON.stringify([env.board, env.morale, raidState.bossName, env.mirror, env.strategy, env.curse, env.season, env.buff, env.extraSec, raidHpBuckets(env), Object.entries(me.lv).filter(([, l]) => l > 0).map(([c, l]) => c + l).sort().join()]) + (info.quick ? '|quick' : '');   // 卡片等級也算進去（換了水晶就重算）
+            const key = phaseSig + '|' + dataSig + '|' + lvSig + '|' + (info.extraDecks || []).map(c => c.slice().sort().join('+')).join(',') + '|' + (info.msCand ? 'ms' + (info.msCand.alts || [info.msCand]).map(o => o.cards.slice().sort().join('+')).join(',') : '') + '|' + (info.voidMode ? (info.voidNow ? 'voidnow|' : 'void|') : '') + 'r57|' + raidRecoModeKey() + JSON.stringify([env.hp, env.hpA]) + JSON.stringify(env.miss || {}) + '|' + raidCalSig() + '|' + name + '|' + [...used].sort().join() + '|' + n + '|' + (fast ? 'fast|' : '') + JSON.stringify([env.board, env.morale, raidState.bossName, env.mirror, env.strategy, env.curse, env.season, env.buff, env.extraSec, raidHpBuckets(env), Object.entries(me.lv).filter(([, l]) => l > 0).map(([c, l]) => c + l).sort().join()]) + (info.quick ? '|quick' : '');   // 卡片等級也算進去（換了水晶就重算）
             if (!info.force && !info.poolOut && raidSimPickCache.has(key)) return raidSimPickCache.get(key);   // poolOut：要拿候選表（兩隻王一起窮舉），不能直接回傳暫存的結果
             const poolKey = key.slice(phaseSig.length + 1).replace(/^void(now)?\|/, '').replace(JSON.stringify(raidHpBuckets(env)), '"hp"') + '|' + raidDeckCalAt + '|' + JSON.stringify(env.hpSim || {}) + '|' + JSON.stringify(env.miss || {});   // 剩不多的部位血量（取整）變了：模擬結果會變，要重算   // 傷害表跟模式、血量無關（血量只影響上限，取出時重算）；卡片校正每小時更新後重算
             // 同一個人、同一個狀態正在算：接上那一份（只換成新的進度顯示），不要再從 0% 開一份——兩份同時寫進度會看起來在倒退，也互搶運算
@@ -15360,7 +15373,7 @@
                     hp[k] -= env.hpA[k];
                     hpSim[k] = [0, hp[k]];
                     boardF[k] = { layer: 'body', cursed: false };
-                    delete miss[k];
+                    miss[k] = raidExposedMiss(miss[k]);
                     bodies++;
                 }
                 const envF = { ...env, board: boardF, hp, hpSim, miss };
@@ -15368,7 +15381,7 @@
                 const fF = raidSimPartFns(sceneF);
                 /* 瘋狂無效＋手上任意兩張（跟帶刺的晨星一樣，不限公會打過的組合：例如鏡像之力＋爆擊增強沒人打過，但 6 肉體時最高）。
                    等級前 20 高＋公會跟瘋狂搭過的卡；同一個人、同一個 6 肉體盤面、同樣用過的卡和等級算過就沿用 */
-                const vKey = ['void', name, JSON.stringify([sceneF,envF.hp,envF.hpSim,envF.buff]), [...used].sort().join(), lvSig, raidCalSig(), JSON.stringify(envF.curse || null), envF.mirror || 0].join('|');
+                const vKey = ['void', name, JSON.stringify([sceneF,envF.hp,envF.hpSim,envF.miss,envF.buff]), [...used].sort().join(), lvSig, raidCalSig(), JSON.stringify(envF.curse || null), envF.mirror || 0].join('|');
                 let vpoolP = raidSimMemo.get(vKey);
                 if (!vpoolP) { vpoolP = (async () => {
                     const usesM = raidDeckUsesMap(), mates = new Set(); usesM.forEach((n2, k2) => { const cs = k2.split('+'); if (cs.includes(VOID) && n2 >= RAID_SIM_MIN_USES) cs.forEach(c => mates.add(c)); });

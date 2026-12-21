@@ -1,5 +1,4 @@
 'use strict';
-const crypto = require('node:crypto');
 const express = require('express');
 const { Server } = require('socket.io');
 
@@ -7,14 +6,11 @@ function configurations(env) {
   const out = [];
   const databases = new Set(), players = new Set();
   for (const id of ['A', 'B']) {
-    const password = env['GUILD_' + id + '_PASSWORD'];
-    if (id === 'B' && !password) continue;
+    const password = env['GUILD_' + id + '_PASSWORD'] || '';
     if (id === 'B' && !env.B_WATCHER_APP_TOKEN?.trim()) {
       console.warn('B_WATCHER_APP_TOKEN 尚未設定，僅啟用 A 公會。');
       continue;
     }
-    if (!password || password.trim().length < 12 || out.some(g => g.password === password))
-      throw Error('Set distinct GUILD_A_PASSWORD and GUILD_B_PASSWORD (12+ characters)');
     const config = id === 'A' ? env : Object.fromEntries(Object.entries(env)
       .filter(([key]) => key.startsWith('B_')).map(([key, value]) => [key.slice(2), value]));
     for (const key of ['WATCHER_APP_TOKEN', 'WATCHER_PLAYER_TOKEN', 'TURSO_DATABASE_URL', 'TURSO_AUTH_TOKEN'])
@@ -42,7 +38,6 @@ function gateway(guilds) {
   const io = new Server(server, { cors: { origin: '*' }, serveClient: false });
   const attempts = new Map();
   const sessions = require('./sessions').sessionStore(guilds);
-  const digest = s => crypto.createHash('sha256').update(s).digest();
   const timer = setInterval(() => {
     sessions.expire();
     for (const [ip, bucket] of attempts) if (bucket.until <= Date.now()) attempts.delete(ip);
@@ -60,10 +55,9 @@ function gateway(guilds) {
       attempts.set(req.ip, bucket);
     }
     if (bucket.count >= 10) return res.sendStatus(429);
-    const password = req.body?.password;
-    const hash = digest(typeof password === 'string' ? password : '');
-    const guild = guilds.find(g => crypto.timingSafeEqual(hash, digest(g.password)));
-    if (!guild) { bucket.count++; return res.sendStatus(401); }
+    bucket.count++;
+    const guild = guilds.find(g => g.id === req.body?.guild);
+    if (!guild) return res.sendStatus(401);
     sessions.issue(guild).then(result => res.json(result), () => res.sendStatus(503));
   });
   app.use(async (req, res, next) => {

@@ -12696,7 +12696,7 @@
             `;
             }).join('');
             raidLogRestorePlayerRecos();   // 打開中的玩家推薦牌組，重畫後補回去
-            raidRecoPrefetch();   // 所有人的推薦先從伺服器拿好（每分鐘最多一次）
+            // 推薦由瀏覽器本機暫存，不再定期向伺服器預抓。
             setTimeout(raidAtkRangeFill, 0);   // 已經展開的單刀，補算應打的高低範圍
         }
 
@@ -12870,7 +12870,7 @@
                   const uOld = new Set(rem.used || []);
                   if (bossOld !== raidBossId() || rem.n !== nNow || uOld.size !== usedNow.length || usedNow.some(c => !uOld.has(c))) { raidRecoServerLast.why = '伺服器上那份是他出刀前或換王前算的，不顯示'; return null; } }
                 return { ver: vers[i], rows: rem.rows }; } }
-            raidRecoServerLast.why = '伺服器上沒有這個帳號最近 6 版的推薦';
+            raidRecoServerLast.why = '本機沒有這個帳號最近 6 版的推薦';
             return null;
         }
         function raidRecoReloadBtnHtml(r) { return `<button data-p="${escapeHtml(r.player)}" onclick="event.stopPropagation(); raidRecoReload(this.dataset.p)" title="重新計算這個帳號的推薦" style="flex-shrink:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px; padding:2px 4px; border:none; border-radius:7px; background:none; cursor:pointer; font-family:inherit; color:#8a5a2a;"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg><span style="font-size:10px; font-weight:800;">重算</span></button>`; }
@@ -13506,7 +13506,7 @@
               if (raidLogRecoStale.get(r.player) && raidRecoStaleHtml(r.player, 1) == null) raidLogRecoStale.delete(r.player); }
             if (!raidLogRecoHtml.get(r.player) && !raidLogRecoStale.get(r.player)) { raidRecoOldLoading.add(r.player); { const bx = raidLogRecoBox(r.player); if (bx) { bx.style.display = 'block'; bx.innerHTML = raidRecoWrap(r, '<div style="font-size:12px; color:#5a4a3a;">載入上次的推薦…</div>'); } }
               try { const old = await raidRecoServerLast(r); if (!old) raidRecoLogAdd({ p: r.player, ev: '沒有上次', why: raidRecoServerLast.why || '' });
-                if (old && !raidLogRecoHtml.get(r.player) && !raidLogRecoStale.get(r.player)) { raidRecoLogAdd({ p: r.player, ev: '先顯示上次', why: `伺服器 v${old.ver}` }); await raidLogRenderPlayerRecoRun(r, 'old', old.rows); } } catch (e) { console.error('reco old', e); raidRecoLogAdd({ p: r.player, ev: '沒有上次', why: '出錯：' + (e && e.message || e) }); } finally { raidRecoOldLoading.delete(r.player); } }
+                if (old && !raidLogRecoHtml.get(r.player) && !raidLogRecoStale.get(r.player)) { raidRecoLogAdd({ p: r.player, ev: '先顯示上次', why: `本機 v${old.ver}` }); await raidLogRenderPlayerRecoRun(r, 'old', old.rows); } } catch (e) { console.error('reco old', e); raidRecoLogAdd({ p: r.player, ev: '沒有上次', why: '出錯：' + (e && e.message || e) }); } finally { raidRecoOldLoading.delete(r.player); } }
             if (!raidLogRecoHtml.get(r.player) && !raidLogRecoStale.get(r.player) && RAID_RECO_QUICK_ON) { try { await raidLogRenderPlayerRecoRun(r, true); } catch (e) { console.error('quick reco', e); } }
             try { return await raidLogRenderPlayerRecoRun(r); }
             finally {
@@ -13682,7 +13682,7 @@
                         if (rem && rem.sig === reuseSig && rem.n === n0 && Array.isArray(rem.rows) && rem.rows.length) {
                             raidRecoLast.set(r.player + raidRecoModeKey(), { ...rem, used: new Set(rem.used || []) });
                             reuse = raidRecoReuse(r.player, reuseSig, info.used, n0, lvNow, pwNow); if (!reuse) reuseWhy = raidRecoReuse.why || reuseWhy;
-                            if (reuse) raidRecoLogAdd({ p: r.player, ev: '沿用', why: '伺服器上同狀態算好的推薦' }); } } catch (e) {} }
+                            if (reuse) raidRecoLogAdd({ p: r.player, ev: '沿用', why: '本機同狀態算好的推薦' }); } } catch (e) {} }
                     /* 重算頻率限制：他自己的狀態沒變（沒出刀、沒換開關），只是別人出刀讓盤面變了，上次算完不到 20 秒就先不算，
                        畫面維持上次的推薦（不標「舊的推薦」），20 秒到了再一次算（期間多少人出刀都只算一次）。他自己出刀、手動按推薦一律馬上算 */
                     if (!reuse && !force && raidLogRecoHtml.get(r.player) && raidRecoOwnSig.get(r.player) === sig0) {
@@ -13985,8 +13985,16 @@
         // 首頁推薦：照目前部位狀態，用標準玩家模擬出卡片不重複、加總最高的 6 組（部位狀態沒變就用上次算好的）
         // 伺服器上的通用暫存（/kv）：存什麼由網頁決定，推薦牌組是其中一項；之後要存別的資料只要換個名稱，不用改伺服器
         // 一次拿多個名稱（伺服器一次最多 50 個）：回傳 { 名稱: data }
+        // Recommendation results stay on this browser, in the active guild storage namespace.
+        const RECO_LOCAL_KV = 'tt2_reco_local_kv_v1';
+        function recoLocalKey(k) { return /^(?:reco_v\d+_|recorun_v\d+_|home_reco_v\d+$)/.test(k); }
+        function recoLocalRead() { try { return JSON.parse(localStorage.getItem(RECO_LOCAL_KV) || '{}') || {}; } catch (e) { return {}; } }
+        function recoLocalGet(k) { const e = recoLocalRead()[k]; return e && Date.now() - e.at < 43200000 ? e.data : null; }
+        function recoLocalSet(k, data) { try { const o = recoLocalRead(); o[k] = { at: Date.now(), data }; const entries = Object.entries(o).filter(([,e]) => e && Date.now() - e.at < 43200000).sort((a,b) => b[1].at - a[1].at).slice(0, 150); while (entries.length) { const raw = JSON.stringify(Object.fromEntries(entries)); if (raw.length <= 750000) { try { localStorage.setItem(RECO_LOCAL_KV, raw); return; } catch (e) {} } entries.pop(); } } catch (e) {} }
         async function kvGetMany(keys, nullOnFail) {
             const out = {}; let fail = false;
+            for (const k of keys.filter(recoLocalKey)) { const v = recoLocalGet(k); if (v != null) out[k] = v; }
+            keys = keys.filter(k => !recoLocalKey(k));
             for (let i = 0; i < keys.length; i += 50) {
                 try {
                     const base = RAID_DEFAULT_RELAY_URL;
@@ -14010,8 +14018,8 @@
             Object.entries(got).forEach(([k, v]) => { if (v && v.sig && Array.isArray(v.rows)) raidRecoKvMem.set(k, v); });
         }
         function kvUrl(key) { return RAID_DEFAULT_RELAY_URL + '/kv/' + encodeURIComponent(key); }
-        async function kvGet(key) { try { const r = await fetch(kvUrl(key), { cache: 'no-store' }); if (!r.ok) return null; const j = await r.json(); return j && j.data != null ? j.data : null; } catch (e) { return null; } }
-        async function kvSet(key, data) { try { await fetch(kvUrl(key), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data }) }); } catch (e) {} }
+        async function kvGet(key) { if (recoLocalKey(key)) return recoLocalGet(key); try { const r = await fetch(kvUrl(key), { cache: 'no-store' }); if (!r.ok) return null; const j = await r.json(); return j && j.data != null ? j.data : null; } catch (e) { return null; } }
+        async function kvSet(key, data) { if (recoLocalKey(key)) { recoLocalSet(key, data); return; } try { await fetch(kvUrl(key), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data }) }); } catch (e) {} }
         const RAID_SIM_HOME_KEY = 'tt2_home_sim_v25';
         let raidSimHomeMem = null;
         let raidSimHomeInflight = null, raidSimHomeGen = 0;

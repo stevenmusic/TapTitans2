@@ -55,7 +55,23 @@ const assert = require('node:assert/strict');
       await deckSimRun();
       if (deckSimRes.err) throw Error(deckSimRes.err);
       await raidSimFillRecoDamage('Test', box);
-      if (!box.textContent.includes('目前自動')) throw Error('missing current target');
+      const tag = box.querySelector('.rl-current-target');
+      const expectedTarget = deckSimRes.tg.length === 1 ? raidPartLabel(deckSimRes.tg[0]) : deckSimRes.tg.length + '部位';
+      if (!tag || !tag.textContent.includes(expectedTarget) || box.querySelectorAll('.raid-recent-part').length !== 1)
+        throw Error('target mismatch: ' + box.textContent);
+      if (deckTargetLabel(['Head', 'ChestUpper', 'ArmUpperLeft']) !== '3部位') throw Error('incorrect target count');
+      // 逐一精算候選，獨立核對自動選出的傷害和目標。
+      const env = await raidSimEnv();
+      const me = raidSimPlayerNow(raidClanData.byCode.get('test'), env);
+      const P = raidPlayerP(await raidSimLoad(), 'test');
+      const { plans } = deckDamagePlans(env, deckSimCards);
+      const candidates = plans.map(pl => raidSimFinal(P, env, me, { ...pl, cards: deckSimCards }));
+      const best = candidates.reduce((a, b) => b.avg > a.avg ? b : a);
+      if (best.avg !== deckSimRes.avg || best.tg.join() !== deckSimRes.tg.join()) throw Error('not the best plan');
+      if (plans.some(pl => !raidPartsConnected(pl.tg))) throw Error('disconnected');
+      const counts = new Set(plans.map(pl => pl.tg.length));
+      for (let i = 1; i <= raidLargestConnectedGroup(env.open).length; i++)
+        if (!counts.has(i)) throw Error('missing count ' + i);
       if (deckSimRes.info.buff.affDuration !== 0.5) throw Error('missing duration bonus');
       results.push({ expected: '應打 ' + formatNumAlwaysM(deckSimRes.avg), shown: box.textContent.match(/應打 [^(]+/)[0] });
       return results;

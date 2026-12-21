@@ -4661,6 +4661,7 @@
         /* ── DOMContentLoaded ── */
         window.addEventListener('DOMContentLoaded', async () => {
             await guildAuth.ready;
+            setTimeout(()=>{try { if (!window.RAID_SIM_MEMO_NOIDB) raidSimMemoIdbLoad().catch(()=>{}); } catch(e) {}},0);
             CARD_USAGE_TRACKED = document.documentElement.dataset.guild === 'B' ? CARD_USAGE_B : CARD_USAGE_A;
             setupCrystalZoneClear();
             window.scrollTo(0, 0);
@@ -12669,7 +12670,7 @@
                 summaryEl.textContent = keyword
                     ? `找不到名稱包含「${keyword}」的攻擊紀錄`
                     : '目前還沒有任何攻擊紀錄';
-                listEl.innerHTML = '';
+                listEl.innerHTML = ''; listEl._raidMarkup = null;
                 return;
             }
 
@@ -12677,7 +12678,7 @@
                 ? `符合「${keyword}」的玩家有 ${ranked.length} 位（依總傷害排序）`
                 : `共 ${ranked.length} 位玩家（依總傷害排序）`;
 
-            listEl.innerHTML = ranked.map((r, rIdx) => {
+            const nextMarkup = ranked.map((r, rIdx) => {
                 const isExpanded = raidLogExpandedPlayers.has(r.player);
                 const lowRow = r.hasLowAttack || !!(r.pickInfo && r.pickInfo.ratio != null && r.pickInfo.ratio < (r.pickInfo.old ? RAID_SIM_PICK_OLD_LOW : RAID_SIM_PICK_LOW));   // 有低傷害的刀、或配卡過低：整列標紅
                 return `
@@ -12703,6 +12704,26 @@
                 </div>
             `;
             }).join('');
+            if (listEl._raidMarkup === nextMarkup && listEl.children.length === ranked.length) return;
+            const tpl = document.createElement('template'); tpl.innerHTML = nextMarkup;
+            const oldRows = new Map([...listEl.children].map(row=>[row.querySelector('[data-reco-player]')?.dataset.recoPlayer,row]));
+            const rows = [...tpl.content.children];
+            rows.forEach((row,i)=>{
+                const fresh = row.querySelector('[data-reco-player]'), old = oldRows.get(fresh?.dataset.recoPlayer);
+                if (!old || !fresh) return;
+                const prev = old.querySelector('[data-reco-player]');
+                if (!prev) return;
+                const oldHeader=old.firstElementChild, newHeader=row.firstElementChild;
+                if (oldHeader.outerHTML !== newHeader.outerHTML) oldHeader.replaceWith(newHeader);
+                const oldGroup=old.lastElementChild,newGroup=row.lastElementChild;
+                if (oldGroup.outerHTML !== newGroup.outerHTML) oldGroup.replaceWith(newGroup);
+                prev.id=fresh.id;
+                old.style.cssText=row.style.cssText;
+                rows[i]=old;
+            });
+            rows.forEach((row,i)=>{if(listEl.children[i]!==row)listEl.insertBefore(row,listEl.children[i]||null);});
+            while(listEl.children.length>rows.length)listEl.lastElementChild.remove();
+            listEl._raidMarkup=nextMarkup;
             raidLogRestorePlayerRecos();   // 打開中的玩家推薦牌組，重畫後補回去
             // 推薦由瀏覽器本機暫存，不再定期向伺服器預抓。
             setTimeout(raidAtkRangeFill, 0);   // 已經展開的單刀，補算應打的高低範圍
@@ -13451,7 +13472,7 @@
         function raidRecoRelease() { const nx = raidRecoQ.q.shift(); if (nx) nx.res(); else raidRecoQ.busy = Math.max(0, raidRecoQ.busy - 1); }
         // 進度文字只在這裡組：排行榜每幾秒重畫、推薦框重建時也用同一句，不會在「計算中 1%」和「排隊中」之間跳來跳去
         const raidRecoProgLabel = (name, n, stale) => { const q = name != null ? raidRecoQueuePos(name) : -1; const stage = name != null && raidRecoProg.get(name)?.stage; if(q < 0 && stage) return (stale ? '舊的推薦・' : '') + stage; return (stale ? '舊的推薦・' : '') + (q >= 0 ? `排隊中（前面還有 ${q + raidRecoQ.busy} 個）` : (stale ? '重新計算中 ' : '計算中 ') + Math.max(1, n || 1) + '%'); };
-        const raidRecoProgText = (el, n, name) => { el.textContent = raidRecoProgLabel(name, n, !!el.dataset.stale); };
+        const raidRecoProgText = (el, n, name) => { const t = raidRecoProgLabel(name, n, !!el.dataset.stale); if (el.textContent !== t) el.textContent = t; };
         // 個人推薦「計算中 %」：數字 1、2、3…慢慢往上跳到實際進度（不會一次跳一大段），重畫後馬上補回，不會閃掉
         const raidRecoProg = new Map();   // 名字 → { target, shown, timer }
         function raidRecoProgSet(name, t) {
@@ -13462,8 +13483,8 @@
             if (!g.timer) g.timer = setInterval(() => {
                 if (g.shown < g.target) g.shown = Math.min(g.target, g.shown + Math.max(1, Math.ceil((g.target - g.shown) / 6)));   // 落後越多追越快（算得快時也會走到 100%）
                 const bx = raidLogRecoBox(name);
-                if (bx && !raidLogRecoHtml.get(name)) { const rr = raidLogLastRanked.find(x => x.player === name); const html = `<div style="font-size:12px; color:#5a4a3a;">${raidRecoProgLabel(name, g.shown)}</div>`; const pct = bx.querySelector('[data-prog]'); if (pct) raidRecoProgText(pct, Math.max(1, g.shown), name); else bx.innerHTML = rr ? raidRecoWrap(rr, html.replace('<div ', '<div data-prog ')) : html; }
-            }, 50);
+                if (bx && (!raidLogRecoHtml.get(name) || bx.querySelector('[data-prog]'))) { const rr = raidLogLastRanked.find(x => x.player === name); const html = `<div data-prog style="font-size:12px; color:#5a4a3a;">${escapeHtml(raidRecoProgLabel(name, g.shown))}</div>`; const pct = bx.querySelector('[data-prog]'); if (pct) raidRecoProgText(pct, Math.max(1, g.shown), name); else bx.innerHTML = rr ? raidRecoWrap(rr, html) : html; }
+            }, 250);
         }
         const raidRecoDoneAt = new Map();
         function raidRecoProgStop(name) { const g = raidRecoProg.get(name); if (g && g.timer) clearInterval(g.timer); raidRecoProg.delete(name); }   // 收起來、不算了：停掉進度計時器（不寫 100%）
@@ -15523,7 +15544,7 @@
                     const badge = targets.length ? byPartRecoTagHtml({ targets, game: true, partLabel: escapeHtml(deckTargetLabel(targets.map(t => t.part))) }) : '';
                     const note = '<div class="rl-current-target" style="font-size:12px;color:#4a3728;margin-bottom:2px;">' + badge + '</div>';
                     el.innerHTML = note + (res && Number.isFinite(res.avg) && res.avg > 0
-                        ? '預估應打 ' + formatNumAlwaysM(res.avg) + (Number.isFinite(res.lo) && Number.isFinite(res.hi) ? '<span style="display:block;font-weight:600;color:#8a7a6a;font-size:12px;white-space:nowrap;">(' + formatNumAlwaysM(res.lo) + '～' + formatNumAlwaysM(res.hi) + ')</span>' : '')
+                        ? '應打 ' + formatNumAlwaysM(res.avg) + (Number.isFinite(res.lo) && Number.isFinite(res.hi) ? '<span style="display:block;font-weight:600;color:#8a7a6a;font-size:12px;white-space:nowrap;">(' + formatNumAlwaysM(res.lo) + '～' + formatNumAlwaysM(res.hi) + ')</span>' : '')
                         : '等待預定盤面精算');
                     continue;
                 }
@@ -16565,7 +16586,7 @@
             return raidSimMemoIdb.loadP;
         }
         function raidSimMemoIdbMark(key) {
-            if (!raidSimMemoIdb.db) return; raidSimMemoIdb.dirty.add(key);
+            raidSimMemoIdb.dirty.add(key); if (!raidSimMemoIdb.db) { raidSimMemoIdbLoad().then(()=>{if(raidSimMemoIdb.db && !raidSimMemoIdb.timer)raidSimMemoIdb.timer=setTimeout(raidSimMemoIdbFlush,3000);}); return; }
             if (!raidSimMemoIdb.timer) raidSimMemoIdb.timer = setTimeout(raidSimMemoIdbFlush, 3000);
         }
         function raidSimMemoIdbFlush() {

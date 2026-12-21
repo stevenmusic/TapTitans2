@@ -15563,12 +15563,15 @@
                 cache = { sig, results: new Map() };
                 raidSimDmgCache.set(name, cache);
             }
-            const current = [];
+            // 先在離線節點組好結果。中途重畫或更換推薦時，不把部分傷害寫到新牌組。
+            const current = [], pending = new Map(), staged = new Map();
+            if (raidLogRecoRows.get(name) !== rows) return;
+            box = raidLogRecoBox(name) || box;
             for (let i = 0; i < rows.length; i++) {
-                if (raidLogRecoRows.get(name) !== rows) return;   // 推薦換了：外面會再補一次新的
-                box = raidLogRecoBox(name) || box;   // 算的途中畫面可能重畫過（框換了一個新的），每次都抓目前畫面上的
-                const el = box.querySelector(`.rl-reco-dmg[data-i="${i}"]`);
-                if (!el) continue;
+                const live = box.querySelector('.rl-reco-dmg[data-i="' + i + '"]');
+                if (!live) continue;
+                const el = document.createElement('div');
+                staged.set(i, el);
                 const row = rows[i], cards = row.cards || row.rawCards || [];
                 if (cards.length !== 3 || cards.some(c => !me.lv[c])) { el.textContent = ''; continue; }
                 // 預留牌組使用選牌時的預定盤面精算結果，不用目前盤面覆蓋。
@@ -15596,18 +15599,23 @@
                 const key = JSON.stringify([raidSimBase(env, me, cards), plans]);
                 let res = cache.results.get(key);
                 if (!res) {
-                    el.textContent = '應打 計算中…';
-                    await new Promise(rs => setTimeout(rs, 0));
-                    if (raidLogRecoRows.get(name) !== rows) return;
-                    res = await raidSimDeck(P, env, me, cards, plans, true);
-                    if (raidLogRecoRows.get(name) !== rows) return;
-                    if (cache.results.size >= 32) cache.results.clear();
-                    cache.results.set(key, res);
+                    if (!pending.has(key)) pending.set(key, raidSimDeck(P, env, me, cards, plans, true).then(results => {
+                        if (cache.results.size >= 32) cache.results.clear();
+                        cache.results.set(key, results);
+                        return results;
+                    }));
+                    res = pending.get(key);
                 }
                 current.push({ i, cards, results: res });
             }
+            if (pending.size) {
+                for (const i of staged.keys()) {
+                    const live = box.querySelector('.rl-reco-dmg[data-i="' + i + '"]');
+                    if (live) live.textContent = '應打 計算中…';
+                }
+                await Promise.all(current.map(async entry => { entry.results = await entry.results; }));
+            }
             if (raidLogRecoRows.get(name) !== rows) return;
-            box = raidLogRecoBox(name) || box;
             const selected = raidJointTargets(current.map(x => x.results), env.hp);
             // 聯合搜尋用輪打估算分配部位，顯示時依出刀順序用剩血重新精算。
             const after = { ...env, board: { ...env.board }, hp: { ...env.hp }, hpSim: { ...env.hpSim }, miss: { ...env.miss } };
@@ -15620,8 +15628,7 @@
                     if (raidLogRecoRows.get(name) !== rows) return;
                     box = raidLogRecoBox(name) || box;
                 }
-                const el = box.querySelector('.rl-reco-dmg[data-i="' + i + '"]');
-                if (!el) continue;
+                const el = staged.get(i);
                 if (!(res?.avg > 0)) { el.textContent = '前組已打完，請重算'; continue; }
                 const targets = res.tg.map(part => ({ part, ...after.board[part] }));
                 let remaining = res.avg;
@@ -15640,6 +15647,12 @@
                 const badge = byPartRecoTagHtml({ targets, game: true, partLabel: escapeHtml(deckTargetLabel(res.tg)) });
                 const note = `<div class="rl-current-target" style="font-size:12px;color:#4a3728;margin-bottom:2px;">${badge}</div>`;
                 el.innerHTML = note + `應打 ${formatNumAlwaysM(res.avg)}` + (isFinite(res.lo) && isFinite(res.hi) ? `<span style="display:block; font-weight:600; color:#8a7a6a; font-size:12px; white-space:nowrap; margin:0 -8px; letter-spacing:-0.3px; text-align:center;">(${formatNumAlwaysM(res.lo)}～${formatNumAlwaysM(res.hi)})</span>` : '');   // 範圍算不出來（還沒精算）就只顯示應打
+            }
+            if (raidLogRecoRows.get(name) !== rows) return;
+            box = raidLogRecoBox(name) || box;
+            for (const [i, el] of staged) {
+                const live = box.querySelector('.rl-reco-dmg[data-i="' + i + '"]');
+                if (live) live.replaceChildren(...el.childNodes);
             }
             // 補好應打後再存一次畫面：之前存的是還沒補應打的版本，重畫或重開網頁時應打就不見了
             box = raidLogRecoBox(name) || box;
@@ -16561,9 +16574,24 @@
         // 牌組頁與推薦都比較精算後、扣除剩血上限的平均傷害。
         async function raidSimDeck(P, env, me, cards, plans, all = false) {
             const base = raidSimBase(env, me, cards);
-            const jobs = plans.map(({ tg, cap }) => ({
-                kind: 'f', base, o: { cards, tg, cap }, runs: RAID_SIM_FINAL_RUNS
-            }));
+            // 只合併模擬器可互換的目標序列。隨機擴散、彈射、跨部位疊層需保留實際位置。
+            const separate = cards.some(c => ['PlagueAttack', 'Swarm', 'FlakShot', 'CosmicBarb'].includes(c));
+            const splitLimbs = cards.includes('MoonBeam') || cards.includes('SkullBash');
+            const classes = {};
+            for (const [k, b] of Object.entries(env.board)) {
+                const type = k === 'Head' || k === 'ChestUpper' ? k : splitLimbs && k.startsWith('Leg') ? 'leg' : 'limb';
+                classes[k] = separate || base.hp?.[k] ? k : JSON.stringify([type, b.layer, !!b.cursed,
+                    cards.includes('DecayingAttack') ? base.miss?.[k] : null]);
+            }
+            const seen = new Map(), jobs = [];
+            const indices = plans.map(({ tg, cap }) => {
+                const key = tg.map(k => classes[k]).join('|');
+                if (!seen.has(key)) {
+                    seen.set(key, jobs.length);
+                    jobs.push({ kind: 'f', base, o: { cards, tg, cap }, runs: RAID_SIM_FINAL_RUNS });
+                }
+                return seen.get(key);
+            });
             let results;
             try { results = await raidSimParallel({ ...P, fg: true }, jobs); } catch {}
             const ranked = [];
@@ -16575,8 +16603,16 @@
                 }
                 ranked.push(result);
             }
-            ranked.sort((a,b) => b.avg - a.avg);
-            return all ? ranked : ranked[0];
+            // 還原全部位置，讓聯合搜尋仍可將各組分配到不同部位。
+            const Q = P.rangeQ || (results ? [0.96, 1.04] : raidCalSpread);
+            const expanded = plans.map(({ tg, cap }, i) => {
+                const r = ranked[indices[i]];
+                if (r.cap === cap) return r.tg === tg ? r : { ...r, tg };
+                const limit = cap > 0 ? cap : Infinity, avg = Math.min(r.raw, limit);
+                return { ...r, tg, cap, avg, lo: Math.min(avg * Q[0], limit), hi: Math.min(avg * Q[1], limit) };
+            });
+            expanded.sort((a,b) => b.avg - a.avg);
+            return all ? expanded : expanded[0];
         }
         // 挑出 n 組（卡片不重複）讓 n 組加總最高：全部快速篩一次，前段的再跑 200 次，最後搜尋所有不撞卡的組合
         let raidSimRankBusy = 0;
@@ -16887,9 +16923,24 @@
         // 最佳：一次搜尋現在打和預留打法，卡片不能跨組重複。pool 已按平均傷害遞減排序。
         async function raidBestSet(pool, n, take, untake, hp) {
             // 快收尾時，當前盤面最多只能打掉剩血。每種預留牌都共用同一張核心卡，至多各選一組。
-            const future = pool.filter(o => o.reserve || o.flakLater);
+            // 每組指定一張常見卡。同一張卡最多選一次，用各類的最高分算搜尋上限。
+            const ids = new Map(), counts = [];
+            const cards = pool.map(o => o.cards.map(c => {
+                if (!ids.has(c)) { ids.set(c, ids.size); counts.push(0); }
+                const id = ids.get(c);
+                counts[id]++;
+                return id;
+            }));
+            const bucket = cards.map(cs => cs.reduce((a,b) => counts[a] >= counts[b] ? a : b));
+            const occupied = new Uint8Array(ids.size), seen = new Float64Array(ids.size);
+            let stamp = 0;
+            const free = i => {
+                const c = cards[i];
+                return !(occupied[c[0]] || occupied[c[1]] || occupied[c[2]]);
+            };
+            const future = pool.map((o,i) => i).filter(i => pool[i].reserve || pool[i].flakLater);
             let best = [], high = -1, ticks = 0;
-            const chosen = [], used = new Set();
+            const chosen = [];
             function* search(start, total) {
                 if (chosen.length > best.length || (chosen.length === best.length && total > high)) {
                     best = chosen.slice();
@@ -16897,14 +16948,14 @@
                 }
                 const need = n - chosen.length;
                 if (!need) return;
-                const free = o => !o.cards.some(c => used.has(c));
                 if (hp && best.length === n) {
                     let ceiling = total + Object.values(hp).reduce((s,v) => s + v, 0);
                     if (ceiling <= high) {
                         const kinds = new Set();
-                        for (const o of future) {
+                        for (const index of future) {
+                            const o = pool[index];
                             const kind = o.reserve || 'flak';
-                            if (kinds.has(kind) || !free(o)) continue;
+                            if (kinds.has(kind) || !free(index)) continue;
                             kinds.add(kind);
                             ceiling += o.avg;
                             if (kinds.size === need || ceiling > high) break;
@@ -16917,22 +16968,27 @@
                     const o = pool[i];
                     if (chosen.length + pool.length - i < best.length) break;
                     if (best.length === n && total + need * o.avg <= high) break;
-                    if (!free(o)) continue;
-                    // 忽略剩餘候選彼此衝突與扣血，算出這段候選能得到的上限。
+                    if (!free(i)) continue;
+                    // 同類只取第一個可用候選。其餘撞卡或扣血只會讓合計更低。
                     if (best.length === n && need > 1) {
                         let bound = total, left = need;
+                        stamp++;
                         for (let j = i; j < pool.length && left; j++) {
-                            if (free(pool[j])) { bound += pool[j].avg; left--; }
+                            const b = bucket[j];
+                            if (seen[b] === stamp || !free(j)) continue;
+                            seen[b] = stamp;
+                            bound += pool[j].avg;
+                            left--;
                         }
                         if (left || bound <= high) break;
                     }
-                    o.cards.forEach(c => used.add(c));
+                    for (const c of cards[i]) occupied[c] = 1;
                     chosen.push(o);
                     const delta = take(o);
                     yield* search(i + 1, total + delta.g);
                     untake(delta);
                     chosen.pop();
-                    o.cards.forEach(c => used.delete(c));
+                    for (const c of cards[i]) occupied[c] = 0;
                 }
             }
             for (const _ of search(0, 0)) await raidMainTick();

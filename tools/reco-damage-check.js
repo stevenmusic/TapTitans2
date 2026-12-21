@@ -141,6 +141,29 @@ const assert = require('node:assert/strict');
       later.hpSim.ChestUpper = [0,1e10];
       const check = raidSimFinal(P, later, me, { cards:deckSimCards, tg:['ChestUpper'], cap:1e10 });
       if (!second.textContent.includes('應打 ' + formatNumAlwaysM(check.avg))) throw Error('second damage ' + second.textContent);
+      // 六組一次顯示，含預留組。DOM 觀察者不應看到只有部分組數的傷害。
+      const decks = [['MoonBeam','MirrorForce','BurstBoost'],['SkullBash','Haymaker','TeamTactics'],
+        ['Shadow','Disease','BattleDrums'],['RazorWind','Fragmentize','LimbSupport'],plague,['BarbedMorningstar','Weaken','AstralEcho']];
+      raw.cards = decks.flat().map(skill_name => ({skill_name,level:50}));
+      raidBannedParts = ['ChestUpper'];
+      for (const p of Object.values(raidState.parts)) p.armor = p.armorMax = p.body = p.bodyMax = 1e10;
+      const batch = decks.map((cards,i) => i<4 ? {cards} : {cards,voidLater:i===4,msLater:i===5,
+        simDmg:{tg:['Head'],avg:i*1e8},targets:[{part:'Head',layer:'body'}]});
+      box.innerHTML = batch.map((_,i) => '<div class="rl-reco-dmg" data-i="'+i+'"></div>').join('');
+      raidLogRecoRows.set('Test',batch);
+      const frames = [], observer = new MutationObserver(() => frames.push([...box.children].filter(x=>/應打 [0-9]/.test(x.textContent)).length));
+      observer.observe(box,{subtree:true,childList:true});
+      await raidSimFillRecoDamage('Test',box);
+      observer.disconnect();
+      if (!frames.includes(6) || frames.some(n => n>0 && n<6)) throw Error('partial display '+frames);
+      const full = await raidSimEnv(), player = raidSimPlayerNow(raidClanData.byCode.get('test'),full);
+      const sameType = ['HandLeft','HandRight','LegUpperLeft'].map((k,i)=>({tg:[k],cap:i===0?1e6:1e10}));
+      const expanded = await raidSimDeck(P,full,player,decks[0],sameType,true);
+      for (const p of sameType) {
+        const exact = raidSimFinal(P,full,player,{...p,cards:decks[0]});
+        const got = expanded.find(x=>x.tg[0]===p.tg[0]);
+        if (!got || got.avg!==exact.avg || got.hi!==exact.hi) throw Error('target or cap '+p.tg);
+      }
       return results;
     });
     for (const { expected, shown } of samples) assert.equal(shown, expected);

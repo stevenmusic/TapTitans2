@@ -21,6 +21,28 @@ const P0 = { burst: 1.17, aff: 1.0, weakenDur: 3, decayMissing: 0.35, decayK: 0.
    taps, dur, tau（每下點擊基礎傷害）, mirror（0～0.35）, curse: { type: 'Burst'|'Afflicted'|'Body', per }, buff: { burstChance, burstDamage, affChance, affDamage, all }
 */
 function simAttack(opt, P = P0, batch) {
+  const cal = opt.logCal;
+  if (!cal) return simRawAttack(opt, P, batch);
+  // 與紀錄的「點擊＋各卡傷害」加權一致。扣血使用未套滾動校正的傷害。
+  const factor = deckKf(cal.deck, opt.targets?.length || 1) * cal.factor;
+  const adjust = result => {
+    result.tap *= cal.tap * factor;
+    let total = result.tap;
+    for (const id in result.by) {
+      result.by[id] *= (cal.card[id] || 1) * factor;
+      total += result.by[id];
+    }
+    result.total = total;
+    return result;
+  };
+  const result = simRawAttack(opt, { ...P, k: cal.k, tapK: 1, deckK: null }, batch);
+  if (batch?.run) {
+    const run = batch.run;
+    batch.run = seed => adjust(run(seed));
+  }
+  return adjust(result);
+}
+function simRawAttack(opt, P, batch) {
   // 效能：卡片數值表先存起來（跟外面的 A 完全一樣的查法，只是不用每次去大表找）；aLast：每張卡記上一次查的等級和數值，等級一樣就直接用（只在這一刀的模擬裡，等級不同就重查）
   const aTab = new Map(), aLast = new Map(); const A = (id, lv) => { let c = aLast.get(id); if (c !== undefined && c.lv === lv) return c.v; let a = aTab.get(id); if (a === undefined) { const s = SK[id]; a = s ? s.a : null; aTab.set(id, a); } const v = a ? a[Math.max(1, Math.min(150, Math.round(lv))) - 1] : 0; if (c === undefined) aLast.set(id, { lv, v }); else { c.lv = lv; c.v = v; } return v; };
   const R = rng(opt.seed || 1);

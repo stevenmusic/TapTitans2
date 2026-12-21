@@ -7412,7 +7412,7 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_VER = 128;
+        const RAID_RECO_VER = 129;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -8005,6 +8005,7 @@
                 Object.entries((j && j.sim) || {}).forEach(([k, v]) => {
                     const old = raidSimExpMap.get(k);
                     if (!old || old.v !== v.v || old.exp !== v.exp) {
+                        if (old && old.v !== v.v) raidDeckCalAt = 0;
                         raidCsExpBy.delete(k);
                         changed = true;
                     }
@@ -8398,6 +8399,7 @@
         let raidRatioScale = { play: 1, pick: 1 };   // 打法、配卡這場用的校正（中位數）
         function buildRaidLogRanking(keyword) {
             raidSimExpLoad();
+            if (!raidLogDemoActive && raidSimExpMap.size >= 50) refreshRaidLogCalibration();
             setTimeout(raidSimPickAuto, 0);
             const fullLog = raidLogDemoActive ? raidLogDemoData.slice() : serverAttackLogCache;
             // 用場次篩選時，直接沿用 buildRaidSessions() 算好的那份攻擊清單（已經把沒有場次標記的
@@ -8422,10 +8424,8 @@
 
             const expectedById = raidLogExpectedDamage(attacksByIdentity);   // 每人的期望均傷（突襲等級 RL＋卡片等級擬合），整場一起算（不受搜尋影響）
             const keywordLower = (keyword || '').toLowerCase();
-            let identities = [...attacksByIdentity.keys()];
-            if (keywordLower) {
-                identities = identities.filter(id => latestByIdentity.get(id).name.toLowerCase().includes(keywordLower));
-            }
+            // 先用全場玩家計算公會中位數，搜尋只影響最後顯示的名單。
+            const identities = [...attacksByIdentity.keys()];
             // 沒人出刀（剛開打 0 筆）也不要直接回空的：下面還要把公會成員列成「尚未出刀」，才按得到推薦
 
             const ranked = identities.map(identity => {
@@ -8516,11 +8516,10 @@
                 [...raidClanData.byCode.values()].sort((x, y) => ((prevDmg.get(y.raw && y.raw.player_code) || prevDmg.get(y.raw && y.raw.name) || 0) - (prevDmg.get(x.raw && x.raw.player_code) || prevDmg.get(x.raw && x.raw.name) || 0))).forEach(v => {
                     const p = v.raw;
                     if (!p || !p.name || have.has(p.player_code) || have.has(p.name)) return;
-                    if (keywordLower && !p.name.toLowerCase().includes(keywordLower)) return;
                     ranked.push({ player: p.name, identity: p.player_code, attackCount: 0, totalDamage: 0, attacks: [], hasLowAttack: false, notYet: true, playRatio: null, pickInfo: null, expectedAvg: 0, overallRatio: null, overallLow: false, missedCount: 0 });
                 });
             }
-            return ranked;
+            return keywordLower ? ranked.filter(r => r.player.toLowerCase().includes(keywordLower)) : ranked;
         }
 
         // 輪次校正：伺服器偶爾在換輪後幾十秒內還把攻擊記成上一輪（官方換輪事件比攻擊晚到）。
@@ -12857,7 +12856,7 @@
             raidRecoServerLast.why = '';
             if (!raidClanData) { await raidLoadClanData().catch(() => null); for (let i = 0; i < 40 && !raidClanData && raidClanDataLoading; i++) await new Promise(res => setTimeout(res, 300)); }
             const k0 = raidRecoRunKey(r); if (!k0) { raidRecoServerLast.why = raidClanData ? '沒有帳號代碼（或水晶模擬中）' : '帳號資料沒載到'; return null; }
-            const vers = [0, 1, 2, 3, 4, 5].map(d => RAID_RECO_VER - d).filter(v => v >= 128), keys = vers.map(v => k0.replace(`recorun_v${RAID_RECO_VER}_`, `recorun_v${v}_`));
+            const vers = [0, 1, 2, 3, 4, 5].map(d => RAID_RECO_VER - d).filter(v => v >= 129), keys = vers.map(v => k0.replace(`recorun_v${RAID_RECO_VER}_`, `recorun_v${v}_`));
             let got = await kvGetMany(keys, true);
             if (got === null) { await new Promise(res => setTimeout(res, 1500)); got = await kvGetMany(keys, true); }   // 連線失敗：等一下再試一次
             if (got === null) { raidRecoServerLast.why = '伺服器連不上'; return null; }
@@ -13185,7 +13184,7 @@
         }
         // 同一個人、同樣的盤面（各部位層別）、同樣用過的卡和等級：晨星組、全部組合算過就直接用（盤面小變化、別人出刀不重算）
         const raidSimMemo = new Map();
-        function raidSimMemoKey(tag, r, info) { const P = (raidState && raidState.parts) || {}; const v = raidAccountInfo(r.player); const lv = v ? Object.entries(raidSimPlayerNow(v, { morale: 0, season: {} }).lv || {}).sort().map(([c, l]) => c + l).join(',') : '';
+        function raidSimMemoKey(tag, r, info) { const P = (raidState && raidState.parts) || {}; const v = raidAccountInfo(r.player); const lv = v ? Object.entries(raidSimPlayerNow(v, { morale: 0, season: raidSimSeasonBonus() }).lv || {}).sort().map(([c, l]) => c + l).join(',') : '';
             return [tag, r.player, raidBossId(), (raidBannedParts || []).slice().sort().join(), Object.keys(P).sort().map(k => k + ((Number(P[k].armor) || 0) > 0 ? 'A' : (Number(P[k].body) || 0) > 0 ? 'B' : 'S')).join(''), [...(info.used || [])].sort().join(), lv, raidCalSig()].join('|'); }   /* 校正每小時更新：晨星、凱旋、全部組合的暫存也要跟著換，不然推薦跟攻擊紀錄的應打不一致 */
         async function raidSimMemoGet(tag, r, info, fn) { const k = raidSimMemoKey(tag, r, info); if (raidSimMemo.has(k)) return raidSimMemo.get(k); const p = fn().catch(() => null); raidSimMemo.set(k, p); if (raidSimMemo.size > 300) raidSimMemo.delete(raidSimMemo.keys().next().value); const v = await p; if (v == null) raidSimMemo.delete(k); return v; }
         async function raidSimMorningBest(r, info, data) { return raidSimMemoGet('ms', r, info, () => raidSimMorningBest0(r, info, data)); }
@@ -13635,7 +13634,8 @@
                     const playable = (cards) => !raidSimDeckBanned(cards) && cards.every(n => !RAID_SIM_EXCLUDE.has(n)) && hitParts(cards).length > 0;
                     // 這位玩家的卡片等級（所有攻擊紀錄裡最近一次的）：跟公會中位數比，強的卡組合往前排
                     const [allLv] = await Promise.all([loadAllCardLevels(), cardCsvLoad()]);
-                    const pLv = (allLv && allLv[r.player]) || {};
+                    const account = raidAccountInfo(r.player);
+                    const pLv = account?.raw?.cards?.length ? currentCardLevels(account) : (allLv && allLv[r.player]) || {};
                     const medLv = guildCardMedians();
                     const deckF = (cards) => Math.cbrt(cards.reduce((x, c) => x * myCardFactor(c, medLv, pLv), 1));
                     const recoWith = (exclude, n) => {
@@ -13673,7 +13673,7 @@
                     if (!quick) await raidRecoCalWait(r);   /* 校正還沒算好（剛打開網頁，這兩場的應打還在載）就先等：不然先用沒校正的算一次，校正好了 2 分鐘後又整批重算 */
                     const split0 = raidNextOn() && (!nextRound || predicted) ? await raidNextBossSplit(Math.min(info.remaining || 0, RAID_ATTACKS_MAX), r.player).catch(() => null) : null;   // 要留幾組給下一隻王（王的血一直在掉，組數變了要重算）
                     const reuseSig = JSON.stringify([raidNextOn() ? 'next' + (split0 ? split0.m : 0) : '', raidBossId(), (raidBannedParts || []).slice().sort(), Object.entries(raidState.parts).map(([k, x]) => k + ((Number(x.armor) || 0) > 0 ? (x.cursed ? 'a' : 'A') : (Number(x.body) || 0) > 0 ? 'B' : 'S')).sort(), (ph => ph ? ph.phase + ':' + (ph.order || []).slice(0, 1).join(',') : '')(raidPhaseInfo(await raidSimEnv())) /* 打王順序只看第一個（現在該先打的部位）：後面幾個部位互換順序，推薦的組幾乎不變，不用整套重算 */, nextRound, voidLaterGo, sixNow, raidRecoFinPref.get(r.player), raidRecoVoidPref.get(r.player), !!(skel && skel.ok), !!(vReach && vReach.ok), await (async () => { const e = await raidSimEnv(); return JSON.stringify([e.buff, e.extraSec, e.curse, e.morale]); })(), raidCalSig()]);   /* 凱旋行軍／瘋狂無效等不等得到變了也要重算；校正換了也重算（不然沿用舊校正算的推薦、伺服器共用的別台裝置舊結果，跟牌組頁、攻擊紀錄的應打對不上） */
-                    const meNow0 = (() => { const v = raidAccountInfo(r.player); return v ? raidSimPlayerNow(v, { morale: 0, season: {} }) : null; })(), lvNow = meNow0 ? meNow0.lv : {};
+                    const meNow0 = (() => { const v = raidAccountInfo(r.player); return v ? raidSimPlayerNow(v, { morale: 0, season: raidSimSeasonBonus() }) : null; })(), lvNow = meNow0 ? meNow0.lv : {};
                     const pwNow = raidRecoPower(meNow0);   // 帳號整體強度（突襲等級、忠誠度、死靈熊研究）：變了也要重算（以前只看卡片等級，mfchen 升級後沿用的推薦應打少算 1.9%）   // 卡片等級（換水晶、攻擊紀錄等級更新）：沿用的組用到的卡等級變了就重算
                     const force = raidRecoForce.has(r.player);   // 手動按的：這次不沿用。算完才清掉（排隊時被新的一次取代，新的那次也要照樣重算，不能變成沿用）
                     let reuse = oldRows ? oldRows : force ? null : raidRecoReuse(r.player, reuseSig, info.used, n0, lvNow, pwNow); let reuseWhy = raidRecoReuse.why || '';   /* 原因馬上記下來：好幾個人同時在算，raidRecoReuse.why 會被別人蓋掉（記錄會寫錯原因） */   // oldRows：伺服器上次的推薦，只拿來先畫出來
@@ -15601,8 +15601,11 @@
             try { localStorage.setItem(CARDLV_ME_KEY, name); } catch (e) {}
             { const sel = document.getElementById('cardlv-sel'); if (sel && sel.value !== name) sel.value = name; }
             const lv = { ...((allCardLevels && allCardLevels[name]) || {}) };
-            // 攻擊紀錄只看得到他用過的卡：沒用過的卡用官方帳號資料補上（卡片等級和水晶取高的＋賽季加成），全部卡都列
-            try { if (!raidClanData) await raidLoadClanData(); const acct0 = raidAccountInfo(name); if (acct0 && acct0.raw) { let season = {}; try { season = raidSimSeasonBonus() || {}; } catch (e) {} (acct0.raw.cards || []).forEach(c => { if (lv[c.skill_name] == null) { const b = raidSimBaseLevel(acct0.raw, c.skill_name); if (b > 0) lv[c.skill_name] = b + (season[c.skill_name] || 0); } }); } } catch (e) {}
+            try {
+                if (!raidClanData) await raidLoadClanData();
+                const acct = raidAccountInfo(name);
+                if (acct?.raw) Object.assign(lv, currentCardLevels(acct));
+            } catch (e) {}
             const med = guildCardMedians();
             document.getElementById('cardlv-name').textContent = name;
             const body = document.getElementById('cardlv-body');
@@ -15758,6 +15761,7 @@
             const expN = (sa) => { const seen = new Set(); let n = 0; [...(Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []), ...(sessionAttacksCache.get(sa) || [])].forEach(a => { if (n >= 50 || !a || a.raidStartedAt !== sa || !a.cards || a.cards.length !== 3) return; const k = raidSimExpKey(a); if (seen.has(k)) return; seen.add(k); const sx = raidSimExpMap.get(k); if ((sx && sx.v >= 3 && sx.by) || raidCsExpBy.get(k)) n++; }); return n; };
             const same = cur0 && SS.slice(1).find(x => x && x.buffType && x.buffType === cur0.buffType && (x.attackCount || 0) >= 300 && expN(x.startedAt) >= 50);
             const ss = [cur0, same || SS[1]].map(x => x && x.startedAt).filter(Boolean); if (!ss.length) return null;
+            const durationStarts = new Set(SS.filter(x => x && ss.includes(x.startedAt) && sessionBuffFor(x) === 'afflictionDuration').map(x => x.startedAt));
             const seenK = new Set(), atks = [...(Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []), ...ss.flatMap(sa => sessionAttacksCache.get(sa) || [])]
                 .filter(a => { if (!a || a.placeholder || !ss.includes(a.raidStartedAt) || !a.cards || a.cards.length !== 3 || a.imported) return false; const k = raidSimExpKey(a); if (seenK.has(k)) return false; seenK.add(k); return true; })
                 .sort((x, y) => (y.attackDatetime || '').localeCompare(x.attackDatetime || ''));
@@ -15767,7 +15771,7 @@
             const VER_CARDS = { 5: ['DecayingAttack'], 6: ['PlagueAttack'], 7: ['InnerTruth'], 8: ['TriangleSupport'], 10: ['WhipOfLightning'], 11: ['WhipOfLightning', 'PowerBubble'], 12: ['PowerBubble'], 13: ['PowerBubble'], 14: ['PowerBubble'] };
             let vMax = 0; atks.forEach(a => { const e = ebOf(a); if (e && e.v > vMax) vMax = e.v; });
             const stale = (a, v) => { if (!(v >= 3)) return true; const cs = a.cards.map(c => c.name); for (let x = v + 1; x <= vMax; x++) if ((VER_CARDS[x] || []).some(c => cs.includes(c))) return true; return false; };
-            const ebMap = new Map(); atks.forEach(a => { const e = ebOf(a); if (e && (!vMax || !stale(a, e.v))) ebMap.set(raidSimExpKey(a), e); });
+            const ebMap = new Map(); atks.forEach(a => { const e = ebOf(a); if (e && !(durationStarts.has(a.raidStartedAt) && e.v < 15) && (!vMax || !stale(a, e.v))) ebMap.set(raidSimExpKey(a), e); });
             /* 滾動校正：所有牌組用同一套規則，不設「幾刀以上才修」的門檻，刀數少就少修一點、刀數多就修足（收縮估計）：
                  修正量 ＝ 實際偏差 × 可信度，可信度 ＝ n·τ² ÷ (n·τ² ＋ σ²)
                  n：刀數（這一場 1、上一場 0.5，越新越重；同一個人最多算 2 刀，避免一個人的狀況被當成牌組的偏差）
@@ -15894,10 +15898,14 @@
         function raidDeckFactorOf(cards, n) { const k = raidDeckKeyOf(cards); const t = raidDeckCal || raidDeckCalBase || {}; return raidDeckKf(t[k], n) * raidSupFactorOf(cards); }
         /* 整組修正乘上一個倍數（數字或 [f, β, x0] 都可以） */
         function raidDeckKMul(v, f) { return Array.isArray(v) ? [v[0] * f, v[1], v[2]] : (typeof v === 'number' && v > 0 ? v : 1) * f; }
+        // 攻擊紀錄和推薦共用校正。只看排行也要在應打資料到齊後更新。
+        function refreshRaidLogCalibration() {
+            if (Date.now() - raidDeckCalAt > RAID_DECK_CAL_HOURS * 3600 * 1000) { const c = raidDeckCalCompute(); if (c) { raidCardCal = c.card; raidDeckCal = c.deck; raidTapCal = c.tap || 1; raidPlayerTau = c.ptau || {}; raidSupCal = c.sup || {}; raidPairCal = c.pair || {}; raidPlayerCal = RAID_PLAYER_CAL_ON && c.player ? c.player : { tap: {}, card: {}, share: {} }; if (c.spread) { raidCalSpreadFromData = true; raidCalSpreadSave(c.spread); try { kvSet(RAID_RANGE_KV, { q: c.spread, at: Date.now() }); } catch (e) {} /* 每小時算一次就寫一次：伺服器滿了會刪最久沒更新的，常寫才不會被刪 */ } raidDeckCalAt = Date.now(); } }
+        }
         function raidDeckCalApply(P) {
             if (!raidDeckCalBase) raidDeckCalBase = { ...(P.deckK || {}) };
             if (!raidCardKBase) raidCardKBase = { ...(P.k || {}) };
-            if (Date.now() - raidDeckCalAt > RAID_DECK_CAL_HOURS * 3600 * 1000) { const c = raidDeckCalCompute(); if (c) { raidCardCal = c.card; raidDeckCal = c.deck; raidTapCal = c.tap || 1; raidPlayerTau = c.ptau || {}; raidSupCal = c.sup || {}; raidPairCal = c.pair || {}; raidPlayerCal = RAID_PLAYER_CAL_ON && c.player ? c.player : { tap: {}, card: {}, share: {} }; if (c.spread) { raidCalSpreadFromData = true; raidCalSpreadSave(c.spread); try { kvSet(RAID_RANGE_KV, { q: c.spread, at: Date.now() }); } catch (e) {} /* 每小時算一次就寫一次：伺服器滿了會刪最久沒更新的，常寫才不會被刪 */ } raidDeckCalAt = Date.now(); } }
+            refreshRaidLogCalibration();
             const k = { ...raidCardKBase }; Object.entries(raidCardCal).forEach(([c, f]) => { k[c] = (k[c] || 1) * f; }); P.k = k; P.tapK = raidTapCal; P.rangeQ = raidCalSpread;
             P.deckK = { ...(raidDeckCal || raidDeckCalBase) };
             if (Object.keys(raidSupCal).length || Object.keys(raidPairCal).length) { try { raidDeckUsesMap().forEach((n, key) => { const cs = key.split('+'), f = raidSupFactorOf(cs); if (f !== 1) P.deckK[key] = raidDeckKMul(P.deckK[key], f); }); } catch (e) {} }   /* 推薦用的模擬器只認整組的修正：輔助卡的偏差展開到每一組公會打過的牌組 */
@@ -16180,13 +16188,21 @@
             const me = raidSimPlayer(v, env.morale, env.season);
             const code = v && v.raw && v.raw.player_code, latest = serverSessionsSummary && serverSessionsSummary[0] && serverSessionsSummary[0].startedAt;
             if (code || (v && v.raw && v.raw.name)) me.tau *= raidPlayerTauOf(code) !== 1 ? raidPlayerTauOf(code) : raidPlayerTauOf(v && v.raw && v.raw.name);   // 個人整體強度（點擊量出來，推薦、牌組頁跟攻擊紀錄同一個係數）
-            if (!code) return me;
-            const seen = {};
-            (Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []).forEach(a => {
-                if (!a || a.placeholder || a.playerCode !== code || (latest && a.raidStartedAt && a.raidStartedAt !== latest) || !a.cards || a.cards.some(c => c.name === 'MagicPotion')) return;
-                a.cards.forEach(c => { const l = Number(c.level) || 0; if (l > (seen[c.name] || 0)) seen[c.name] = l; });
-            });
-            Object.entries(seen).forEach(([c, l]) => { if (me.lv[c]) me.lv[c] = l; });
+            if (!code || !latest || raidPreview || v.raw._crystalOv) return me;
+            // 只採本場最後一次確定的等級。未標場次的舊刀可能含上季加成。
+            const seen = new Map();
+            for (const a of serverAttackLogCache || []) {
+                if (!a || a.placeholder || a.playerCode !== code || a.raidStartedAt !== latest ||
+                    !a.cards || a.cards.some(c => c.name === 'MagicPotion')) continue;
+                const ts = Date.parse(a.attackDatetime) || Number(a.ts) || 0;
+                for (const c of a.cards) {
+                    const level = Number(c.level);
+                    if (level > 0 && me.lv[c.name] && ts >= (seen.get(c.name) || 0)) {
+                        seen.set(c.name, ts);
+                        me.lv[c.name] = level;
+                    }
+                }
+            }
             return me;
         }
         // 給模擬器的部位剩血 { 部位: [盔甲, 肉體] }：只給剩不多的部位（盔甲或肉體 3B 以下），取整（1B 以下 50M、以上 250M），血量小變不會一直重算
@@ -16785,7 +16801,7 @@
             try { P = raidPlayerP(await raidSimLoad(), name); } catch (e) { box.innerHTML = '<div style="font-size:12px; color:#c0392b;">模擬器載入失敗，請重新整理再試。</div>'; return; }
             const env = await raidSimEnv();
             const { board, curse, buff, extraSec, morale, season, plans } = env;
-            const me = raidSimPlayer(v, morale, season);
+            const me = raidSimPlayerNow(v, env);
             // 候配卡組：公會實際打過的牌組（前 15 名的統計），這個人三張卡都有、不含不推薦的卡
             const data = await loadByPartStats(byPartTop, byPartStatsGroup(currentSessionBuff()));
             const cands = (await raidSimCandidateDecks(data)).filter(d => !raidSimDeckBanned(d.cards) && d.cards.every(c => me.lv[c] > 0 && !RAID_SIM_EXCLUDE.has(c)));
@@ -17681,16 +17697,17 @@
             if (!allCardLevelsPending) allCardLevelsPending = loadAllCardLevelsNow().then(cardLevelsFillFromClan).finally(() => { allCardLevelsPending = null; });
             return allCardLevelsPending;
         }
-        // 攻擊紀錄只看得到每個人用過的卡：其他卡用官方帳號資料補上（卡片和水晶取高＋賽季加成），全公會每個人的卡都補齊（沒出過刀的成員也加進來）
+        // 歷史卡等可能帶有上一季加成。帳號資料齊全時一律重建，保留水晶等級。
+        function currentCardLevels(v) {
+            return raidSimPlayerNow(v, { morale: 0, season: raidSimSeasonBonus() }).lv;
+        }
         async function cardLevelsFillFromClan(map) {
             try {
                 if (!raidClanData) await raidLoadClanData();
                 if (!raidClanData || !map) return map;
-                let season = {}; try { season = raidSimSeasonBonus() || {}; } catch (e) {}
                 raidClanData.byCode.forEach(v => {
-                    const p = v.raw; if (!p || !p.name) return;
-                    const e = map[p.name] || (map[p.name] = {});
-                    (p.cards || []).forEach(c => { if (e[c.skill_name] == null) { const b = raidSimBaseLevel(p, c.skill_name); if (b > 0) e[c.skill_name] = b + (season[c.skill_name] || 0); } });
+                    const p = v.raw;
+                    if (p?.name && p.cards?.length) map[p.name] = currentCardLevels(v);
                 });
                 if (map === allCardLevels) allCardLevelsAt = Date.now();
             } catch (e) {}

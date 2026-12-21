@@ -52,6 +52,26 @@ const guildAuth = (() => {
     location.hash = 'raid';
     location.reload();
   }
+  let recovering = null;
+  async function recover() {
+    if (recovering) return recovering;
+    if (!token || storage.getItem(sessionKey) !== token) return false;
+    const id = ids.find(id => { try { return JSON.parse(storage.getItem(slot(id)))?.token === token; } catch { return false; } });
+    if (!id) { reset(); return false; }
+    const key = 'tt2_recover_at_' + id;
+    if (Date.now() - Number(storage.getItem(key) || 0) < 60000) return false;
+    storage.setItem(key, String(Date.now()));
+    recovering = (async () => {
+      try {
+        const r = await nativeFetch(origin + '/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, redirect: 'error', body: JSON.stringify({ guild: id }) });
+        if (!r.ok) return false;
+        const entry = await r.json();
+        if (entry.guild !== id || !/^[a-f0-9]{64}$/.test(entry.token) || !(entry.expires > Date.now()) || storage.getItem(sessionKey) !== token) return false;
+        remember(entry); activate(entry.token); return true;
+      } catch { return false; }
+    })();
+    try { return await recovering; } finally { recovering = null; }
+  }
   function reset() {
     root.style.visibility = 'hidden';
     if (storage.getItem(sessionKey) === token) {
@@ -69,7 +89,7 @@ const guildAuth = (() => {
     if (!token) return false;
     try {
       const response = await nativeFetch(origin + '/auth/session', { headers, redirect: 'error' });
-      if (response.status === 401) { reset(); return false; }
+      if (response.status === 401) { await recover(); return false; }
       if (!response.ok) return false;
       const { guild, expires, history } = await response.json();
       if (!ids.includes(guild) || !(expires > Date.now())) return false;
@@ -82,7 +102,7 @@ const guildAuth = (() => {
       // Browser timers overflow after ~24.8 days.
       function checkExpiry() {
         const left = expires - Date.now();
-        if (left <= 0) reset();
+        if (left <= 0) recover();
         else setTimeout(checkExpiry, Math.min(left, 86400000));
       }
       checkExpiry();
@@ -98,7 +118,7 @@ const guildAuth = (() => {
     const h = new Headers(init?.headers || input.headers);
     h.set('Authorization', headers.Authorization);
     const r = await nativeFetch(input, { ...init, headers: h, redirect: 'error', cache: init?.cache || 'default' });
-    if (r.status === 401 && (await nativeFetch(origin + '/auth/session', { headers })).status === 401) reset();
+    if (r.status === 401 && (await nativeFetch(origin + '/auth/session', { headers })).status === 401) await recover();
     return r;
   };
   async function login(event) {
@@ -203,5 +223,5 @@ const guildAuth = (() => {
     });
   });
   return { ready, origin, levels, buffs, get active() { return active; }, get prefix() { return prefix; },
-    socketAuth: () => ({ token }) };
+    recover, socketAuth: () => ({ token }) };
 })();

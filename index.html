@@ -3387,6 +3387,7 @@
                             <option value="burstChance">爆發機會</option>
                             <option value="afflictionDamage">苦痛傷害</option>
                             <option value="afflictionChance">苦痛機會</option>
+                            <option value="afflictionDuration">苦痛持續時間</option>
                             <option value="support">支援</option>
                             <option value="timeBoost">時間增益</option>
                             <option value="allDamage">全突襲傷害</option>
@@ -5078,12 +5079,12 @@
         // 加成顏色：爆發紅、苦痛藍、支援綠（時間增益另用橘）
         const RAID_BUFF_COLORS = {
             burstDamage: '#d32f2f', burstChance: '#d32f2f',
-            afflictionDamage: '#1976d2', afflictionChance: '#1976d2',
+            afflictionDamage: '#1976d2', afflictionChance: '#1976d2', afflictionDuration: '#1976d2',
             support: '#2E7D32', timeBoost: '#ef8f00', allDamage: '#6a3d9a'
         };
         const RAID_BUFF_ZH = {
             burstDamage: '爆發傷害', burstChance: '爆發機會',
-            afflictionDamage: '苦痛傷害', afflictionChance: '苦痛機會',
+            afflictionDamage: '苦痛傷害', afflictionChance: '苦痛機會', afflictionDuration: '苦痛持續時間',
             support: '支援', timeBoost: '時間增益', allDamage: '全突襲傷害'
         };
         function applyBuffSelectColor() {
@@ -6863,7 +6864,7 @@
             if (raidPredictFor === sd.valid_from + '|' + pr.next && raidState && raidState.predicted) return true;
             raidPredictFor = sd.valid_from + '|' + pr.next;
             const bansByName = {}; [...new Set(raid.seq)].forEach(n => { const tt = raid.titans.find(x => x.n === n); if (tt) bansByName[n] = ticketBestBansAuto(tt, raid); });
-            const BUFF = { AfflictedChance: 'afflictionChance', AfflictedDamage: 'afflictionDamage', BurstChance: 'burstChance', BurstDamage: 'burstDamage', SupportEffect: 'support', RaidAttackDuration: 'timeBoost' };
+            const BUFF = { AfflictedDuration: 'afflictionDuration', AfflictedChance: 'afflictionChance', AfflictedDamage: 'afflictionDamage', BurstChance: 'burstChance', BurstDamage: 'burstDamage', SupportEffect: 'support', RaidAttackDuration: 'timeBoost' };
             raidPreview = { buff: (raid.buffs || []).map(b => BUFF[b[0]]).find(Boolean) || null, startAt: null, level: pr.next, bansByName, predicted: true };
             raidBannedParts = (bansByName[t.n] || []).slice();
             raidCurseInfo = (t.c || []).map(c => ({ type: c[0], amount: Number(c[1]) || 0 }));
@@ -7411,7 +7412,7 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_VER = 127;
+        const RAID_RECO_VER = 128;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -7536,12 +7537,27 @@
             return hit ? hit.buffType : null;
         }
 
+        // 舊中繼未辨識的加成，以同一場的官方快照補上，避免跨季同關卡混用。
+        const durationSessions = new Set();
+        function rememberDurationBuff(snap) {
+            if (!snap?.startedAt || !snap.data?.raid?.area_buffs?.some(b => b?.bonus_type === 'AfflictedDuration')) return;
+            durationSessions.add(snap.startedAt);
+            try { localStorage.setItem('tt2_duration_' + snap.startedAt, '1'); } catch {}
+        }
+        function sessionBuffFor(s) {
+            if (s.buffType) return s.buffType;
+            if (!durationSessions.has(s.startedAt)) {
+                try { if (localStorage.getItem('tt2_duration_' + s.startedAt) === '1') durationSessions.add(s.startedAt); } catch {}
+            }
+            return durationSessions.has(s.startedAt) ? 'afflictionDuration' : sessionBuffOverride(s.startedAt);
+        }
+
         function buildRaidSessions() {
             if (raidLogDemoActive) return computeSessionsFromAttacks(raidLogDemoData.slice());
             return serverSessionsSummary.map(s => ({
                 startedAt: s.startedAt,
                 levelTier: s.levelTier,
-                buffType: s.buffType || sessionBuffOverride(s.startedAt),
+                buffType: sessionBuffFor(s),
                 attackCount: s.attackCount,
                 attacks: sessionAttacksCache.get(s.startedAt) || []
             }));
@@ -7553,6 +7569,7 @@
             burstChance: ['爆裂機會', 'Burst Chance'],
             afflictionDamage: ['苦痛傷害', 'Affliction Damage'],
             afflictionChance: ['苦痛機會', 'Affliction Chance'],
+            afflictionDuration: ['苦痛持續時間', 'Affliction Duration'],
             support: ['支援', 'Support'],
             timeBoost: ['時間增益', 'Time Boost'],
             allDamage: ['全突襲傷害', 'All Raid Damage']
@@ -7568,7 +7585,7 @@
             const d = new Date(parseRaidSessionTs(session.startedAt));
             const pad = n => String(n).padStart(2, '0');
             return [
-                session.levelTier ? `${formatRaidLevel(session.levelTier)}` : '未知等級',
+                session.levelTier ? `M-${Number(session.levelTier)}` : '未知等級',
                 session.buffType && RAID_BUFF_LABELS[session.buffType] ? RAID_BUFF_LABELS[session.buffType][currentLang === 'en' ? 1 : 0] : '',
                 `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
             ].filter(Boolean).join('丨');
@@ -7579,7 +7596,7 @@
             const d = new Date(parseRaidSessionTs(session.startedAt));
             const pad = n => String(n).padStart(2, '0');
             const dateStr = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-            const levelStr = (session.levelTier ? `${formatRaidLevel(session.levelTier)}` : '未知等級')
+            const levelStr = (session.levelTier ? `M-${Number(session.levelTier)}` : '未知等級')
                 + (session.buffType && RAID_BUFF_LABELS[session.buffType] ? `丨${RAID_BUFF_LABELS[session.buffType][currentLang === 'en' ? 1 : 0]}` : '');
             const count = session.attackCount != null ? session.attackCount : (session.attacks ? session.attacks.length : 0);
             return `${levelStr}丨 ${dateStr}丨（${count} 筆攻擊）`;
@@ -7968,24 +7985,39 @@
                 /* 手機上存的那份（同一版模擬器、24 小時內整包抓過）：先拿來用，只抓之後新增的（每次打開網頁省約 0.5MB） */
                 /* 省流量：存檔只認伺服器模擬器的版本（status.ver），不再跟著網頁推薦換版、也不再每 24 小時整包重抓（整包壓縮後約 0.9MB，
                    這個月換了 18 次版本，每次每支手機都整包重抓）。伺服器升版重算舊刀、或補算了以前漏掉的刀（伺服器的刀數比手機多），才整包重抓，最多 30 分鐘一次 */
-                if (!raidSimExpFullAt && !raidSimExpCacheTried) { raidSimExpCacheTried = true; const c = await ncGet('attack-sim'); if (c && c.sv && c.sim && c.maxTs > 0) { raidSimExpSv = c.sv; Object.entries(c.sim).forEach(([k, v]) => { if (!raidSimExpMap.has(k)) raidSimExpMap.set(k, v); }); raidSimExpMaxTs = Math.max(raidSimExpMaxTs, c.maxTs); raidSimExpFullAt = c.at; } }
+                if (!raidSimExpFullAt && !raidSimExpCacheTried) { raidSimExpCacheTried = true; const c = await ncGet('attack-sim'); if (c && c.sv >= 15 && c.sim && c.maxTs > 0) { raidSimExpSv = c.sv; Object.entries(c.sim).forEach(([k, v]) => { if (!raidSimExpMap.has(k)) raidSimExpMap.set(k, v); }); raidSimExpMaxTs = Math.max(raidSimExpMaxTs, c.maxTs); raidSimExpFullAt = c.at; } }
                 const full = raidSimExpNeedFull || !raidSimExpFullAt || !(raidSimExpMaxTs > 0);
-                const j = await (await fetch(`${relayUrl}/attack-sim` + (full ? '' : `?since=${Math.max(0, raidSimExpMaxTs - 15 * 60 * 1000)}`))).json();
+                // 舊版補算的刀可能早於 15 分鐘。只把增量查詢往前延伸至當場待補算的第一刀。
+                let since = Math.max(0, raidSimExpMaxTs - 15 * 60 * 1000);
+                const latest = serverSessionsSummary[0]?.startedAt;
+                if (!full && latest) for (const a of serverAttackLogCache || []) {
+                    if (a?.raidStartedAt !== latest || a.placeholder) continue;
+                    const prev = raidSimExpMap.get(raidSimExpKey(a));
+                    if (prev && prev.v < 15 && prev.ts > 0) since = Math.min(since, prev.ts);
+                }
+                const j = await (await fetch(`${relayUrl}/attack-sim` + (full ? '' : `?since=${since}`))).json();
                 if (full) { raidSimExpFullAt = Date.now(); raidSimExpNeedFull = false; }
                 const st = j && j.status;
                 if (full) { if (st && st.ver && !(st.queue > 0) && !st.busy) raidSimExpSv = st.ver; }   // 伺服器還在重算：先不記版本，等它算完（30 分鐘後）再整包抓一次
                 else if (st && st.ver && (st.ver !== raidSimExpSv || st.done > raidSimExpMap.size + 20) && Date.now() - raidSimExpFullAt > 30 * 60 * 1000) { raidSimExpNeedFull = true; raidSimExpAt = 0; }   // 下一次（1 分鐘後）整包重抓
                 Object.values((j && j.sim) || {}).forEach(v => { if (v && Number(v.ts) > raidSimExpMaxTs) raidSimExpMaxTs = Number(v.ts); });
-                const before = raidSimExpMap.size;
-                Object.entries((j && j.sim) || {}).forEach(([k, v]) => raidSimExpMap.set(k, v));
+                let changed = false;
+                Object.entries((j && j.sim) || {}).forEach(([k, v]) => {
+                    const old = raidSimExpMap.get(k);
+                    if (!old || old.v !== v.v || old.exp !== v.exp) {
+                        raidCsExpBy.delete(k);
+                        changed = true;
+                    }
+                    raidSimExpMap.set(k, v);
+                });
                 raidSimExpAt = Date.now();
-                if (raidSimExpMap.size !== before || full) raidSimExpSave();
-                if (raidSimExpMap.size !== before && typeof renderRaidLogQueryResult === 'function' && raidLogPanelShown()) renderRaidLogQueryResult();
+                if (changed || full) raidSimExpSave();
+                if (changed && typeof renderRaidLogQueryResult === 'function' && raidLogPanelShown()) renderRaidLogQueryResult();
             } catch (e) {} finally {
                 raidSimExpLoading = false;
                 // 伺服器算應打要一點時間：這場還有刀沒拿到應打，攻擊紀錄又開著，就每分鐘再拿一次，直到補齊（不用等下一刀進來才更新）
                 const latest = serverSessionsSummary && serverSessionsSummary[0] && serverSessionsSummary[0].startedAt;
-                const missing = (Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []).some(a => a && !a.placeholder && a.raidStartedAt === latest && a.cards && !raidSimExpMap.has(raidSimExpKey(a)) && Date.now() - (Number(a.ts) || Date.parse(a.attackDatetime || a.ts) || 0) < 3 * 3600 * 1000);
+                const missing = (Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []).some(a => a && !a.placeholder && a.raidStartedAt === latest && a.cards && !(raidSimExpMap.get(raidSimExpKey(a))?.v >= 15) && Date.now() - (Number(a.ts) || Date.parse(a.attackDatetime || a.ts) || 0) < 3 * 3600 * 1000);
                 clearTimeout(raidSimExpTimer);
                 if (missing && raidLogPanelShown() && document.visibilityState === 'visible') raidSimExpTimer = setTimeout(raidSimExpLoad, 61 * 1000);
             }
@@ -8053,7 +8085,7 @@
         // 配卡算過的每一刀記在這台裝置上，之後打開網頁不重算（模擬器規則改了也保留，不再換名稱清掉）
         const RAID_SIM_PICK_KEY = 'tt2_sim_pick';
         const RAID_SIM_PICK_VER = 14;   // 12：新版推薦邏輯（不為部位平衡犧牲傷害）＋新版模擬校正
-        const RAID_WEB_EXP_VER = 'c23';   // 存的是原始應打（不含牌組滾動校正）   // 網頁重算的應打存到伺服器的版本（模擬校正 calibration 改版就要跟著改）   // 11：詛咒甲只給撼地破甲、毀了雨的牌組打
+        const RAID_WEB_EXP_VER = 'c24';   // 存的是原始應打（不含牌組滾動校正）   // 網頁重算的應打存到伺服器的版本（模擬校正 calibration 改版就要跟著改）   // 11：詛咒甲只給撼地破甲、毀了雨的牌組打
           // 10：剛開打時賽季加成沿用上一場（之前變成沒加成，分母偏低）
           // 9：6 組一定要有一組帶鏡子力
           // 8：分母照目標部位剩下的血封頂、挑組時算部位份額
@@ -8168,8 +8200,9 @@
             if (!a || !a.raidStartedAt || (a.raidStartedAt === latest && !raidPreview)) return env0;   // 顯示下一場（預告／預估）時，env0 是下一場的加成：這一場的刀也要照這一場自己的加成
             const se = (serverSessionsSummary || []).find(x => x.startedAt === a.raidStartedAt);
             // 優先用伺服器記的「那一場實際的加成類型」（關卡資料每週換，舊場次不能用這週的表查：M-42 這週表上是支援，實際是爆裂機率）
-            const BT = { burstDamage: [{ burstDamage: 0.3 }, 0], burstChance: [{ burstChance: 0.3 }, 0], afflictionDamage: [{ affDamage: 0.3 }, 0], afflictionChance: [{ affChance: 0.3 }, 0], support: [{ supportEffect: 0.15 }, 0], timeBoost: [{}, 3], allDamage: [{ all: 0.15 }, 0] };
-            if (se && se.buffType && BT[se.buffType]) return { ...env0, buff: { ...BT[se.buffType][0] }, extraSec: BT[se.buffType][1] };
+            const BT = { afflictionDuration: [{ affDuration: 0.5 }, 0], burstDamage: [{ burstDamage: 0.3 }, 0], burstChance: [{ burstChance: 0.3 }, 0], afflictionDamage: [{ affDamage: 0.3 }, 0], afflictionChance: [{ affChance: 0.3 }, 0], support: [{ supportEffect: 0.15 }, 0], timeBoost: [{}, 3], allDamage: [{ all: 0.15 }, 0] };
+            const bt = se && BT[sessionBuffFor(se)];
+            if (bt) return { ...env0, buff: { ...bt[0] }, extraSec: bt[1] };
             const lv = se ? se.levelTier : a.raidLevelTier;
             let seed = ticketCalc && ticketCalc.seed; if (!seed) { try { seed = ticketCalc.seed = await ticketSeedFetch(); } catch (e) {} }
             const raid = seed && seed.raids && seed.raids.find(r => r.t === 9999 && r.l === lv);
@@ -8177,7 +8210,7 @@
             const buff = {}; let extraSec = 0;
             (raid.buffs || []).forEach(([t, v]) => { const x = Number(v) || 0;
                 if (t === 'BurstChance') buff.burstChance = x - 1; else if (t === 'AfflictedChance') buff.affChance = x - 1; else if (t === 'BurstDamage') buff.burstDamage = x;
-                else if (t === 'AfflictedDamage') buff.affDamage = x; else if (t === 'AllRaidDamage') buff.all = x; else if (t === 'SupportEffect') buff.supportEffect = x; else if (t === 'RaidAttackDuration') extraSec = x; });
+                else if (t === 'AfflictedDuration') buff.affDuration = 0.5; else if (t === 'AfflictedDamage') buff.affDamage = x; else if (t === 'AllRaidDamage') buff.all = x; else if (t === 'SupportEffect') buff.supportEffect = x; else if (t === 'RaidAttackDuration') extraSec = x; });
             return { ...env0, buff, extraSec };
         }
         async function raidSimRecoSetAt(r, a, v, P, env0, data, proven) {
@@ -9364,6 +9397,7 @@
                     if (sr.ok) {
                         const m = new Map();
                         ((await sr.json()).snapshots || []).forEach(sn => {
+                            rememberDurationBuff(sn);
                             const titans = sn.data && sn.data.raid && sn.data.raid.titans;
                             if (!Array.isArray(titans) || !sn.startedAt) return;
                             m.set(sn.startedAt, titans.map(t => { const d = (t.cursed_debuffs || [])[0]; return d ? String(d.bonus_type || '').replace(/DamagePerCurse$/, '') : ''; }));
@@ -9468,6 +9502,7 @@
             burstDamage:      { label: '爆裂傷害 +30%', type: 'burst', mul: 0.3 },
             burstChance:      { label: '爆裂機率 ×1.3', type: 'burst', mul: 0.3 },
             afflictionDamage: { label: '苦痛傷害 +30%', type: 'torment', mul: 0.3 },
+            afflictionDuration: { label: '苦痛持續時間 +50%', type: 'torment', mul: 0 },
             afflictionChance: { label: '苦痛機率 ×1.3', type: 'torment', mul: 0.3 },
             support:          { label: '支援傷害 +15%', type: null, mul: 0 },
             timeBoost:        { label: '時間增益', type: null, mul: 0 },
@@ -9478,11 +9513,11 @@
             if (raidPreview && raidPreview.buff) return raidPreview.buff;   // 下一場預告：用下一場的加成
             if (attackCacheLatestBuff) return attackCacheLatestBuff;
             const s = typeof serverSessionsSummary !== 'undefined' && serverSessionsSummary[0];
-            return s && s.buffType ? s.buffType : null;
+            return s ? sessionBuffFor(s) : null;
         }
         function acBuffGroup(b) {
             if (b === 'burstDamage' || b === 'burstChance') return 'burst';
-            if (b === 'afflictionDamage' || b === 'afflictionChance') return 'torment';
+            if (b === 'afflictionDuration' || b === 'afflictionDamage' || b === 'afflictionChance') return 'torment';
             return 'other';
         }
         // 用每一筆攻擊紀錄算統計：跟伺服器 /deck-part-stats 同一套規則（每場只看總傷前 N 名、出刀數要達最多的 80％、
@@ -10541,7 +10576,7 @@
             return path;
         }
         // 下一場（seed）：門票試算選的那一關，每種王照 seed 的加成、詛咒類型、詛咒甲數量，加上那一關的禁打（沒設就用最佳禁打）
-        const SEED_BUFF_KEY = { BurstChance: 'burstChance', BurstDamage: 'burstDamage', AfflictedChance: 'afflictionChance', AfflictedDamage: 'afflictionDamage', SupportDamage: 'support', SupportEffect: 'support', RaidAttackDuration: 'timeBoost', AllRaidDamage: 'allDamage' };
+        const SEED_BUFF_KEY = { BurstChance: 'burstChance', BurstDamage: 'burstDamage', AfflictedDuration: 'afflictionDuration', AfflictedChance: 'afflictionChance', AfflictedDamage: 'afflictionDamage', SupportDamage: 'support', SupportEffect: 'support', RaidAttackDuration: 'timeBoost', AllRaidDamage: 'allDamage' };
         // 清單要用哪一關的 seed：下一場預告 → 預告那一關（最新 seed）；開打中、這一場有 seed → 這一場；都沒有 → 門票試算選的關卡
         function simSeedPick() {
             if (raidPreview && raidPreview.level && ticketCalc.seed) { const r = ticketCalc.seed.raids.find(x => x.t === 9999 && x.l === raidPreview.level); if (r) return { raid: r, why: '下一場預告' }; }
@@ -12536,7 +12571,7 @@
                 // 一鍵複製用的文字，直接貼到公會群組
                 missedCopyTextByRound.set(roundNo, [
                     // 只寫等級與加成（例如 M-30丨爆發傷害），不寫日期與攻擊筆數
-                    [session.levelTier ? `${formatRaidLevel(session.levelTier)}` : '', session.buffType && RAID_BUFF_LABELS[session.buffType] ? RAID_BUFF_LABELS[session.buffType][currentLang === 'en' ? 1 : 0] : ''].filter(Boolean).join('丨'),
+                    [session.levelTier ? `M-${Number(session.levelTier)}` : '', session.buffType && RAID_BUFF_LABELS[session.buffType] ? RAID_BUFF_LABELS[session.buffType][currentLang === 'en' ? 1 : 0] : ''].filter(Boolean).join('丨'),
                     `剩餘次數（${missed.length} 人）`,
                     ...missed.map((p, i) => `${i + 1}. ${p.name} 剩 ${maxSoFar - p.count} 次`)
                 ].filter(Boolean).join('\n'));
@@ -12822,7 +12857,7 @@
             raidRecoServerLast.why = '';
             if (!raidClanData) { await raidLoadClanData().catch(() => null); for (let i = 0; i < 40 && !raidClanData && raidClanDataLoading; i++) await new Promise(res => setTimeout(res, 300)); }
             const k0 = raidRecoRunKey(r); if (!k0) { raidRecoServerLast.why = raidClanData ? '沒有帳號代碼（或水晶模擬中）' : '帳號資料沒載到'; return null; }
-            const vers = [0, 1, 2, 3, 4, 5].map(d => RAID_RECO_VER - d).filter(v => v >= 127), keys = vers.map(v => k0.replace(`recorun_v${RAID_RECO_VER}_`, `recorun_v${v}_`));
+            const vers = [0, 1, 2, 3, 4, 5].map(d => RAID_RECO_VER - d).filter(v => v >= 128), keys = vers.map(v => k0.replace(`recorun_v${RAID_RECO_VER}_`, `recorun_v${v}_`));
             let got = await kvGetMany(keys, true);
             if (got === null) { await new Promise(res => setTimeout(res, 1500)); got = await kvGetMany(keys, true); }   // 連線失敗：等一下再試一次
             if (got === null) { raidRecoServerLast.why = '伺服器連不上'; return null; }
@@ -14064,7 +14099,7 @@
         // 水晶出場率：跟下一場同樣加成類型的場次（最近最多 8 場；不到 2 場就用最近 6 場全部），每張卡被用到的比例、最常搭配的牌組和盤面
         const crystalUsageMem = new Map();
         async function crystalUsageOf(raid) {
-            const BK = { AfflictedChance: 'afflictionChance', AfflictedDamage: 'afflictionDamage', BurstChance: 'burstChance', BurstDamage: 'burstDamage', SupportEffect: 'support', SupportDamage: 'support', RaidAttackDuration: 'timeBoost', AllRaidDamage: 'allDamage' };
+            const BK = { AfflictedDuration: 'afflictionDuration', AfflictedChance: 'afflictionChance', AfflictedDamage: 'afflictionDamage', BurstChance: 'burstChance', BurstDamage: 'burstDamage', SupportEffect: 'support', SupportDamage: 'support', RaidAttackDuration: 'timeBoost', AllRaidDamage: 'allDamage' };
             const bk = (raid.buffs || []).map(b => BK[b[0]]).find(Boolean) || null;
             const ss = (serverSessionsSummary || []).filter(x => x.startedAt && (x.attackCount || 0) >= 300);
             let pick = bk ? ss.filter(x => x.buffType === bk).slice(0, 8) : [];
@@ -14155,7 +14190,7 @@
                 const cands = CRYSTAL_HIST ? [] : await raidSimCandsFull();   // 跟推薦一樣的候選（公會打過 3 次以上），不用快速模式的前 100 組（帶刺的晨星等牌組會被漏掉）
                 if (!CRYSTAL_HIST) await crystalStatesLoad();   // 盤面照公會實際打過的（攻擊紀錄）
                 const buff = {}; let extraSec = 0;
-                (raid.buffs || []).forEach(([type, amt]) => { const a = Number(amt) || 0; if (type === 'BurstChance') buff.burstChance = a > 1 ? a - 1 : a; else if (type === 'AfflictedChance') buff.affChance = a > 1 ? a - 1 : a; else if (type === 'BurstDamage') buff.burstDamage = a; else if (type === 'AfflictedDamage') buff.affDamage = a; else if (type === 'AllRaidDamage') buff.all = a; else if (type === 'SupportEffect' || type === 'SupportDamage') buff.supportEffect = a; else if (type === 'RaidAttackDuration') extraSec = a; });
+                (raid.buffs || []).forEach(([type, amt]) => { const a = Number(amt) || 0; if (type === 'BurstChance') buff.burstChance = a > 1 ? a - 1 : a; else if (type === 'AfflictedChance') buff.affChance = a > 1 ? a - 1 : a; else if (type === 'BurstDamage') buff.burstDamage = a; else if (type === 'AfflictedDuration') buff.affDuration = 0.5; else if (type === 'AfflictedDamage') buff.affDamage = a; else if (type === 'AllRaidDamage') buff.all = a; else if (type === 'SupportEffect' || type === 'SupportDamage') buff.supportEffect = a; else if (type === 'RaidAttackDuration') extraSec = a; });
                 const names = [...new Set(raid.seq)], cnt = (n) => raid.seq.filter(x => x === n).length;
                 let season = {}; try { season = raidSimSeasonBonus() || {}; } catch (e) {}
                 const base = {}; (p.cards || []).forEach(c => { base[c.skill_name] = Number(c.level) || 0; });
@@ -16110,43 +16145,9 @@
         }
         // 傷害差不多時先拆盔甲：目標全部是盔甲（含詛咒甲）的打法
         function raidSimArmorPlans(plans, env) { return plans.filter(p => p.tg.every(k => env.board[k] && env.board[k].layer === 'armor')); }   // 天體靜態、宇宙激光不推薦
-        // 這個人的模擬參數：卡片等級（含賽季加成：取原本等級和加成等級較高的）、死靈熊研究、每下點擊基礎傷害
-        /* 賽季加成卡：官方資料沒有這個欄位，從這一場的攻擊紀錄自動偵測——
-           某張卡在大家身上「攻擊紀錄等級 − 帳號等級（含加成卡）」都是同一個正數（例如 M-44：鏡子力 +20、防空高砲 +20、先祖加護 +10）。
-           搭配「放大」的攻擊會被分享等級，不拿來算 */
-        // 賽季加成：攻擊紀錄的等級 − 帳號等級（水晶算進去）的眾數。剛開打這場還沒幾刀（每張卡要 5 刀以上才算），
-        // 就先用上一場的（賽季加成一整季都一樣），不然會變成沒有加成，應打整個偏低
-        let raidSeasonPrevMemo = null;
-        function raidSeasonFrom(list) {
-            const diffs = {};
-            list.forEach(a => {
-                if (!a || !a.cards || a.placeholder || a.cards.some(c => c.name === 'MagicPotion')) return;
-                const v = raidClanData.byCode.get(a.playerCode); if (!v) return;
-                a.cards.forEach(c => { const e = raidSimBaseLevel(v.raw, c.name); if (e > 0) (diffs[c.name] = diffs[c.name] || []).push((Number(c.level) || 0) - e); });
-            });
-            const out = {};
-            Object.entries(diffs).forEach(([c, d]) => {
-                if (d.length < 5) return;
-                const cnt = {}; d.forEach(x => { cnt[x] = (cnt[x] || 0) + 1; });
-                const [top, n] = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0];
-                if (+top > 0 && n >= d.length * 0.8) out[c] = +top; else out[c] = 0;
-            });
-            return out;
-        }
+        // 兩公會共用本季完整清單。換季時整組替換，不合併歷史場次或裝置快取。
         function raidSimSeasonBonus() {
-            if (!raidClanData) return {};
-            const latest = serverSessionsSummary && serverSessionsSummary[0] && serverSessionsSummary[0].startedAt;
-            const cur = raidSeasonFrom((Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []).filter(a => !latest || !a.raidStartedAt || a.raidStartedAt === latest));
-            // 上一場：已經載過就算一次記住；沒載過就用手機上記的
-            const prevSa = serverSessionsSummary && serverSessionsSummary[1] && serverSessionsSummary[1].startedAt;
-            let prev = raidSeasonPrevMemo && raidSeasonPrevMemo.sa === prevSa ? raidSeasonPrevMemo.out : null;
-            if (!prev && prevSa && sessionAttacksCache.has(prevSa)) { prev = raidSeasonFrom(sessionAttacksCache.get(prevSa)); raidSeasonPrevMemo = { sa: prevSa, out: prev }; }
-            if (!prev) { try { prev = JSON.parse(localStorage.getItem('tt2_season_bonus') || 'null'); } catch (e) {} }
-            const out = {};
-            Object.entries(prev || {}).forEach(([c, v]) => { if (v > 0) out[c] = v; });
-            Object.entries(cur).forEach(([c, v]) => { if (v > 0) out[c] = v; else delete out[c]; });   // 這場有足夠資料的以這場為準
-            if (Object.keys(out).length) { try { localStorage.setItem('tt2_season_bonus', JSON.stringify(out)); } catch (e) {} }
-            return out;
+            return { BarbedMorningstar: 20, BattleDrums: 20, RuinousRust: 10 };
         }
         // 帳號資料的卡片等級（加成卡取原本等級和加成等級較高的）
         function raidSimBaseLevel(p, id) {
@@ -16221,11 +16222,7 @@
             if (!bossHpSnapshot && !bossHpSnapshotTried) await loadBossHpSnapshot();
             const snap = bossHpSnapshot || {};
             const morale = raidPreview ? (raidPreview.morale > 0 ? raidPreview.morale : RAID_PREVIEW_MORALE) : snap.morale && Number(snap.morale.bonus_amount) > 0 ? Number(snap.morale.bonus_amount) : 0.3;   // 下一場：伺服器有遊戲給的士氣就用（公會用了門票會變高），沒有就照沒用門票的 30%   // 顯示下一場（預估或預告、還沒開打）：照沒有用門票的最低 30%，不沿用上一場用了門票的士氣
-            let season = raidSimSeasonBonus();
-            if (!Object.keys(season).length && serverSessionsSummary && serverSessionsSummary[1]) {   // 還不知道賽季加成：先載上一場的攻擊紀錄算（一台裝置只會載一次）
-                try { await ensureSessionAttacksLoaded(serverSessionsSummary[1].startedAt); } catch (e) {}
-                season = raidSimSeasonBonus();
-            }
+            const season = raidSimSeasonBonus();
             const board = {};
             RAID_PARTS.forEach(({ key }) => {
                 const pt = raidState.parts[key] || {};
@@ -16240,11 +16237,12 @@
                 if (b.bonus_type === 'BurstChance') buff.burstChance = a - 1;
                 else if (b.bonus_type === 'AfflictedChance') buff.affChance = a - 1;
                 else if (b.bonus_type === 'BurstDamage') buff.burstDamage = a;
-                else if (b.bonus_type === 'AfflictedDamage') buff.affDamage = a;
+                else if (b.bonus_type === 'AfflictedDuration') buff.affDuration = 0.5; else if (b.bonus_type === 'AfflictedDamage') buff.affDamage = a;
                 else if (b.bonus_type === 'AllRaidDamage') buff.all = a;
                 else if (b.bonus_type === 'SupportEffect') buff.supportEffect = a;
                 else if (b.bonus_type === 'RaidAttackDuration') extraSec = a;
             });
+            if (!raidPreview && currentSessionBuff() === 'afflictionDuration') buff.affDuration = 0.5;
             // 顯示的是下一場（遊戲預告或預估的）：加成照下一場的 seed，不是這一場的
             /* seed 每週一份：網頁開著跨週時，記憶體裡的 ticketCalc.seed 還是上一週的，同一關的加成會拿到上一週的。
                照下一場開打的時間（沒有就用現在）找涵蓋那天的 seed，不是那一份就照日期重抓一次（存起來，同一場只抓一次） */
@@ -16260,6 +16258,7 @@
                 const k = simBuffKey();
                 if (k === 'burstChance') buff.burstChance = 0.3; else if (k === 'afflictionChance') buff.affChance = 0.3;
                 else if (k === 'burstDamage') buff.burstDamage = 0.3; else if (k === 'afflictionDamage') buff.affDamage = 0.3;
+                else if (k === 'afflictionDuration') buff.affDuration = 0.5;
                 else if (k === 'allDamage') buff.all = 0.15; else if (k === 'support') buff.supportEffect = 0.15; else if (k === 'timeBoost') extraSec = 3;
             }
             // 打法：每個能打的部位單打、頭肚、四肢、全部輪流
@@ -16407,7 +16406,7 @@
         const RAID_SIM_MEMO_ON = !window.RAID_SIM_MEMO_OFF, raidSimJobMemo = new Map(), raidSimMemoStat = { hit: 0, miss: 0 };
         /* 存在本機（IndexedDB）：重新整理、手機切回來也能沿用。結果只由 key（校正參數 P、玩家／盤面參數、牌組、打法、固定種子）和程式決定，
            所以模擬器、Worker、推薦版本、skills.json、瀏覽器（數學函式最後幾位可能不同）任何一個換了就整包清掉；6 小時沒用到的丟掉 */
-        const RAID_SIM_JS_V = 40, RAID_SIM_WORKER_V = 49;   // raid-sim/raidsim.js、simworker.js 的版本（改了模擬器一定要換，本機快取靠這個作廢）
+        const RAID_SIM_JS_V = 41, RAID_SIM_WORKER_V = 50;   // raid-sim/raidsim.js、simworker.js 的版本（改了模擬器一定要換，本機快取靠這個作廢）
         const RAID_SIM_MEMO_DB = 'tt2_simmemo', RAID_SIM_MEMO_TTL = 6 * 3600e3;
         function raidSimMemoTag() { return ['rs' + RAID_SIM_JS_V, 'w' + RAID_SIM_WORKER_V, 'r' + RAID_RECO_VER, 'sk1', (navigator && navigator.userAgent) || ''].join('|'); }
         const raidSimMemoIdb = { db: null, loadP: null, dirty: new Set(), timer: 0, at: new Map() };
@@ -17386,6 +17385,7 @@
             const sessions = buildRaidSessions();
             if (sessions.length === 0) { box.style.display = 'none'; box.innerHTML = ''; return; }
             box.style.display = 'block';
+            if (!raidLogDemoActive && !sessions[0].buffType && !bossHpSnapshotTried) loadBossHpSnapshot();
             const active = getSharedSession();
             const activeIdx = active ? sessions.findIndex(x => x.startedAt === active.startedAt) : 0;
             if (activeIdx >= SHARED_SESSION_RECENT_COUNT) sharedSessionMenuShowOlder = true; // 選到的在收合區時自動展開
@@ -17449,7 +17449,11 @@
                 const resp = await fetch(`${relayUrl}/raid-raw-snapshots?limit=1`);
                 const snap = resp.ok ? ((await resp.json()).snapshots || [])[0] : null;
                 const rsa = serverSessionsSummary && serverSessionsSummary[0] ? serverSessionsSummary[0].startedAt : null;
-                if (snap && snap.data && snap.data.raid && (!rsa || snap.startedAt === rsa)) bossHpSnapshot = snap.data;
+                if (snap && snap.data && snap.data.raid && (!rsa || snap.startedAt === rsa)) {
+                    bossHpSnapshot = snap.data;
+                    rememberDurationBuff(snap);
+                    renderSharedSessionMenu();
+                }
             } catch (e) {}
             if (!raidCurseInfo || !raidCurseInfo.length) { try { updateCurseInfo(); } catch (e) {} }   // 補上詛咒（即時快照沒收到時）
             refreshBossHpIfOpen();
@@ -17467,8 +17471,8 @@
         const TICKET_BASE_BONUS = 0.30, TICKET_PER = 1 / 150000, TICKET_MAX = 30000;   // 一場最多只能下 3 萬張門票（增傷最多 50%）；每 15 萬張 +100%（遊戲實際：28,100 張＝48.7%、22,600 張＝45.1%）
         // 突襲加成對每刀傷害的影響（攻擊紀錄實測：爆裂場約 +5%、支援場約 −2.3%、時間增益約 −2.5%；苦痛場還沒有足夠資料，當 0）
         const TICKET_BUFF_ADJ = { burstChance: 0.05, burstDamage: 0.05, support: -0.023, timeBoost: -0.025 };
-        const TICKET_BUFF_ZH = { burstChance: '爆裂機率', burstDamage: '爆裂傷害', support: '支援', timeBoost: '時間增益', afflictionChance: '苦痛機率', afflictionDamage: '苦痛傷害', allDamage: '全突襲傷害' };
-        const TICKET_SEED_BUFF = { BurstChance: 'burstChance', BurstDamage: 'burstDamage', SupportDamage: 'support', SupportEffect: 'support', RaidAttackDuration: 'timeBoost', AfflictedChance: 'afflictionChance', AfflictedDamage: 'afflictionDamage', AllRaidDamage: 'allDamage' };
+        const TICKET_BUFF_ZH = { burstChance: '爆裂機率', burstDamage: '爆裂傷害', support: '支援', timeBoost: '時間增益', afflictionDuration: '苦痛持續時間', afflictionChance: '苦痛機率', afflictionDamage: '苦痛傷害', allDamage: '全突襲傷害' };
+        const TICKET_SEED_BUFF = { BurstChance: 'burstChance', BurstDamage: 'burstDamage', SupportDamage: 'support', SupportEffect: 'support', RaidAttackDuration: 'timeBoost', AfflictedDuration: 'afflictionDuration', AfflictedChance: 'afflictionChance', AfflictedDamage: 'afflictionDamage', AllRaidDamage: 'allDamage' };
         const TICKET_GROWTH_PER_DAY = 0.0009;   // 公會均傷每天成長（卡片升級），回測擬合
         const TC_BURDEN_KEY = 'tt2_curse_burden_v2';   // 每場（開始時間）的詛咒負擔，算過就存著
         // 整場的詛咒負擔：有效血量 ÷ 實際血量 − 1（沒給禁打就用最佳禁打，過去場次不知道實際禁法時用）
@@ -17903,7 +17907,7 @@
         // 場次加成（seed 的 area_buffs）→ 模擬用的 buff／多幾秒（水晶、禁打共用）
         function raidBuffsOfRaid(raid) {
             const buff = {}; let extraSec = 0;
-            (raid.buffs || []).forEach(([type, amt]) => { const a = Number(amt) || 0; if (type === 'BurstChance') buff.burstChance = a > 1 ? a - 1 : a; else if (type === 'AfflictedChance') buff.affChance = a > 1 ? a - 1 : a; else if (type === 'BurstDamage') buff.burstDamage = a; else if (type === 'AfflictedDamage') buff.affDamage = a; else if (type === 'AllRaidDamage') buff.all = a; else if (type === 'SupportEffect' || type === 'SupportDamage') buff.supportEffect = a; else if (type === 'RaidAttackDuration') extraSec = a; });
+            (raid.buffs || []).forEach(([type, amt]) => { const a = Number(amt) || 0; if (type === 'BurstChance') buff.burstChance = a > 1 ? a - 1 : a; else if (type === 'AfflictedChance') buff.affChance = a > 1 ? a - 1 : a; else if (type === 'BurstDamage') buff.burstDamage = a; else if (type === 'AfflictedDuration') buff.affDuration = 0.5; else if (type === 'AfflictedDamage') buff.affDamage = a; else if (type === 'AllRaidDamage') buff.all = a; else if (type === 'SupportEffect' || type === 'SupportDamage') buff.supportEffect = a; else if (type === 'RaidAttackDuration') extraSec = a; });
             return { buff, extraSec };
         }
         // 跟推薦一樣的候選牌組：公會打過 RAID_SIM_MIN_USES 次以上（水晶、禁打共用；不用快速模式的前 100 組）
@@ -18653,7 +18657,7 @@
                 report = await resp.json();
                 raidReportCache.set(key, report);
             }
-            if (!report.buffType) report.buffType = session.buffType || sessionBuffOverride(session.startedAt);
+            if (!report.buffType) report.buffType = sessionBuffFor(session);
             return report;
         }
 

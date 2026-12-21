@@ -1,6 +1,7 @@
 // Each guild has its own closures, database, files and watcher.
 const { gateway, configurations } = require('./gateway');
 const express = require('express');
+const { loadPages, JsonHistory } = require('./history-cache');
 const subscriptionFailure = require('./subscription-diagnostics');
 const fs = require('fs');
 const path = require('path');
@@ -243,7 +244,7 @@ const dbReady = (async () => {
    也不放進攻擊紀錄物件（備份、匯入、/full-attack-log 的內容一個位元組都不會變）。
    所有寫入都 try/catch、不 await 在攻擊寫入的路徑上，這邊出任何錯，攻擊紀錄照樣寫入，只是少一筆狀態。
    ══════════════════════════════════════════════════════════ */
-const attackCtxByKey = new Map(); // dedupKey -> { ts, ctx }
+const attackCtxByKey = new JsonHistory();
 const ctxDbReady = (async () => {
   await dbReady;
   await db.execute(`
@@ -255,12 +256,12 @@ const ctxDbReady = (async () => {
   `);
 })().catch(e => console.error('[turso] 建立 attack_context 失敗（不影響攻擊紀錄）:', e && e.message ? e.message : e));
 
+const ctxLoaded = hydrateAttackCtxFromDb();
 async function hydrateAttackCtxFromDb() {
   try {
     await ctxDbReady;
-    const result = await db.execute('SELECT dedup_key, ts, ctx FROM attack_context');
-    result.rows.forEach((row) => {
-      try { attackCtxByKey.set(row.dedup_key, { ts: Number(row.ts) || 0, ctx: JSON.parse(row.ctx) }); } catch (e) {}
+    await loadPages(db, 'SELECT rowid AS cursor_id, dedup_key, ts, ctx FROM attack_context', row => {
+      try { attackCtxByKey.set(row.dedup_key, Number(row.ts) || 0, JSON.parse(row.ctx)); } catch (e) {}
     });
     console.log(`[cache] 已載入 ${attackCtxByKey.size} 筆攻擊當下狀態`);
   } catch (e) {
@@ -318,7 +319,7 @@ function saveAttackContext(entry, ctx) {
   try {
     if (!ctx) return;
     const key = attackDedupKey(entry);
-    attackCtxByKey.set(key, { ts: Number(entry.ts) || 0, ctx });
+    attackCtxByKey.set(key, Number(entry.ts) || 0, ctx);
     (async () => {
       try {
         await ctxDbReady;
@@ -448,13 +449,12 @@ function cacheAllAttacksSorted() {
   return [...attacksByDedupKey.values()].sort((a, b) => a.ts - b.ts);
 }
 
-// 開機時把 Turso 現有資料一次讀進快取——這是唯一一次「為了讀」去查 Turso，
+// 開機時把 Turso 現有資料分批讀進快取——這是唯一一次「為了讀」去查 Turso，
 // 之後所有讀取都只讀這份記憶體快取
 async function hydrateAttacksCacheFromDb() {
   try {
     await dbReady;
-    const result = await db.execute('SELECT * FROM attacks');
-    result.rows.forEach((row) => {
+    await loadPages(db, 'SELECT id AS cursor_id, * FROM attacks', row => {
       const attack = rowToAttack(row);
       attacksByDedupKey.set(attackDedupKey(attack), attack);
     });
@@ -1306,7 +1306,7 @@ const RAID_BUFF_SKIP_KEYS = new Set(['titans', 'parts', 'attack_log', 'player', 
 const RAID_BUFF_IGNORE = /curse|debuff|penalt|mutat|詛咒|诅咒|變異|变异/;
 
 // 官方加成代號 → 網頁用的加成類型
-const PREVIEW_BUFF_FROM_API = { AfflictedChance: 'afflictionChance', AfflictedDamage: 'afflictionDamage', BurstChance: 'burstChance', BurstDamage: 'burstDamage', SupportEffect: 'support', RaidAttackDuration: 'timeBoost' };
+const PREVIEW_BUFF_FROM_API = { AfflictedDuration: 'afflictionDuration', AfflictedChance: 'afflictionChance', AfflictedDamage: 'afflictionDamage', BurstChance: 'burstChance', BurstDamage: 'burstDamage', SupportEffect: 'support', RaidAttackDuration: 'timeBoost' };
 function detectRaidBuffType(payload) {
   // 官方的加成代號（raid.area_buffs[].bonus_type）認得出來就直接用：時間增益叫 RaidAttackDuration，關鍵字比對認不出來
   const areaBuffs = payload && payload.raid && Array.isArray(payload.raid.area_buffs) ? payload.raid.area_buffs : [];
@@ -1812,6 +1812,7 @@ function simEnvBuffs() {
     if (b.bonus_type === 'BurstChance') buff.burstChance = a - 1;
     else if (b.bonus_type === 'AfflictedChance') buff.affChance = a - 1;
     else if (b.bonus_type === 'BurstDamage') buff.burstDamage = a;
+    else if (b.bonus_type === 'AfflictedDuration') buff.affDuration = 0.5;
     else if (b.bonus_type === 'AfflictedDamage') buff.affDamage = a;
     else if (b.bonus_type === 'AllRaidDamage') buff.all = a;
     else if (b.bonus_type === 'SupportEffect') buff.supportEffect = a;
@@ -1942,7 +1943,6 @@ function startWatcher() {
 // 跟還原回來的歷史資料用同一個 dedupKey 去重，同時進行不會重複。
 (async () => {
   await hydrateAttacksCacheFromDb();
-  hydrateAttackCtxFromDb();   // 獨立載入，不等它、失敗也不影響攻擊紀錄
   startWatcher();
   await restoreAttackLogFromGitHubBackup();
   if (githubBackupEnabled) {
@@ -2199,12 +2199,11 @@ app.post('/deck-scenarios/restore', async (req, res) => {
 
 // 每筆攻擊「打之前」的詛咒類型／詛咒甲部位／各部位層別（只有這個功能上線之後的新攻擊才有）。
 // key 是攻擊的 dedup key：`${attackDatetime || ts}_${player}`，網頁自己用同樣規則對應。since＝只回這個時間（毫秒）之後的
-app.get('/attack-context', (req, res) => {
+app.get('/attack-context', safeRoute(async (req, res) => {
+  await ctxLoaded;
   const since = Number(req.query.since) || 0;
-  const out = {};
-  attackCtxByKey.forEach((v, k) => { if (v.ts >= since) out[k] = v.ctx; });
-  res.json({ ctx: out, count: Object.keys(out).length });
-});
+  attackCtxByKey.send(res, 'ctx', since);
+}));
 
 // 增量：只回傳某個時間（毫秒）之後的攻擊（完整內容，跟 /full-attack-log 同樣的欄位）。純讀記憶體快取、不寫入任何東西。
 // 網頁打開時本場已經有快取，只要補「快取之後新增的幾筆」，不用整場（約 400 筆）重抓，省 Render 流量
@@ -2328,7 +2327,7 @@ const deckPartStatsPending = new Map(); // `${topN}|${group}` -> 計算中的 Pr
 //   other＝其他加成（支援、時間增益，以及偵測不到加成類型的場次）、all＝不分群（舊版前端沒帶參數時用）
 function raidBuffGroup(buffType) {
   if (buffType === 'burstDamage' || buffType === 'burstChance') return 'burst';
-  if (buffType === 'afflictionDamage' || buffType === 'afflictionChance') return 'torment';
+  if (buffType === 'afflictionDuration' || buffType === 'afflictionDamage' || buffType === 'afflictionChance') return 'torment';
   return 'other';
 }
 const DECK_STATS_GROUPS = ['all', 'burst', 'torment', 'other'];
@@ -2594,7 +2593,7 @@ function csvCell(v) {
   return /[",\r\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
 }
 
-const REPORT_BUFF_ZH = { burstDamage: '爆發傷害', burstChance: '爆發機會', afflictionDamage: '苦痛傷害', afflictionChance: '苦痛機會', support: '支援', timeBoost: '時間增益' };
+const REPORT_BUFF_ZH = { burstDamage: '爆發傷害', burstChance: '爆發機會', afflictionDamage: '苦痛傷害', afflictionChance: '苦痛機會', afflictionDuration: '苦痛持續時間', support: '支援', timeBoost: '時間增益' };
 
 // meta: { moralePercent, buffType }，會放在每一列最後兩欄（戰報分析頁不認識這兩欄的話會直接忽略）
 function buildRaidReport(attacks, meta) {
@@ -2703,7 +2702,7 @@ app.get('/raid-report/view', async (req, res) => {
   const { sessions } = await computeSessionSummary();
   const reports = [];
   for (const s of sessions) reports.push(await buildSessionReport(s));
-  const BUFF_ZH = { burstDamage: '爆發傷害', burstChance: '爆發機會', afflictionDamage: '苦痛傷害', afflictionChance: '苦痛機會', support: '支援', timeBoost: '時間增益' };
+  const BUFF_ZH = { burstDamage: '爆發傷害', burstChance: '爆發機會', afflictionDamage: '苦痛傷害', afflictionChance: '苦痛機會', afflictionDuration: '苦痛持續時間', support: '支援', timeBoost: '時間增益' };
   const BUFF_COLOR = { burstDamage: '#d32f2f', burstChance: '#d32f2f', afflictionDamage: '#1976d2', afflictionChance: '#1976d2', support: '#2E7D32', timeBoost: '#ef8f00' };
   const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const cards = reports.map((r, i) => `
@@ -2779,7 +2778,10 @@ app.use((err, req, res, next) => {
 require('./kvstore').createKvStore({ app, db, dbReady });
 const { createSimExp } = require('./simexp');
 const simExp = createSimExp({ db, dbReady, getAllAttacks, getClanData: () => clanDataLatest, attackDedupKey });
-app.get('/attack-sim', (req, res) => { res.json({ sim: simExp.since(Number(req.query.since) || 0), status: simExp.status() }); });
+app.get('/attack-sim', safeRoute(async (req, res) => {
+  await simExp.dbReady;
+  simExp.results.send(res, 'sim', Number(req.query.since) || 0, simExp.status());
+}));
 app.get('/deck-list', async (req, res) => { try { res.json({ decks: await simExp.getDeckList() }); } catch (e) { res.status(500).json({ error: '讀取失敗' }); } });
 // 補算這一場：等開場快照（門票、加成、禁打）和官方帳號資料都到了，用 seed＋攻擊順序還原部位狀態
 async function simExpBackfill() {

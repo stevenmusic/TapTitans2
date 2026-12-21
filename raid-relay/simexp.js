@@ -2,11 +2,13 @@
    - exp（打法）：他實際用的牌組、實際等級，照他實際打的部位，模擬應打多少
    - best（配卡）：當下他能用的最好牌組應打多少（候選＝全部紀錄用過 10 次以上的牌組，他有、這一輪還沒用過的卡）
    結果存在獨立的 attack_sim 表，完全不動攻擊紀錄本身；模擬放在背景佇列慢慢算，算的時候會讓出事件迴圈 */
+const { loadPages, JsonHistory } = require('./history-cache');
 const RaidSim = require('./sim/raidsim');
 const CAL = require('./sim/calibration.json');
 // 跟網頁攻擊紀錄重算同一套：卡片係數用 calibration.json，整組修正（deckK）、點擊校正不在這裡乘——網頁拿每張卡的傷害（by）套最新的滾動校正
 const P = { ...RaidSim.P0, ...CAL, k: { ...(CAL.k || {}) }, deckK: {}, tapK: 1 };
-const SIM_VER = 14;   // v14：拿掉氣泡照王修正（死靈熊研究已經算進王的差別，偏差是網頁用現在帳號資料重算舊刀造成的），只重算有氣泡的刀；v13：腐蝕性氣泡持續 2→1.85 秒（326 刀：其他王打 1／2–3／4+ 部位 實際÷模擬 1.017／0.996／0.964 → 1.019／1.015／0.994，部位多不再高估），只重算有氣泡的刀；v12：腐蝕性氣泡照王修正（Klonk 1.14、Terro 1.12、Takedar 1.04），只重算有氣泡的刀；v11：雷霆之鞭只有配會擴散的苦痛卡（炎燒地獄、暴食蜂擁、毀了雨）才照能打的部位數算，腐蝕性氣泡持續 2 秒（多部位不再高估）；v10：雷霆之鞭沒帶苦痛卡時只照有苦痛的部位算觸發機率（基本 2%）；v9：出刀前盔甲記錄不準時照遊戲記錄（打在盔甲的傷害）修正；v8：三角支援苦痛、爆裂傷害都加（不用湊另一類卡）；v7：變質氣體＋內在真理的苦痛機率相乘（原本取最大）；v6：肆虐瘟疫擴散機率 50%（係數 0.786，拿掉氣體＋瘟疫＋漩渦整組修正）； v5：腐敗突擊照部位目前這一層缺血比例算（env.hpMax，存 ms）； v4：模擬照打之前每個部位剩的盔甲／肉體（一刀之內破甲、打成骨架）；v3：模擬器跟網頁同一版（sim/ 從 raid-sim/ 複製），存 by／t／cap，網頁直接套校正、不用再背景重算
+const SIM_VER = 15;   // v15：苦痛持續時間，當場舊刀需補算
+// v14：拿掉氣泡照王修正（死靈熊研究已經算進王的差別，偏差是網頁用現在帳號資料重算舊刀造成的），只重算有氣泡的刀；v13：腐蝕性氣泡持續 2→1.85 秒（326 刀：其他王打 1／2–3／4+ 部位 實際÷模擬 1.017／0.996／0.964 → 1.019／1.015／0.994，部位多不再高估），只重算有氣泡的刀；v12：腐蝕性氣泡照王修正（Klonk 1.14、Terro 1.12、Takedar 1.04），只重算有氣泡的刀；v11：雷霆之鞭只有配會擴散的苦痛卡（炎燒地獄、暴食蜂擁、毀了雨）才照能打的部位數算，腐蝕性氣泡持續 2 秒（多部位不再高估）；v10：雷霆之鞭沒帶苦痛卡時只照有苦痛的部位算觸發機率（基本 2%）；v9：出刀前盔甲記錄不準時照遊戲記錄（打在盔甲的傷害）修正；v8：三角支援苦痛、爆裂傷害都加（不用湊另一類卡）；v7：變質氣體＋內在真理的苦痛機率相乘（原本取最大）；v6：肆虐瘟疫擴散機率 50%（係數 0.786，拿掉氣體＋瘟疫＋漩渦整組修正）； v5：腐敗突擊照部位目前這一層缺血比例算（env.hpMax，存 ms）； v4：模擬照打之前每個部位剩的盔甲／肉體（一刀之內破甲、打成骨架）；v3：模擬器跟網頁同一版（sim/ 從 raid-sim/ 複製），存 by／t／cap，網頁直接套校正、不用再背景重算
 const LOCS = ['Head', 'ChestUpper', 'ArmUpperLeft', 'ArmUpperRight', 'HandLeft', 'HandRight', 'LegUpperLeft', 'LegUpperRight'];
 const LOY = [1, 1.1, 1.14, 1.16, 1.18, 1.2, 1.22, 1.24, 1.26, 1.28, 1.3, 1.32, 1.34];
 const ENEMY = { Lojak: 1, Takedar: 2, Jukk: 3, Sterl: 4, Mohaca: 5, Terro: 6, Klonk: 7, Priker: 8 };
@@ -40,14 +42,16 @@ function missOf(env) {
 
 function createSimExp(deps) {
   const { db, getAllAttacks, getClanData, attackDedupKey } = deps;
-  const results = new Map();   // dedup_key -> { exp, best, bestCards, bestTg, ts }
+  const results = new JsonHistory();   // dedup_key -> { exp, best, bestCards, bestTg, ts }
   const queue = []; const queued = new Set();
   let busy = false, ready = false;
   const dbReady = (async () => {
     await deps.dbReady;
     await db.execute('CREATE TABLE IF NOT EXISTS attack_sim (dedup_key TEXT PRIMARY KEY, ts INTEGER, data TEXT)');
-    const r = await db.execute('SELECT dedup_key, ts, data FROM attack_sim');
-    r.rows.forEach(x => { try { results.set(x.dedup_key, { ...JSON.parse(x.data), ts: Number(x.ts) || 0 }); } catch (e) {} });
+    await loadPages(db, 'SELECT rowid AS cursor_id, dedup_key, ts, data FROM attack_sim', x => {
+      const ts = Number(x.ts) || 0;
+      try { results.set(x.dedup_key, ts, { ...JSON.parse(x.data), ts }); } catch (e) {}
+    });
     ready = true;
   })().catch(e => console.error('[simexp] 建立 attack_sim 失敗（不影響攻擊紀錄）:', e && e.message ? e.message : e));
 
@@ -164,6 +168,7 @@ function createSimExp(deps) {
   async function worker() {
     if (busy) return; busy = true;
     try {
+      await dbReady;
       while (queue.length) {
         const job = queue.shift();
         try {
@@ -172,7 +177,7 @@ function createSimExp(deps) {
           const sessionAttacks = deps.withBest ? (await getAllAttacks()).filter(x => x.raidStartedAt === job.a.raidStartedAt) : [];
           const r = await compute(job.a, job.env, sessionAttacks);
           if (!r) continue;
-          results.set(key, { ...r, ts: Number(job.a.ts) || 0 });
+          results.set(key, Number(job.a.ts) || 0, { ...r, ts: Number(job.a.ts) || 0 });
           await dbReady;
           await db.execute({ sql: 'INSERT OR REPLACE INTO attack_sim (dedup_key, ts, data) VALUES (?, ?, ?)', args: [key, Number(job.a.ts) || 0, JSON.stringify(r)] });
         } catch (e) { console.error('[simexp] 模擬失敗（不影響攻擊紀錄）:', e && e.message ? e.message : e); }
@@ -220,9 +225,8 @@ function createSimExp(deps) {
   }
 
   return {
-    enqueue, backfill, results, getDeckList,
+    enqueue, backfill, results, getDeckList, dbReady,
     status: () => ({ ready, queue: queue.length, busy, done: results.size, ver: SIM_VER, commit: String(process.env.RENDER_GIT_COMMIT || '').slice(0, 7) }),   // ver／commit：從外面確認 Render 有沒有部署到新版
-    since: (ts) => { const out = {}; results.forEach((v, k) => { if (v.ts >= ts) out[k] = v; }); return out; }
   };
 }
 module.exports = { createSimExp, missOf };

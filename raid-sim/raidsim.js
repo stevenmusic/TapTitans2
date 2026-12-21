@@ -160,6 +160,7 @@ function simAttack(opt, P = P0) {
     const s = SK[id];
     let dur = s.dur;
     if (id === 'PowerBubble' && P.bubbleDur) dur = P.bubbleDur;   // 腐蝕性氣泡實際持續時間比卡片數值短（攻擊紀錄：打 1 個部位 實際÷模擬 1.11、5 個以上 0.82；改 2 秒後各部位數都在 ±2%；326 刀再細調成 1.85 秒，其他王打 4 個以上部位不再高估約 4%）
+    if (buff.affDuration) dur *= 1 + buff.affDuration;
     // 時間之沙（卡片說明：其他苦痛持續時間 +100%）：有時間之沙在的時候（P.sandsGlobal：任何部位），新套上的苦痛持續時間加倍，電擊也算；P.sandsNoExt：不回頭延長已經在的苦痛
     // （M-44、M-46 帶沙 169 刀：整體誤差 0.217→0.073，電擊單打／多部位都 1.0，原本電擊＋沙漏的補丁拿掉）
     const sandsOn = inherit || (P.sandsGlobal ? LOCS.some(l => liveCount(l, 'SandsOfTime', t)) : liveCount(loc, 'SandsOfTime', t));

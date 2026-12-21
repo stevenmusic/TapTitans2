@@ -132,11 +132,14 @@ function simAttack(opt, P = P0) {
     return v;
   };
   // 傷害打到部位上：扣這個部位剩的血；盔甲打完變肉體、肉體打完變骨架（倍率、部位數重算）。回傳實際算進去的傷害（骨架、打不到的部分是 0）
+  // opt.trackPart：記每個部位扣了多少血（out.pd，推薦沿用舊結果用：扣的血比剩血少，剩血多少都不影響結果）；不影響任何結果
+  const pd = opt.trackPart ? {} : null;
   const hit = (loc, d) => {
     if (!hpL || !hpL[loc] || !(d > 0)) return board[loc] && board[loc].layer === 'skeleton' && hpL ? 0 : d;
     const h = hpL[loc], b = board[loc];
     if (b.layer === 'skeleton') return 0;
     const i = b.layer === 'armor' ? 0 : 1;
+    if (pd) pd[loc] = (pd[loc] || 0) + d;   // 這一下要扣的量（打完這一層時實際扣得比較少，記多一點只會比較保守）
     if (d < h[i]) { h[i] -= d; return d; }
     // P.layerFixed：整刀照出刀時的層別（遊戲把破甲後的傷害也記成打在盔甲，盔甲加成整刀有效）：盔甲打完，剩下的傷害繼續扣肉體，層別不變
     if (P.layerFixed && i === 0) { const a = h[0]; h[0] = 0; const bb = Math.min(d - a, h[1]); h[1] -= bb; return a + bb; }
@@ -157,6 +160,7 @@ function simAttack(opt, P = P0) {
     const s = SK[id];
     let dur = s.dur;
     if (id === 'PowerBubble' && P.bubbleDur) dur = P.bubbleDur;   // 腐蝕性氣泡實際持續時間比卡片數值短（攻擊紀錄：打 1 個部位 實際÷模擬 1.11、5 個以上 0.82；改 2 秒後各部位數都在 ±2%；326 刀再細調成 1.85 秒，其他王打 4 個以上部位不再高估約 4%）
+    if (buff.affDuration) dur *= 1 + buff.affDuration;
     // 時間之沙（卡片說明：其他苦痛持續時間 +100%）：有時間之沙在的時候（P.sandsGlobal：任何部位），新套上的苦痛持續時間加倍，電擊也算；P.sandsNoExt：不回頭延長已經在的苦痛
     // （M-44、M-46 帶沙 169 刀：整體誤差 0.217→0.073，電擊單打／多部位都 1.0，原本電擊＋沙漏的補丁拿掉）
     const sandsOn = inherit || (P.sandsGlobal ? LOCS.some(l => liveCount(l, 'SandsOfTime', t)) : liveCount(loc, 'SandsOfTime', t));
@@ -278,6 +282,7 @@ function simAttack(opt, P = P0) {
     }
   }
   out.total = out.tap + Object.values(out.by).reduce((a, b) => a + b, 0);
+  if (pd) out.pd = pd;
   // 電擊＋時間之沙：整體準，但照第三張卡有固定偏差（攻擊紀錄：配變質氣體單打實際約 0.83 倍、配戰鼓單打約 1.2 倍），照第三張卡和單打／多部位修正
   if (P.cbsK && has.has('CosmicBarb') && has.has('SandsOfTime')) {
     const third = opt.deck.map(d => d[0]).find(c => c !== 'CosmicBarb' && c !== 'SandsOfTime');
@@ -294,11 +299,16 @@ function simAttack(opt, P = P0) {
     out.tap *= f; out.total *= f; for (const id in out.by) out.by[id] *= f;
   }
   // 整組修正：攻擊紀錄驗證過固定偏高／偏低的組合（至少 2 人、4 刀，偏差 7% 以上）
+  // 依打的部位數：deckK 可以是數字（不分部位數），或 [f, β, x0]（f × e^(β·(ln n − x0))，n＝輪流打的部位數）
   if (P.deckK) {
-    const f = P.deckK[opt.deck.map(d => d[0]).slice().sort().join('+')];
-    if (f && f !== 1) { out.tap *= f; out.total *= f; for (const id in out.by) out.by[id] *= f; }
+    const f = deckKf(P.deckK[opt.deck.map(d => d[0]).slice().sort().join('+')], targets.length);
+    if (f !== 1) { out.tap *= f; out.total *= f; for (const id in out.by) out.by[id] *= f; }
   }
   return out;
+}
+function deckKf(v, n) {   // 網頁 index.html 的 raidDeckKf 一模一樣
+  if (Array.isArray(v)) return v[0] * Math.exp(v[1] * (Math.log(Math.max(1, Math.min(8, n || 1))) - v[2]));
+  return typeof v === 'number' && v > 0 ? v : 1;
 }
 function simMean(opt, runs = 30, P) {
   const acc = { tap: 0, by: {}, total: 0 };
@@ -309,5 +319,5 @@ function simMean(opt, runs = 30, P) {
   }
   return acc;
 }
-const RaidSimApi = { simAttack, simMean, A, get SK() { return SK; }, P0, LOCS, init(skills) { SK = skills; } };
+const RaidSimApi = { simAttack, simMean, deckKf, A, get SK() { return SK; }, P0, LOCS, init(skills) { SK = skills; } };
 if (typeof module !== 'undefined' && module.exports) module.exports = RaidSimApi; else (typeof window !== 'undefined' ? window : self).RaidSim = RaidSimApi;   // 網頁或 Web Worker 都能用

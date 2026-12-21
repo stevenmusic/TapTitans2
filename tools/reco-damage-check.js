@@ -30,7 +30,7 @@ const assert = require('node:assert/strict');
       raidSimDeckList = [];
       const box = document.createElement('div');
       box.dataset.recoPlayer = 'Test';
-      box.innerHTML = '<div class="rl-reco-dmg" data-i="0"></div>';
+      box.innerHTML = '<div class="rl-reco-dmg" data-i="0"></div><div class="rl-reco-total"></div>';
       document.body.appendChild(box);
       raidLogRecoRows.set('Test', [{
         cards: deckSimCards, targets: [{ part: 'Head' }], simDmg: { avg: 999e6 }
@@ -41,9 +41,9 @@ const assert = require('node:assert/strict');
         await deckSimRun();
         if (deckSimRes.err) throw Error(deckSimRes.err);
         await raidSimFillRecoDamage('Test', box);
-        results.push({ expected: '應打 ' + formatNumAlwaysM(deckSimRes.avg), shown: box.textContent.match(/應打 [^(]+/)[0] });
+        results.push({ expected: '應打 ' + formatNumAlwaysM(deckSimRes.avg), shown: box.querySelector(".rl-reco-dmg").textContent.match(/應打 [^(]+/)[0] });
       }
-      // 防空高砲預留三部位，但傷害應與當前「自動」一致。
+      // 預留牌組保留預定盤面的三部位和傷害。
       raidState.bossName = 'Takedar';
       raw.player_raid_level = 1378;
       deckSimCards = ['FlakShot', 'Swarm', 'TriangleSupport'];
@@ -56,15 +56,31 @@ const assert = require('node:assert/strict');
       if (deckSimRes.err) throw Error(deckSimRes.err);
       await raidSimFillRecoDamage('Test', box);
       const tag = box.querySelector('.rl-current-target');
-      const expectedTarget = deckSimRes.tg.length === 1 ? raidPartLabel(deckSimRes.tg[0]) : deckSimRes.tg.length + '部位';
+      const expectedTarget = '3部位';
       if (!tag || !tag.textContent.includes(expectedTarget) || box.querySelectorAll('.raid-recent-part').length !== 1)
         throw Error('target mismatch: ' + box.textContent);
       if (deckTargetLabel(['Head', 'ChestUpper', 'ArmUpperLeft']) !== '3部位') throw Error('incorrect target count');
+      if (!box.textContent.includes('應打 633.6M')) throw Error('reserved damage');
+      if (!box.querySelector('.rl-reco-total').textContent.includes('633.6M')) throw Error('total');
+      const plan = (k, avg) => ({ tg: [k], avg, lo: avg * .95, hi: avg * 1.04 });
+      const joint = raidJointTargets([[plan('A',100),plan('B',90)],[plan('A',99),plan('B',10)]], { A:100,B:100 });
+      if (joint[0].tg[0] !== 'B' || joint[0].avg + joint[1].avg !== 189) throw Error('joint optimum');
+      const capped = raidJointTargets([[plan('A',80)],[plan('A',70)]], { A:100 });
+      if (capped[1].avg !== 20) throw Error('double counted HP');
+      raidLogRecoRows.set('Test', [{ cards: deckSimCards }]);
+      await raidSimFillRecoDamage('Test', box);
       // 逐一精算候選，獨立核對自動選出的傷害和目標。
       const env = await raidSimEnv();
       const me = raidSimPlayerNow(raidClanData.byCode.get('test'), env);
       const P = raidPlayerP(await raidSimLoad(), 'test');
       const { plans } = deckDamagePlans(env, deckSimCards);
+      const singlePlans = deckDamagePlans(env, ['TotemFairySkill']).plans;
+      if (singlePlans.some(p => p.tg.length !== 1)) throw Error('totem');
+      const subsets = new Set(plans.map(p => p.tg.slice().sort().join()));
+      for (let mask = 1; mask < 2 ** env.open.length; mask++) {
+        const tg = env.open.filter((_, i) => mask & (1 << i));
+        if (raidPartsConnected(tg) !== subsets.has(tg.sort().join())) throw Error('subset ' + tg);
+      }
       const candidates = plans.map(pl => raidSimFinal(P, env, me, { ...pl, cards: deckSimCards }));
       const best = candidates.reduce((a, b) => b.avg > a.avg ? b : a);
       if (best.avg !== deckSimRes.avg || best.tg.join() !== deckSimRes.tg.join()) throw Error('not the best plan');
@@ -73,7 +89,7 @@ const assert = require('node:assert/strict');
       for (let i = 1; i <= raidLargestConnectedGroup(env.open).length; i++)
         if (!counts.has(i)) throw Error('missing count ' + i);
       if (deckSimRes.info.buff.affDuration !== 0.5) throw Error('missing duration bonus');
-      results.push({ expected: '應打 ' + formatNumAlwaysM(deckSimRes.avg), shown: box.textContent.match(/應打 [^(]+/)[0] });
+      results.push({ expected: '應打 ' + formatNumAlwaysM(deckSimRes.avg), shown: box.querySelector(".rl-reco-dmg").textContent.match(/應打 [^(]+/)[0] });
       return results;
     });
     for (const { expected, shown } of samples) assert.equal(shown, expected);

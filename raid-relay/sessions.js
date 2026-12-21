@@ -15,9 +15,9 @@ function sessionStore(guilds) {
   async function load(guild) {
     const { db, config } = guild;
     if (!db) return; // in-memory test gateway
-    // Bind stored sessions to this guild and password without storing either secret.
+    // Bind stored sessions to this guild and database credential, independent of passwords.
     guild.binding = crypto.createHmac('sha256', config?.TURSO_AUTH_TOKEN || 'local-test')
-      .update(JSON.stringify([guild.id, guild.password])).digest('hex');
+      .update(JSON.stringify([guild.id, 'passwordless-v1'])).digest('hex');
     const result = await db.batch([
       'CREATE TABLE IF NOT EXISTS web_sessions (digest TEXT PRIMARY KEY, binding TEXT NOT NULL, expires INTEGER NOT NULL)',
       { sql: 'DELETE FROM web_sessions WHERE expires <= ? OR binding <> ?', args: [Date.now(), guild.binding] },

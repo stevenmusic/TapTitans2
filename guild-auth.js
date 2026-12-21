@@ -107,15 +107,15 @@ const guildAuth = (() => {
     const status = form.querySelector('output');
     const button = form.querySelector('button[type=submit]');
     button.disabled = true;
-    status.textContent = '正在驗證…';
+    status.textContent = '正在進入公會…';
     try {
       const response = await nativeFetch(origin + '/auth/login', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, redirect: 'error',
-        body: JSON.stringify({ password: form.elements.password.value })
+        body: JSON.stringify({ guild: form.elements.guild.value })
       });
       if (!response.ok) {
         status.textContent = response.status === 429 ? '請稍等一分鐘再試' :
-          response.status === 401 ? '密碼錯誤，請再試一次' : '目前無法登入，請稍後再試';
+          response.status === 401 ? '此公會尚未啟用' : '目前無法登入，請稍後再試';
         return;
       }
       const session = await response.json();

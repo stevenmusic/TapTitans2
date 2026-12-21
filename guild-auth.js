@@ -3,8 +3,8 @@ const guildAuth = (() => {
   const origin = 'https://taptitans2.onrender.com';
   const nativeFetch = window.fetch.bind(window);
   const storage = window.localStorage;
-  const sessionKey = 'tt2_relay_session_v1';
-  const token = storage.getItem(sessionKey);
+  const sessionKey = 'tt2_relay_session_A_v1';
+  const token = storage.getItem(sessionKey) || (() => { try { const saved = JSON.parse(storage.getItem('tt2_saved_guild_A')); if (saved?.expires > Date.now() && /^[a-f0-9]{64}$/.test(saved.token)) { storage.setItem(sessionKey, saved.token); return saved.token; } } catch {} return null; })();
   const levels = {}, buffs = [];
   const root = document.documentElement;
   let prefix = 'guest:', active = false;
@@ -30,7 +30,7 @@ const guildAuth = (() => {
     Object.defineProperty(window, name, { configurable: true, value: scoped });
   }
 
-  const ids = ['A', 'B'];
+  const ids = ['A'];
   const slot = id => 'tt2_saved_guild_' + id;
   function saved(id) {
     try {
@@ -131,7 +131,7 @@ const guildAuth = (() => {
     try {
       const response = await nativeFetch(origin + '/auth/login', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, redirect: 'error',
-        body: JSON.stringify({ guild: form.elements.guild.value })
+        body: JSON.stringify({ guild: 'A' })
       });
       if (!response.ok) {
         status.textContent = response.status === 429 ? '請稍等一分鐘再試' :
@@ -184,7 +184,7 @@ const guildAuth = (() => {
       until.textContent = new Date(entry.expires).toLocaleDateString('zh-TW') + ' 到期';
       label.append(until);
       row.append(label);
-      if (!current) {
+      if (!current && !active) {
         const select = () => {
           const latest = saved(entry.id);
           if (latest) activate(latest.token);
@@ -203,7 +203,9 @@ const guildAuth = (() => {
       }
       await logout(token);
     });
-    document.querySelector('#guild-add').style.display = records.length >= ids.length ? 'none' : 'grid';
+    document.querySelector('#guild-add').style.display = 'none';
+    quick.style.display = 'none';
+    document.querySelectorAll('#guild-login select, #guild-login label[for="guild-password"]').forEach(el => el.style.display = 'none');
   }
   window.addEventListener('DOMContentLoaded', async () => {
     for (const form of document.querySelectorAll('#guild-login, #guild-add')) {

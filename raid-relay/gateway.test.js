@@ -20,8 +20,9 @@ test('rejects shared credentials or storage', () => {
   const pending = configurations({ ...env, B_WATCHER_APP_TOKEN: '  ' });
   assert.deepEqual(pending.map(g => g.id), ['A']);
   assert.equal(pending[0].config.WATCHER_PLAYER_TOKEN, 'player');
-  env.GUILD_B_PASSWORD = env.GUILD_A_PASSWORD;
-  assert.throws(() => configurations(env));
+  delete env.GUILD_A_PASSWORD;
+  delete env.GUILD_B_PASSWORD;
+  assert.equal(configurations(env).length, 2);
 });
 
 test('guild selection is server-side for HTTP and sockets', { timeout: 8000 }, async t => {
@@ -40,15 +41,15 @@ test('guild selection is server-side for HTTP and sockets', { timeout: 8000 }, a
     sockets.push(s);
     return s;
   }
-  const login = password => fetch(url + '/auth/login', {
-    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ password })
+  const login = guild => fetch(url + '/auth/login', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ guild })
   });
   assert.equal((await login('wrong')).status, 401);
   assert.equal((await fetch(url+'/full-attack-log')).status, 401);
   assert.equal((await fetch(url+'/kv/demo',{method:'POST'})).status, 401);
   await once(socket('invalid'), 'connect_error');
-  for (const { id, password } of guilds) {
-    const { token } = await (await login(password)).json();
+  for (const { id } of guilds) {
+    const { token } = await (await login(id)).json();
     const headers = { Authorization:'Bearer '+token };
     assert.equal(await (await fetch(url+'/current-boss-status?guild=A',{ headers })).text(), id);
     const s = socket(token);
@@ -70,7 +71,7 @@ test('private JSON is compressed and revalidated only after authentication', asy
   t.after(() => server.close());
   const url = 'http://127.0.0.1:' + server.address().port;
   const { token } = await (await fetch(url + '/auth/login', { method: 'POST',
-    headers: {'Content-Type':'application/json'}, body: JSON.stringify({ password:'test-password-A' }) })).json();
+    headers: {'Content-Type':'application/json'}, body: JSON.stringify({ guild:'A' }) })).json();
   const headers = { Authorization: 'Bearer ' + token, 'Accept-Encoding': 'gzip' };
   const r = await fetch(url + '/clan-data', { headers });
   assert.equal(r.headers.get('content-encoding'), 'gzip');

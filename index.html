@@ -7412,7 +7412,7 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_VER = 130;
+        const RAID_RECO_VER = 131;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -12856,7 +12856,7 @@
             raidRecoServerLast.why = '';
             if (!raidClanData) { await raidLoadClanData().catch(() => null); for (let i = 0; i < 40 && !raidClanData && raidClanDataLoading; i++) await new Promise(res => setTimeout(res, 300)); }
             const k0 = raidRecoRunKey(r); if (!k0) { raidRecoServerLast.why = raidClanData ? '沒有帳號代碼（或水晶模擬中）' : '帳號資料沒載到'; return null; }
-            const vers = [0, 1, 2, 3, 4, 5].map(d => RAID_RECO_VER - d).filter(v => v >= 130), keys = vers.map(v => k0.replace(`recorun_v${RAID_RECO_VER}_`, `recorun_v${v}_`));
+            const vers = [0, 1, 2, 3, 4, 5].map(d => RAID_RECO_VER - d).filter(v => v >= 131), keys = vers.map(v => k0.replace(`recorun_v${RAID_RECO_VER}_`, `recorun_v${v}_`));
             let got = await kvGetMany(keys, true);
             if (got === null) { await new Promise(res => setTimeout(res, 1500)); got = await kvGetMany(keys, true); }   // 連線失敗：等一下再試一次
             if (got === null) { raidRecoServerLast.why = '伺服器連不上'; return null; }
@@ -14822,6 +14822,17 @@
             const hit = [...raidClanData.byCode.values()].map(v => v.raw).find(p => p && p.name && raidShortName(p.name).toLowerCase().includes(k));
             if (hit && hit.player_code !== deckSimPlayer) { deckSimPlayer = hit.player_code; deckSimRes = null; renderDeckSim(true).then(() => { if (deckSimSel().length === 3) deckSimRun(); }); }
         }
+        // 推薦與牌組頁共用當前盤面、可攻擊部位及傷害上限。
+        function deckDamagePlans(env, cards3, target = '') {
+            const scene = {}; Object.keys(env.board).forEach(k => { const b = env.board[k]; scene[k] = b.layer === 'armor' ? (b.cursed ? 'cursed' : 'armor') : b.layer; });
+            // 牌組頁：只保留卡片的部位限制（例如錘子只打頭、肚）；推薦用的條件（詛咒甲只給撼地破甲／毀了雨、帶刺的晨星）不套
+            const { hitParts } = raidSimPartFns(scene, true);
+            const hp = hitParts(cards3);
+            let plans = env.plans.map(pl => ({ ...pl, tg: pl.tg.filter(k => hp.includes(k)) })).filter((pl, i, arr) => pl.tg.length && arr.findIndex(q => q.tg.join() === pl.tg.join()) === i);
+            if (target) plans = plans.filter(pl => pl.tg.length === 1 && pl.tg[0] === target);
+            plans = raidSimPlansFor(cards3, env.board, plans).map(pl => ({ ...pl, cap: pl.tg.reduce((t, k) => t + (env.hp[k] || 0), 0) }));
+            return { scene, hp, plans };
+        }
         async function deckSimRun() {
             if (deckSimBusy || deckSimSel().length !== 3 || !raidState || !raidState.parts) return;
             const cards3 = deckSimSel();
@@ -14831,18 +14842,12 @@
                 const env = await raidSimEnv();
                 const v = raidClanData.byCode.get(deckSimPlayer);
                 const me = raidSimPlayerNow(v, env);
-                const scene = {}; Object.keys(env.board).forEach(k => { const b = env.board[k]; scene[k] = b.layer === 'armor' ? (b.cursed ? 'cursed' : 'armor') : b.layer; });
-                // 牌組頁：只保留卡片的部位限制（例如錘子只打頭、肚）；推薦用的條件（詛咒甲只給撼地破甲／毀了雨、帶刺的晨星）不套
-                const { hitParts } = raidSimPartFns(scene, true);
-                const hp = hitParts(cards3);
+                const { scene, hp, plans } = deckDamagePlans(env, cards3, deckSimTarget);
                 if (!hp.length) {
                     const att = Object.keys(scene).filter(k => ['armor', 'cursed', 'body'].includes(scene[k]));
                     const lines = cards3.map(n => { const ok = att.filter(k => !QUIZ_CARDS[n] || quizCardUsable(n, scene, k, false, true).ok); const all = ok.length === att.length;
                         return { n, all, txt: `${raidCardLabel(n)}：${all ? '每個部位都能打' : ok.length ? '只能打 ' + ok.map(raidPartLabel).join('、') : (att.length && QUIZ_CARDS[n] ? (quizCardUsable(n, scene, att[0], false, true).why || '現在沒有能打的部位') : '現在沒有能打的部位')}` }; });
                     deckSimRes = { err: lines.filter(x => !x.all).map(x => '✖ ' + x.txt).join('\n') }; return; }
-                let plans = env.plans.map(pl => ({ ...pl, tg: pl.tg.filter(k => hp.includes(k)) })).filter((pl, i, arr) => pl.tg.length && arr.findIndex(q => q.tg.join() === pl.tg.join()) === i);
-                if (deckSimTarget) plans = plans.filter(pl => pl.tg.length === 1 && pl.tg[0] === deckSimTarget);
-                plans = raidSimPlansFor(cards3, env.board, plans).map(pl => ({ ...pl, cap: pl.tg.reduce((t, k) => t + (env.hp[k] || 0), 0) }));
                 if (!plans.length) { deckSimRes = { err: '這組打不到選的部位' }; return; }
                 await new Promise(r => setTimeout(r, 0));
                 const r = raidSimDeck(P, env, me, cards3, plans);
@@ -14889,7 +14894,7 @@
                         <span>點擊</span><b style="text-align:right;">${formatNumAlwaysM(r.tap)}</b>
                         ${r.cards.map((id, i) => `<span>${escapeHtml(raidCardLabel(id))} <span style="color:#5a4a3a;">Lv.${r.lv[i]}</span></span><b style="text-align:right;">${!(r.by[i] > 0) && ((crystalSkills || {})[id] || {}).cat === 'Support' ? '<span style="font-weight:700; color:#5a4a3a;">輔助</span>' : formatNumAlwaysM(r.by[i])}</b>`).join('')}
                     </div>
-                    <div style="font-size:12px; color:#5a4a3a; margin-top:6px; text-align:center;">突襲等級 ${escapeHtml(String(r.info.rl || '—'))}｜士氣 ${Math.round((r.info.morale || 0) * 100)}%｜加成 ${escapeHtml(Object.entries(r.info.buff || {}).map(([k, x]) => ({ burstDamage: '爆裂傷害', burstChance: '爆裂機會', affDamage: '苦痛傷害', affChance: '苦痛機會', all: '全傷害', supportEffect: '支援' })[k] + ' +' + Math.round(x * 100) + '%').join('、') || '無')}${r.info.curse ? `｜詛咒 ${({ Burst: '爆裂', Afflicted: '苦痛', Body: '肉體' })[r.info.curse.type]} −${Math.round(r.info.curse.per * 100)}%／個` : ''}</div>
+                    <div style="font-size:12px; color:#5a4a3a; margin-top:6px; text-align:center;">突襲等級 ${escapeHtml(String(r.info.rl || '—'))}｜士氣 ${Math.round((r.info.morale || 0) * 100)}%｜加成 ${escapeHtml(Object.entries(r.info.buff || {}).map(([k, x]) => ({ burstDamage: '爆裂傷害', burstChance: '爆裂機會', affDamage: '苦痛傷害', affChance: '苦痛機會', affDuration: '苦痛持續時間', all: '全傷害', supportEffect: '支援' })[k] + ' +' + Math.round(x * 100) + '%').join('、') || '無')}${r.info.curse ? `｜詛咒 ${({ Burst: '爆裂', Afflicted: '苦痛', Body: '肉體' })[r.info.curse.type]} −${Math.round(r.info.curse.per * 100)}%／個` : ''}</div>
                 </div>`;
             box.innerHTML = `<div style="display:flex; gap:6px; align-items:center;">${sel}${search}</div>
                 <div style="display:flex; gap:6px; align-items:center; min-height:77px; margin:10px 0 6px; padding:10px 8px; background:#fff; border:1px solid #eadfcc; border-radius:12px;">${slots}</div>
@@ -15444,25 +15449,24 @@
                 if (!el) continue;
                 const row = rows[i], cards = row.cards || row.rawCards || [];
                 if (cards.length !== 3 || cards.some(c => !me.lv[c])) { el.textContent = ''; continue; }
-                // 留給下隻王或指定階段的牌組，使用該預測盤面的結果。
-                const future = row.nextBoss || row.voidLater || row.finLater || row.msLater || row.flakLater;
-                let res = future && row.simDmg;
+                // 預留時機與部位屬於打法建議。應打統一用牌組頁「自動」的當前傷害。
+                const { plans } = deckDamagePlans(env, cards);
+                if (!plans.length) { el.textContent = '目前無可打部位'; continue; }
+                const key = JSON.stringify([raidSimBase(env, me, cards), plans]);
+                let res = cache.results.get(key);
                 if (!res) {
-                    const tg = (row.targets || []).map(t => t.part);
-                    if (tg.some(k => !env.open.includes(k))) { el.textContent = '部位已變更'; continue; }
-                    const plans = tg.length ? [{ tg, cap: tg.reduce((t, k) => t + (env.hp[k] || 0), 0) }] : env.plans;
-                    const key = JSON.stringify([raidSimBase(env, me, cards), plans]);
-                    res = cache.results.get(key);
-                    if (!res) {
-                        el.textContent = '應打 計算中…';
-                        await new Promise(rs => setTimeout(rs, 0));
-                        if (raidLogRecoRows.get(name) !== rows) return;
-                        res = raidSimDeck(P, env, me, cards, plans);
-                        if (cache.results.size >= 32) cache.results.clear();
-                        cache.results.set(key, res);
-                    }
+                    el.textContent = '應打 計算中…';
+                    await new Promise(rs => setTimeout(rs, 0));
+                    if (raidLogRecoRows.get(name) !== rows) return;
+                    res = raidSimDeck(P, env, me, cards, plans);
+                    if (cache.results.size >= 32) cache.results.clear();
+                    cache.results.set(key, res);
                 }
-                el.innerHTML = `應打 ${formatNumAlwaysM(res.avg)}` + (isFinite(res.lo) && isFinite(res.hi) ? `<span style="display:block; font-weight:600; color:#8a7a6a; font-size:12px; white-space:nowrap; margin:0 -8px; letter-spacing:-0.3px; text-align:center;">(${formatNumAlwaysM(res.lo)}～${formatNumAlwaysM(res.hi)})</span>` : '');   // 範圍算不出來（還沒精算）就只顯示應打
+                const reserved = row.nextBoss || row.voidLater || row.finLater || row.msLater || row.flakLater;
+                const different = (row.targets || []).map(t => t.part).sort().join() !== res.tg.slice().sort().join();
+                const target = res.tg.length === 1 ? raidPartLabel(res.tg[0]) : res.tg.length + '部位';
+                const note = reserved || different ? `<div style="font-size:12px;font-weight:600;">目前自動・${escapeHtml(target)}</div>` : '';
+                el.innerHTML = note + `應打 ${formatNumAlwaysM(res.avg)}` + (isFinite(res.lo) && isFinite(res.hi) ? `<span style="display:block; font-weight:600; color:#8a7a6a; font-size:12px; white-space:nowrap; margin:0 -8px; letter-spacing:-0.3px; text-align:center;">(${formatNumAlwaysM(res.lo)}～${formatNumAlwaysM(res.hi)})</span>` : '');   // 範圍算不出來（還沒精算）就只顯示應打
             }
             // 補好應打後再存一次畫面：之前存的是還沒補應打的版本，重畫或重開網頁時應打就不見了
             box = raidLogRecoBox(name) || box;

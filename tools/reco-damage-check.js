@@ -22,7 +22,7 @@ const assert = require('node:assert/strict');
       raidState.parts.Head.armor = raidState.parts.Head.armorMax = 1e10;
       raidBannedParts = [];
       deckSimPlayer = 'test';
-      deckSimTarget = 'Head';
+      deckSimTarget = '';
       deckSimCards = ['FlakShot', 'MirrorForce', 'BurstBoost'];
       const cards = deckSimCards.map(skill_name => ({ skill_name, level: 50 }));
       const raw = { player_code: 'test', name: 'Test', cards, player_raid_level: 600, loyalty_level: 12 };
@@ -41,8 +41,23 @@ const assert = require('node:assert/strict');
         await deckSimRun();
         if (deckSimRes.err) throw Error(deckSimRes.err);
         await raidSimFillRecoDamage('Test', box);
-        results.push({ expected: '應打 ' + formatNumAlwaysM(deckSimRes.avg), shown: box.textContent.split('(')[0] });
+        results.push({ expected: '應打 ' + formatNumAlwaysM(deckSimRes.avg), shown: box.textContent.match(/應打 [^(]+/)[0] });
       }
+      // 防空高砲預留三部位，但傷害應與當前「自動」一致。
+      raidState.bossName = 'Takedar';
+      raw.player_raid_level = 1378;
+      deckSimCards = ['FlakShot', 'Swarm', 'TriangleSupport'];
+      raw.cards = deckSimCards.map((skill_name, i) => ({ skill_name, level: [50, 50, 60][i] }));
+      raidLogRecoRows.set('Test', [{
+        cards: deckSimCards, flakLater: true, simDmg: { avg: 633.6e6 },
+        targets: ['Head', 'ChestUpper', 'ArmUpperLeft'].map(part => ({ part }))
+      }]);
+      await deckSimRun();
+      if (deckSimRes.err) throw Error(deckSimRes.err);
+      await raidSimFillRecoDamage('Test', box);
+      if (!box.textContent.includes('目前自動')) throw Error('missing current target');
+      if (deckSimRes.info.buff.affDuration !== 0.5) throw Error('missing duration bonus');
+      results.push({ expected: '應打 ' + formatNumAlwaysM(deckSimRes.avg), shown: box.textContent.match(/應打 [^(]+/)[0] });
       return results;
     });
     for (const { expected, shown } of samples) assert.equal(shown, expected);

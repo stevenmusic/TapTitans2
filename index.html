@@ -7414,7 +7414,7 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_VER = 141;
+        const RAID_RECO_VER = 142;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -7987,7 +7987,7 @@
                 /* 手機上存的那份（同一版模擬器、24 小時內整包抓過）：先拿來用，只抓之後新增的（每次打開網頁省約 0.5MB） */
                 /* 省流量：存檔只認伺服器模擬器的版本（status.ver），不再跟著網頁推薦換版、也不再每 24 小時整包重抓（整包壓縮後約 0.9MB，
                    這個月換了 18 次版本，每次每支手機都整包重抓）。伺服器升版重算舊刀、或補算了以前漏掉的刀（伺服器的刀數比手機多），才整包重抓，最多 30 分鐘一次 */
-                if (!raidSimExpFullAt && !raidSimExpCacheTried) { raidSimExpCacheTried = true; const c = await ncGet('attack-sim'); if (c && c.sv >= 15 && c.sim && c.maxTs > 0) { raidSimExpSv = c.sv; Object.entries(c.sim).forEach(([k, v]) => { if (!raidSimExpMap.has(k)) raidSimExpMap.set(k, v); }); raidSimExpMaxTs = Math.max(raidSimExpMaxTs, c.maxTs); raidSimExpFullAt = c.at; } }
+                if (!raidSimExpFullAt && !raidSimExpCacheTried) { raidSimExpCacheTried = true; const c = await ncGet('attack-sim'); if (c && c.sv >= 16 && c.sim && c.maxTs > 0) { raidSimExpSv = c.sv; Object.entries(c.sim).forEach(([k, v]) => { if (!raidSimExpMap.has(k)) raidSimExpMap.set(k, v); }); raidSimExpMaxTs = Math.max(raidSimExpMaxTs, c.maxTs); raidSimExpFullAt = c.at; } }
                 const full = raidSimExpNeedFull || !raidSimExpFullAt || !(raidSimExpMaxTs > 0);
                 // 舊版補算的刀可能早於 15 分鐘。只把增量查詢往前延伸至當場待補算的第一刀。
                 let since = Math.max(0, raidSimExpMaxTs - 15 * 60 * 1000);
@@ -8020,7 +8020,7 @@
                 raidSimExpLoading = false;
                 // 伺服器算應打要一點時間：這場還有刀沒拿到應打，攻擊紀錄又開著，就每分鐘再拿一次，直到補齊（不用等下一刀進來才更新）
                 const latest = serverSessionsSummary && serverSessionsSummary[0] && serverSessionsSummary[0].startedAt;
-                const missing = (Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []).some(a => a && !a.placeholder && a.raidStartedAt === latest && a.cards && !(raidSimExpMap.get(raidSimExpKey(a))?.v >= 15) && Date.now() - (Number(a.ts) || Date.parse(a.attackDatetime || a.ts) || 0) < 3 * 3600 * 1000);
+                const missing = (Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []).some(a => a && !a.placeholder && a.raidStartedAt === latest && a.cards && !(raidSimExpMap.get(raidSimExpKey(a))?.v >= (a.cards.some(c => c.name === 'DecayingAttack') ? 16 : 15)) && Date.now() - (Number(a.ts) || Date.parse(a.attackDatetime || a.ts) || 0) < 3 * 3600 * 1000);
                 clearTimeout(raidSimExpTimer);
                 if (missing && raidLogPanelShown() && document.visibilityState === 'visible') raidSimExpTimer = setTimeout(raidSimExpLoad, 61 * 1000);
             }
@@ -8234,7 +8234,7 @@
             const plans = []; const addPlan = (tg, label) => { if (tg.length && !plans.some(p => p.tg.join() === tg.join())) plans.push({ tg, label }); };
             open.forEach(k => addPlan([k], '')); addPlan(open.filter(k => k === 'Head' || k === 'ChestUpper'), ''); addPlan(open.filter(k => k !== 'Head' && k !== 'ChestUpper'), ''); addPlan(open, '');
             const hpSim = a.simHA && a.simH ? raidHpSimOf(LOCS, (k) => (Number(a.simHA[LOCS.indexOf(k)]) || 0) * 1e6, (k) => Math.max(0, (Number(a.simH[LOCS.indexOf(k)]) || 0) - (Number(a.simHA[LOCS.indexOf(k)]) || 0)) * 1e6, LOCS.filter(k => board[k].layer === 'banned')) : null;   // 出刀前剩的盔甲／肉體（伺服器 v4 起）
-            const env = { ...(await raidSimEnvForAttack(env0, a)), board, open, plans, curse: a.simC ? { type: a.simC[0], per: a.simC[1] } : null, mirror: a.cycle >= 2 ? 0.35 : 0, hpSim, miss: raidMissOfAttack(a.simMs) };
+            const env = { ...(await raidSimEnvForAttack(env0, a)), board, open, plans, curse: a.simC ? { type: a.simC[0], per: a.simC[1] } : null, mirror: a.cycle >= 2 ? 0.35 : 0, hpSim, decayHistory: raidDecayHistory(a.simH, a.simHA), miss: raidMissOfAttack(a.simMs) };
             const { hitParts, playable } = raidSimPartFns(scene);
             const n = Math.max(1, Math.min(RAID_ATTACKS_PER_CYCLE, (Number(a.attacksRemaining) || 0) + 1));
             const pkey = [r.identity, a.simB, JSON.stringify(a.simC), a.cycle >= 2, a.boss, a.raidLevel, JSON.stringify(hpSim || {})].join('|');
@@ -8334,7 +8334,7 @@
                     open.forEach(k => addPlan([k], '')); addPlan(open.filter(k => k === 'Head' || k === 'ChestUpper'), ''); addPlan(open.filter(k => k !== 'Head' && k !== 'ChestUpper'), ''); addPlan(open, '');
                     // 出刀前每個部位剩的盔甲／肉體（伺服器 v4 起有 ha）：跟推薦一樣，剩不多的部位交給模擬器（一刀之內破甲、打成骨架照實際算）
                     const hpSim = a.simHA && a.simH ? raidHpSimOf(LOCS, (k) => (Number(a.simHA[LOCS.indexOf(k)]) || 0) * 1e6, (k) => Math.max(0, (Number(a.simH[LOCS.indexOf(k)]) || 0) - (Number(a.simHA[LOCS.indexOf(k)]) || 0)) * 1e6, LOCS.filter(k => board[k].layer === 'banned')) : null;
-                    const env = { ...(await raidSimEnvForAttack(env0, a)), board, open, plans, curse: a.simC ? { type: a.simC[0], per: a.simC[1] } : null, mirror: a.cycle >= 2 ? 0.35 : 0, hpSim, miss: raidMissOfAttack(a.simMs) };
+                    const env = { ...(await raidSimEnvForAttack(env0, a)), board, open, plans, curse: a.simC ? { type: a.simC[0], per: a.simC[1] } : null, mirror: a.cycle >= 2 ? 0.35 : 0, hpSim, decayHistory: raidDecayHistory(a.simH, a.simHA), miss: raidMissOfAttack(a.simMs) };
                     // 同一人、同一個部位狀態：他所有牌組的傷害表只算一次，連續幾刀共用
                     const pkey = [identity, a.raidStartedAt, a.simB, JSON.stringify(a.simC), a.cycle >= 2, a.boss, a.raidLevel, JSON.stringify(hpSim || {})].join('|');
                     let pool = raidPickPools.get(pkey);
@@ -8387,7 +8387,7 @@
                     // 出刀前每個部位剩的血（伺服器有 ha 時）：照樣扣剩血，但盔甲至少是遊戲記錄打在盔甲上的傷害（伺服器記的盔甲可能不準）
                     const armLog = {}; (a.parts || []).forEach(pp => { if (pp && pp.layer === 'armor') armLog[pp.part] = (armLog[pp.part] || 0) + (Number(pp.damage) || 0); });
                     const hpSimCs = sx.ha && sx.h ? raidHpSimOf(LOCS, (k) => Math.max((Number(sx.ha[LOCS.indexOf(k)]) || 0) * 1e6, armLog[k] || 0), (k) => Math.max(0, (Number(sx.h[LOCS.indexOf(k)]) || 0) - (Number(sx.ha[LOCS.indexOf(k)]) || 0)) * 1e6, LOCS.filter(k => board[k].layer === 'banned')) : null;
-                    const env = { ...(await raidSimEnvForAttack(env0, a)), board, curse: sx.c ? { type: sx.c[0], per: sx.c[1] } : null, mirror: a.cycle >= 2 ? 0.35 : 0, hpSim: hpSimCs, miss: raidMissOfAttack(sx.ms) };   // 這一刀那一場自己的加成（顯示下一場時 env0 是下一場的）
+                    const env = { ...(await raidSimEnvForAttack(env0, a)), board, curse: sx.c ? { type: sx.c[0], per: sx.c[1] } : null, mirror: a.cycle >= 2 ? 0.35 : 0, hpSim: hpSimCs, decayHistory: raidDecayHistory(sx.h, sx.ha), miss: raidMissOfAttack(sx.ms) };   // 這一刀那一場自己的加成（顯示下一場時 env0 是下一場的）
                     const me = raidSimPlayer(v, env0.morale, {}, { boss: a.boss, rl: a.raidLevel, realLoyalty: true });
                     a.cards.forEach(c => { me.lv[c.name] = Number(c.level) || me.lv[c.name] || 1; });   // 這刀實際的等級（已含水晶、賽季加成、放大的等級加成）
                     me.fromAttack = true;   // 攻擊紀錄的等級已含放大加成，模擬時不要再加一次
@@ -8856,7 +8856,7 @@
            資料來自配卡工作台整理的卡片資料（l＝可打層別、p＝可打部位、t＝使用時機），
            只有「有填資料」的卡片才會出題。選項的錯誤答案取自其他卡的答案。
            ══════════════════════════════════════════════════════════ */
-        const QUIZ_CARDS = {"AstralEcho":{"l":[],"p":[],"t":"每 5 次敲擊在先前部位多一次獎勵點擊"},"BarbedMorningstar":{"l":["任意"],"p":[],"t":"打盔甲時每有一個肉體部位傷害 +15%、打肉體時每有一個盔甲部位 +15%（各最多 5 個，禁打的部位也算）"},"BattleDrums":{"l":[],"p":[],"t":"大幅增加傷害，但縮短團隊攻擊時間 10 秒"},"BurningAttack":{"l":[],"p":[],"t":"燃燒部位越多，累積機率越高"},"BurstBoost":{"l":["任意"],"p":["任一單部位"],"t":"常搭配鏡子力/防空高砲"},"BurstCount":{"l":["兩者"],"p":["任意"],"t":""},"CelestialStatic":{"l":[],"p":[],"t":"非常少用"},"ChainLightning":{"l":["任意"],"p":["任意"],"t":""},"CosmicBarb":{"l":[],"p":[],"t":"對受影響的部位造成苦痛傷害"},"CrushingVoid":{"l":["任意"],"p":[],"t":"依未武裝身體部位數增傷，最多疊 6 次；肉體部位達 6 個時使用，打盔甲、詛咒盔甲、肉體部位都可以"},"DecayingAttack":{"l":[],"p":[],"t":"部位缺失血量越多，苦痛傷害越高"},"Disease":{"l":[],"p":[],"t":"部位受輻射時間越長，苦痛傷害越高"},"ExecutionersAxe":{"l":["任意"],"p":["頭","肚"],"t":""},"FinisherAttack":{"l":["任意"],"p":[],"t":"依骨架部件數增加損壞，最多 6 個；骨架部位達 6 個時使用，打什麼狀態都可以"},"FlakShot":{"l":["盔甲"],"p":["任意"],"t":""},"Fragmentize":{"l":["詛咒盔甲","盔甲"],"p":["任意"],"t":"對詛咒盔甲有額外加成"},"Fuse":{"l":["任意"],"p":["多部位（≥6）"],"t":"時常搭配火海"},"Haymaker":{"l":[],"p":[],"t":"每點擊 70 下造成一次重擊，傷害不會溢出"},"ImpactAttack":{"l":["肉體"],"p":[],"t":"提高對未卸載身體部位的損壞"},"InnerTruth":{"l":[],"p":["頭","肚"],"t":"增加對頭和軀幹的傷害，苦痛機會也增加"},"LimbBurst":{"l":["任意"],"p":["手肩","腳"],"t":""},"LimbSupport":{"l":[],"p":["手肩","腳"],"t":"增加對四肢的所有傷害"},"MagicPotion":{"l":[],"p":[],"t":"攻擊期間提高其他團隊卡牌等級"},"MentalFocus":{"l":[],"p":[],"t":"增加苦痛傷害和苦痛機會"},"MirrorForce":{"l":["任意"],"p":["任意"],"t":""},"MoonBeam":{"l":["任意"],"p":["肚","手肩"],"t":""},"PlagueAttack":{"l":["任意"],"p":["多部位（≥6）"],"t":"推薦搭配沙漏+瘋狂無效"},"PoisonAttack":{"l":[],"p":[],"t":"非常少用（舊版本搭配淨化爆裂使用）"},"PowerBubble":{"l":[],"p":[],"t":"刷新氣泡持續時間，滿 5 層時一次爆出巨大損壞"},"Purify":{"l":["兩者"],"p":["任意"],"t":""},"RazorWind":{"l":["肉體"],"p":["任意"],"t":""},"RuinousRust":{"l":["詛咒盔甲"],"p":[],"t":"增加對被詛咒裝甲零件的傷害"},"RuneAttack":{"l":[],"p":[],"t":"增加受漩渦影響部位受到的所有傷害"},"SandsOfTime":{"l":[],"p":[],"t":"延長該部位其他苦痛的持續時間"},"Shadow":{"l":["任意"],"p":[],"t":"2-3 部位，搭配萬花筒"},"SkullBash":{"l":["兩者"],"p":["頭","腳"],"t":""},"SpinalTap":{"l":["盔甲"],"p":[],"t":"增加對裝甲的損壞，有骨骼部位時更多"},"SuperheatMetal":{"l":["盔甲"],"p":[],"t":""},"Swarm":{"l":[],"p":[],"t":"蜂群堆疊滿時有額外效果"},"TeamTactics":{"l":[],"p":[],"t":"提高對泰坦的傷害，持續到氏族突襲結束"},"TotemFairySkill":{"l":["任意"],"p":["任一單部位"],"t":"搭配淨化爆裂或是宇宙激光"},"TriangleSupport":{"l":[],"p":[],"t":"用苦痛增加爆發傷害，用爆發增加苦痛傷害。"},"Weaken":{"l":[],"p":[],"t":"被擊中的部件受所有來源傷害 +437.7%，持續 6 秒"},"WhipOfLightning":{"l":["兩者"],"p":["任意"],"t":"常搭配萬花筒使用"}};
+        const QUIZ_CARDS = {"AstralEcho":{"l":[],"p":[],"t":"每 5 次敲擊在先前部位多一次獎勵點擊"},"BarbedMorningstar":{"l":["任意"],"p":[],"t":"打盔甲時每有一個肉體部位傷害 +15%、打肉體時每有一個盔甲部位 +15%（各最多 5 個，禁打的部位也算）"},"BattleDrums":{"l":[],"p":[],"t":"大幅增加傷害，但縮短團隊攻擊時間 10 秒"},"BurningAttack":{"l":[],"p":[],"t":"燃燒部位越多，累積機率越高"},"BurstBoost":{"l":["任意"],"p":["任一單部位"],"t":"常搭配鏡子力/防空高砲"},"BurstCount":{"l":["兩者"],"p":["任意"],"t":""},"CelestialStatic":{"l":[],"p":[],"t":"非常少用"},"ChainLightning":{"l":["任意"],"p":["任意"],"t":""},"CosmicBarb":{"l":[],"p":[],"t":"對受影響的部位造成苦痛傷害"},"CrushingVoid":{"l":["任意"],"p":[],"t":"依未武裝身體部位數增傷，最多疊 6 次；肉體部位達 6 個時使用，打盔甲、詛咒盔甲、肉體部位都可以"},"DecayingAttack":{"l":[],"p":[],"t":"依各部位目前盔甲或肉體的缺血比例逐次計算，缺血 70% 時達上限"},"Disease":{"l":[],"p":[],"t":"部位受輻射時間越長，苦痛傷害越高"},"ExecutionersAxe":{"l":["任意"],"p":["頭","肚"],"t":""},"FinisherAttack":{"l":["任意"],"p":[],"t":"依骨架部件數增加損壞，最多 6 個；骨架部位達 6 個時使用，打什麼狀態都可以"},"FlakShot":{"l":["盔甲"],"p":["任意"],"t":""},"Fragmentize":{"l":["詛咒盔甲","盔甲"],"p":["任意"],"t":"對詛咒盔甲有額外加成"},"Fuse":{"l":["任意"],"p":["多部位（≥6）"],"t":"時常搭配火海"},"Haymaker":{"l":[],"p":[],"t":"每點擊 70 下造成一次重擊，傷害不會溢出"},"ImpactAttack":{"l":["肉體"],"p":[],"t":"提高對未卸載身體部位的損壞"},"InnerTruth":{"l":[],"p":["頭","肚"],"t":"增加對頭和軀幹的傷害，苦痛機會也增加"},"LimbBurst":{"l":["任意"],"p":["手肩","腳"],"t":""},"LimbSupport":{"l":[],"p":["手肩","腳"],"t":"增加對四肢的所有傷害"},"MagicPotion":{"l":[],"p":[],"t":"攻擊期間提高其他團隊卡牌等級"},"MentalFocus":{"l":[],"p":[],"t":"增加苦痛傷害和苦痛機會"},"MirrorForce":{"l":["任意"],"p":["任意"],"t":""},"MoonBeam":{"l":["任意"],"p":["肚","手肩"],"t":""},"PlagueAttack":{"l":["任意"],"p":["多部位（≥6）"],"t":"推薦搭配沙漏+瘋狂無效"},"PoisonAttack":{"l":[],"p":[],"t":"非常少用（舊版本搭配淨化爆裂使用）"},"PowerBubble":{"l":[],"p":[],"t":"刷新氣泡持續時間，滿 5 層時一次爆出巨大損壞"},"Purify":{"l":["兩者"],"p":["任意"],"t":""},"RazorWind":{"l":["肉體"],"p":["任意"],"t":""},"RuinousRust":{"l":["詛咒盔甲"],"p":[],"t":"增加對被詛咒裝甲零件的傷害"},"RuneAttack":{"l":[],"p":[],"t":"增加受漩渦影響部位受到的所有傷害"},"SandsOfTime":{"l":[],"p":[],"t":"延長該部位其他苦痛的持續時間"},"Shadow":{"l":["任意"],"p":[],"t":"2-3 部位，搭配萬花筒"},"SkullBash":{"l":["兩者"],"p":["頭","腳"],"t":""},"SpinalTap":{"l":["盔甲"],"p":[],"t":"增加對裝甲的損壞，有骨骼部位時更多"},"SuperheatMetal":{"l":["盔甲"],"p":[],"t":""},"Swarm":{"l":[],"p":[],"t":"蜂群堆疊滿時有額外效果"},"TeamTactics":{"l":[],"p":[],"t":"提高對泰坦的傷害，持續到氏族突襲結束"},"TotemFairySkill":{"l":["任意"],"p":["任一單部位"],"t":"搭配淨化爆裂或是宇宙激光"},"TriangleSupport":{"l":[],"p":[],"t":"用苦痛增加爆發傷害，用爆發增加苦痛傷害。"},"Weaken":{"l":[],"p":[],"t":"被擊中的部件受所有來源傷害 +437.7%，持續 6 秒"},"WhipOfLightning":{"l":["兩者"],"p":["任意"],"t":"常搭配萬花筒使用"}};
         // 題目：選出這張卡「可以打的部位」（頭、手肩、肚子、腳）／「適用的狀態」（詛咒甲、盔甲、肉體、肉體部位達6個、骨架部位達6個），可複選
         const QUIZ_TYPES = [['parts', '可以打什麼部位'], ['layers', '適用什麼狀態'], ['scene', '情境選卡'], ['deck', '牌組判斷']];
         const QUIZ_CATS = [['all', '全部'], ['burst', '爆裂'], ['torment', '苦痛'], ['support', '支援']];
@@ -13132,7 +13132,8 @@
             const add = (tg) => { if (tg.length && !plans.some(p => p.tg.join() === tg.join())) plans.push({ tg, label: '' }); };
             open.forEach(k => add([k])); add(open.filter(k => k === 'Head' || k === 'ChestUpper')); add(open.filter(k => k !== 'Head' && k !== 'ChestUpper')); add(open);
             const c0 = t.c && t.c[0], curse = c0 ? { type: /^Burst/.test(c0[0]) ? 'Burst' : /^Afflict/.test(c0[0]) ? 'Afflicted' : 'Body', per: Math.abs(Number(c0[1]) || 0) } : null;
-            const envN = { ...env, board, open, plans, curse, hp, hpA, hpSim: undefined, strategy: undefined };
+            const decayMax = Object.fromEntries(open.map(k => [k,[Math.max(+t.p[k][0] || 0,+t.p[k][1] || 0),+t.p[k][2] || 0]]));
+            const envN = { ...env, board, open, plans, curse, hp, hpA, decayMax, miss:null, hpSim: undefined, strategy: undefined };
             return { m, name, envN, fixed, E: raw, after: Math.max(0, roundDmg - left), eta: eta != null && isFinite(eta) ? Math.max(1, Math.round(eta)) : null };   // after：這隻王打死後，這輪公會還能打下一隻王多少（等不等得到晨星、瘋狂無效的時機）   // E：照全公會進度估，他這輪在這隻王死前大約還能打幾刀（小數）
         }
         /* 下一隻王的 k 組也照「一組一組扣部位剩的血」算（跟這隻王一樣用 raidSimDeplete）：前面的組把某個部位（例如詛咒甲）打光了，
@@ -13213,7 +13214,7 @@
         // 同一個人、同樣的盤面（各部位層別）、同樣用過的卡和等級：晨星組、全部組合算過就直接用（盤面小變化、別人出刀不重算）
         const raidSimMemo = new Map();
         function raidSimMemoKey(tag, r, info) { const P = (raidState && raidState.parts) || {}; const v = raidAccountInfo(r.player); const lv = v ? Object.entries(raidSimPlayerNow(v, { morale: 0, season: raidSimSeasonBonus() }).lv || {}).sort().map(([c, l]) => c + l).join(',') : '';
-            return [tag, r.player, raidBossId(), (raidBannedParts || []).slice().sort().join(), Object.keys(P).sort().map(k => k + ((Number(P[k].armor) || 0) > 0 ? 'A' : (Number(P[k].body) || 0) > 0 ? 'B' : 'S')).join(''), [...(info.used || [])].sort().join(), lv, raidCalSig()].join('|'); }   /* 校正每小時更新：晨星、凱旋、全部組合的暫存也要跟著換，不然推薦跟攻擊紀錄的應打不一致 */
+            return [tag, r.player, raidBossId(), JSON.stringify(Object.values(P).map(p => [p.armor,p.body,p.armorMax,p.bodyMax])), (raidBannedParts || []).slice().sort().join(), Object.keys(P).sort().map(k => k + ((Number(P[k].armor) || 0) > 0 ? 'A' : (Number(P[k].body) || 0) > 0 ? 'B' : 'S')).join(''), [...(info.used || [])].sort().join(), lv, raidCalSig()].join('|'); }   /* 校正每小時更新：晨星、凱旋、全部組合的暫存也要跟著換，不然推薦跟攻擊紀錄的應打不一致 */
         async function raidSimMemoGet(tag, r, info, fn) { const k = raidSimMemoKey(tag, r, info); if (raidSimMemo.has(k)) return raidSimMemo.get(k); const p = fn().catch(() => null); raidSimMemo.set(k, p); if (raidSimMemo.size > 300) raidSimMemo.delete(raidSimMemo.keys().next().value); const v = await p; if (v == null) raidSimMemo.delete(k); return v; }
         async function raidSimMorningBest(r, info, data, progress) { return raidSimMemoGet('ms', r, info, () => raidSimMorningBest0(r, info, data, progress)); }
         const raidSpecialCacheKey = 'tt2_special_candidates_v1';
@@ -13423,6 +13424,12 @@
         function raidRecoReuse(name, sig, used, n, lvNow, pwNow) {
             const L = raidRecoLast.get(name + raidRecoModeKey()); raidRecoReuse.why = '';
             if (!L || !(L.rows && L.rows.length)) { raidRecoReuse.why = '沒有上次的推薦'; return null; }
+            if (L.rows.some(o => (o.rawCards || o.cards || []).includes('DecayingAttack')) &&
+                Object.entries(raidState.parts || {}).some(([k,p]) => !(raidBannedParts || []).includes(k) &&
+                    (L.armorAt?.[k] !== (+p.armor || 0) || L.hpAt?.[k] !== (+p.armor || 0) + (+p.body || 0)))) {
+                raidRecoReuse.why = '腐敗突擊的部位血量已改變';
+                return null;
+            }
             /* 算完 RAID_RECO_HOLD_MIN 分鐘內不重算：只有「必要條件」才重算——換王、禁打變了、部位層別變了（詛咒甲沒了、甲爆了、肉爆了）、
                自己切開關（下一隻、瘋狂無效／凱旋）；血量、階段的小變動可以沿用，但場次加成與傷害校正必須一致。
                他自己出刀：照推薦打了其中一組就拿掉那組沿用；打的不是推薦裡的組（卡已經用掉、畫面會錯）才重算。按「重算」一律重算 */
@@ -15274,7 +15281,7 @@
             const phaseK = fast ? null : raidPhaseInfo(env), phaseSig = phaseK ? '|ph' + phaseK.phase + ':' + phaseK.order.join(',') : '';   // 階段變了（例如瘋狂無效都用完）推薦要重算
             const dataSig = 'd' + (data && Array.isArray(data.decks) ? data.decks.length : 0) + 'u' + ((() => { try { const m = raidDeckUsesMap(); return m ? m.size : 0; } catch (e) { return 0; } })());   // 候選牌組資料不同（沒載完、比較舊）算出的推薦不能共用
             const lvSig = 'L' + Object.keys(me.lv || {}).sort().map(c => c + (Math.round((me.lv[c] || 0) * 10) / 10)).join(',');   // 卡片等級（換突襲水晶、升級）變了：暫存的推薦不能用
-            const key = phaseSig + '|' + dataSig + '|' + lvSig + '|' + (info.extraDecks || []).map(c => c.slice().sort().join('+')).join(',') + '|' + (info.msCand ? 'ms' + (info.msCand.alts || [info.msCand]).map(o => o.cards.slice().sort().join('+')).join(',') : '') + '|' + (info.voidMode ? (info.voidNow ? 'voidnow|' : 'void|') : '') + 'r57|' + raidRecoModeKey() + JSON.stringify([env.hp, env.hpA]) + JSON.stringify(env.miss || {}) + '|' + raidCalSig() + '|' + name + '|' + [...used].sort().join() + '|' + n + '|' + (fast ? 'fast|' : '') + JSON.stringify([env.board, env.morale, raidState.bossName, env.mirror, env.strategy, env.curse, env.season, env.buff, env.extraSec, raidHpBuckets(env), Object.entries(me.lv).filter(([, l]) => l > 0).map(([c, l]) => c + l).sort().join()]) + (info.quick ? '|quick' : '');   // 卡片等級也算進去（換了水晶就重算）
+            const key = phaseSig + '|' + dataSig + '|' + lvSig + '|' + (info.extraDecks || []).map(c => c.slice().sort().join('+')).join(',') + '|' + (info.msCand ? 'ms' + (info.msCand.alts || [info.msCand]).map(o => o.cards.slice().sort().join('+')).join(',') : '') + '|' + (info.voidMode ? (info.voidNow ? 'voidnow|' : 'void|') : '') + 'r58|' + raidRecoModeKey() + JSON.stringify([env.hp, env.hpA]) + JSON.stringify(env.miss || {}) + '|' + raidCalSig() + '|' + name + '|' + [...used].sort().join() + '|' + n + '|' + (fast ? 'fast|' : '') + JSON.stringify([env.board, env.morale, raidState.bossName, env.mirror, env.strategy, env.curse, env.season, env.buff, env.extraSec, raidHpBuckets(env), Object.entries(me.lv).filter(([, l]) => l > 0).map(([c, l]) => c + l).sort().join()]) + (info.quick ? '|quick' : '');   // 卡片等級也算進去（換了水晶就重算）
             if (!info.force && !info.poolOut && raidSimPickCache.has(key)) return raidSimPickCache.get(key);   // poolOut：要拿候選表（兩隻王一起窮舉），不能直接回傳暫存的結果
             const poolKey = key.slice(phaseSig.length + 1).replace(/^void(now)?\|/, '').replace(JSON.stringify(raidHpBuckets(env)), '"hp"') + '|' + raidDeckCalAt + '|' + JSON.stringify(env.hpSim || {}) + '|' + JSON.stringify(env.miss || {});   // 剩不多的部位血量（取整）變了：模擬結果會變，要重算   // 傷害表跟模式、血量無關（血量只影響上限，取出時重算）；卡片校正每小時更新後重算
             // 同一個人、同一個狀態正在算：接上那一份（只換成新的進度顯示），不要再從 0% 開一份——兩份同時寫進度會看起來在倒退，也互搶運算
@@ -16024,7 +16031,7 @@
             const ebOf = (a) => { const k = raidSimExpKey(a), sx = raidSimExpMap.get(k); if (sx && sx.v >= 3 && sx.by) return { t: sx.t || 0, b: sx.by, v: sx.v }; const e = raidCsExpBy.get(k); return e ? { ...e, v: 0 } : null; };
             /* 伺服器升版只重算用到改動卡片的刀（跟 raid-relay/simexp.js 的 VER_CARDS 一樣），其他刀版本號不變但結果一樣：
                只排除「版本比較舊、而且用到之後改過的卡」的刀（還是舊模擬器的應打） */
-            const VER_CARDS = { 5: ['DecayingAttack'], 6: ['PlagueAttack'], 7: ['InnerTruth'], 8: ['TriangleSupport'], 10: ['WhipOfLightning'], 11: ['WhipOfLightning', 'PowerBubble'], 12: ['PowerBubble'], 13: ['PowerBubble'], 14: ['PowerBubble'] };
+            const VER_CARDS = { 5: ['DecayingAttack'], 6: ['PlagueAttack'], 7: ['InnerTruth'], 8: ['TriangleSupport'], 10: ['WhipOfLightning'], 11: ['WhipOfLightning', 'PowerBubble'], 12: ['PowerBubble'], 13: ['PowerBubble'], 14: ['PowerBubble'], 16: ['DecayingAttack'] };
             let vMax = 0; atks.forEach(a => { const e = ebOf(a); if (e && e.v > vMax) vMax = e.v; });
             const stale = (a, v) => { if (!(v >= 3)) return true; const cs = a.cards.map(c => c.name); for (let x = v + 1; x <= vMax; x++) if ((VER_CARDS[x] || []).some(c => cs.includes(c))) return true; return false; };
             const ebMap = new Map(); atks.forEach(a => { const e = ebOf(a); if (e && !(durationStarts.has(a.raidStartedAt) && e.v < 15) && (!vMax || !stale(a, e.v))) ebMap.set(raidSimExpKey(a), e); });
@@ -16482,14 +16489,23 @@
         const RAID_PREVIEW_MORALE = 0.3;   // 下一場還沒拿到遊戲的士氣：照沒用門票的 30%（不要假設公會會用門票）   // 下一場還沒開打（遊戲還沒給士氣）：照士氣 50% 預估（公會會用門票）；開打後照遊戲實際的士氣
         const raidSeedAtCache = new Map();
         function raidSeedCovers(sd, at) { if (!sd || !sd.valid_from || !sd.expire_at) return false; const z = (x) => Date.parse(x + (/Z$/.test(x) ? '' : 'Z')), t = Date.parse(at); return z(sd.valid_from) <= t && t <= z(sd.expire_at); }
-        // 腐敗突擊用：每個部位目前盔甲、肉體各少了幾成 { 部位: [盔甲缺血比例, 肉體缺血比例] }（0～1，取到 0.05 一段，跟伺服器 simexp.js 的 missOf 一樣）
+        // 腐敗突擊用：每個部位目前盔甲、肉體各少了幾成 { 部位: [盔甲缺血比例, 肉體缺血比例] }（0～1，保留原始比例，跟伺服器 simexp.js 的 missOf 一樣）
         //   armorOf／bodyOf／maxOf(k) → [盔甲上限, 肉體上限]；沒有上限的部位不給（模擬器照舊用固定值）
         function raidMissOf(keys, armorOf, bodyOf, maxOf) {
-            const f = (x, m) => m > 0 ? Math.round(Math.max(0, Math.min(1, 1 - (Number(x) || 0) / m)) * 20) / 20 : 0;
+            const f = (x, m) => m > 0 ? Math.max(0, Math.min(1, 1 - (Number(x) || 0) / m)) : 0;
             const out = {}; keys.forEach(k => { const mx = maxOf(k) || [], aM = Number(mx[0]) || 0, bM = Number(mx[1]) || 0; if (!(aM > 0 || bM > 0)) return; out[k] = [f(armorOf(k), aM), f(bodyOf(k), bM)]; });
             return Object.keys(out).length ? out : null;
         }
         // 攻擊紀錄那一刀打之前的缺血比例（伺服器 v5 起有 ms：8 個部位各 [盔甲, 肉體]）；舊資料沒有就不給（模擬器照舊用固定值）
+        // 紀錄以百萬為單位，腐敗需保留原始精度，不能套用目前泰坦的血量。
+        function raidDecayHistory(total, armor) {
+            const hp = {};
+            if (total && armor) RAID_PARTS.forEach(({key},i) => {
+                const a = Math.max(0, Number(armor[i]) || 0);
+                hp[key] = [a * 1e6, Math.max(0, total[i] - a) * 1e6];
+            });
+            return hp;
+        }
         function raidMissOfAttack(ms) {
             if (!Array.isArray(ms)) return null;
             const LOCS = ['Head', 'ChestUpper', 'ArmUpperLeft', 'ArmUpperRight', 'HandLeft', 'HandRight', 'LegUpperLeft', 'LegUpperRight'];
@@ -16590,7 +16606,8 @@
             // 等全公會這一輪剩下的刀打得完血最厚的部位時，才一起收掉其他部位、再用凱旋行軍（收尾）
             const smallHp0 = small.reduce((t, k) => t + hp[k], 0);
             if (strategy === 'clear' && openHp > 0 && smallHp0 / openHp <= 0.2) strategy = guildCap > 0 && guildCap >= openHp ? 'sweep' : 'park';
-            const envOut = { board, curse, buff, extraSec, morale, season, open, plans, mirror, hp, hpA, hpSim, miss, strategy, bigPart, bigShare, armorLeft, nBody, guildCap };
+            const decayMax = Object.fromEntries(open.map(k => [k,[raidState.parts[k]?.armorMax, raidState.parts[k]?.bodyMax]]));
+            const envOut = { decayMax, board, curse, buff, extraSec, morale, season, open, plans, mirror, hp, hpA, hpSim, miss, strategy, bigPart, bigShare, armorLeft, nBody, guildCap };
             raidSimEnvLast = envOut;
             if (!raidSimActive) raidRecoBuffLast = JSON.stringify([buff, extraSec]);   // 推薦顯示舊結果前比對用：加成類型不同（換場次）就不顯示上一份
             return envOut;
@@ -16617,7 +16634,23 @@
                     factor: raidSupFactorOf(cards) * raidPlayerTauOf(who)
                 };
             }
-            return { deck, logCal, board: env.board, taps: (drums ? 400 : 600) + env.extraSec * 20, dur: (drums ? 20 : 30) + env.extraSec, tau: logCal ? me.baseTau : me.tau, mirror: env.mirror || 0, curse: env.curse, buff: env.buff, necro: me.necro, hp: env.hpSim && Object.keys(env.hpSim).length ? env.hpSim : undefined, miss: env.miss || undefined };   // miss：腐敗突擊照部位目前這一層缺血比例算（沒有血量資料就不給，照舊）   // hp：剩不多的部位，模擬照實際破甲／打成骨架
+            let hp = env.hpSim, hpMax;
+            if (cards.includes('DecayingAttack')) {
+                if (env.decayHistory) hp = env.decayHistory;
+                else {
+                    hpMax = env.decayMax;
+                    hp = { ...hp };
+                    for (const [k,b] of Object.entries(env.board)) {
+                        if (b.layer !== 'armor' && b.layer !== 'body') continue;
+                        if (!hp[k] && env.hp?.[k] > 0) {
+                            const a = env.hpA?.[k] || 0;
+                            hp[k] = [a, Math.max(0,env.hp[k]-a)];
+                        }
+                        if (b.layer === 'body' && hp[k]?.[0]) hp[k] = [0,hp[k][1]];
+                    }
+                }
+            }
+            return { deck, logCal, hpMax, board: env.board, taps: (drums ? 400 : 600) + env.extraSec * 20, dur: (drums ? 20 : 30) + env.extraSec, tau: logCal ? me.baseTau : me.tau, mirror: env.mirror || 0, curse: env.curse, buff: env.buff, necro: me.necro, hp: hp && Object.keys(hp).length ? hp : undefined, miss: env.miss || undefined };   // miss：腐敗突擊照部位目前這一層缺血比例算（沒有血量資料就不給，照舊）   // hp：剩不多的部位，模擬照實際破甲／打成骨架
         }
         function raidSimScreen(P, env, me, cards, plans) {
             const base = raidSimBase(env, me, cards);
@@ -16747,7 +16780,7 @@
         const RAID_SIM_MEMO_ON = !window.RAID_SIM_MEMO_OFF, raidSimJobMemo = new Map(), raidSimMemoStat = { hit: 0, miss: 0 };
         /* 存在本機（IndexedDB）：重新整理、手機切回來也能沿用。結果只由 key（校正參數 P、玩家／盤面參數、牌組、打法、固定種子）和程式決定，
            所以模擬器、Worker、推薦版本、skills.json、瀏覽器（數學函式最後幾位可能不同）任何一個換了就整包清掉；6 小時沒用到的丟掉 */
-        const RAID_SIM_JS_V = 43, RAID_SIM_WORKER_V = 52;   // raid-sim/raidsim.js、simworker.js 的版本（改了模擬器一定要換，本機快取靠這個作廢）
+        const RAID_SIM_JS_V = 44, RAID_SIM_WORKER_V = 53;   // raid-sim/raidsim.js、simworker.js 的版本（改了模擬器一定要換，本機快取靠這個作廢）
         const RAID_SIM_MEMO_DB = 'tt2_simmemo', RAID_SIM_MEMO_TTL = 6 * 3600e3;
         function raidSimMemoTag() { return ['rs' + RAID_SIM_JS_V, 'w' + RAID_SIM_WORKER_V, 'r' + RAID_RECO_VER, 'sk1', (navigator && navigator.userAgent) || ''].join('|'); }
         const raidSimMemoIdb = { db: null, loadP: null, dirty: new Set(), timer: 0, at: new Map() };
@@ -16786,7 +16819,7 @@
         function raidSimClone(x) { try { return structuredClone(x); } catch (e) { return JSON.parse(JSON.stringify(x)); } }
         function raidSimHash(str) { let h1 = 0x811c9dc5, h2 = 0x01000193; for (let i = 0; i < str.length; i++) { const c = str.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619); h2 = Math.imul(h2 + c, 2246822519) ^ (h2 >>> 13); } return (h1 >>> 0).toString(36) + (h2 >>> 0).toString(36) + str.length.toString(36); }
         function raidSimStable(v) { return JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.keys(x).sort().reduce((a, kk) => (a[kk] = x[kk], a), {}) : x); }
-        function raidSimMemoBase(j) { const b = { ...j.base }; delete b.hp; if (!(b.deck || []).some(d => (d[0] || d) === 'DecayingAttack')) delete b.miss; return b; }
+        function raidSimMemoBase(j) { const b = { ...j.base }; if (!(b.deck || []).some(d => (d[0] || d) === 'DecayingAttack')) { delete b.hp; delete b.miss; } return b; }
         // 精算（f）：一種打法一筆；初篩（s，非輕量）：每種打法一筆（同樣的種子、次數）；輕量初篩：整個工作一筆
         // 參數（不含剩血）每個 base 物件只雜湊一次（一個工作上萬種打法共用；base 建好後不會再改）
         const raidSimMemoBHs = new WeakMap();
@@ -16937,7 +16970,7 @@
             const pcls = (k) => { const b = B0[k] || {}; if (HS0[k]) return k; return (k === 'Head' ? 'H' : k === 'ChestUpper' ? 'C' : /^Arm|^Hand/.test(k) ? 'R' : /^Leg/.test(k) ? 'L' : k) + (b.layer || '?') + (b.cursed ? '*' : ''); };
             const psig = (tg) => tg.map(pcls).join(',');
             const capV = (p) => p.cap > 0 ? p.cap : Infinity;
-            const allS = all.map(a => { if (window.RAID_NO_PDEDUP || !Array.isArray(a.plans) || a.plans.length < 2) return a; const rep = new Map(); a.plans.forEach(p => { const k = psig(p.tg), r = rep.get(k); if (!r || capV(p) > capV(r)) rep.set(k, p); }); return rep.size < a.plans.length ? { ...a, plans: [...rep.values()], plansFull: a.plans } : a; });
+            const allS = all.map(a => { if (a.cards.includes('DecayingAttack') || window.RAID_NO_PDEDUP || !Array.isArray(a.plans) || a.plans.length < 2) return a; const rep = new Map(); a.plans.forEach(p => { const k = psig(p.tg), r = rep.get(k); if (!r || capV(p) > capV(r)) rep.set(k, p); }); return rep.size < a.plans.length ? { ...a, plans: [...rep.values()], plansFull: a.plans } : a; });
             let quick = await raidSimParallel(P, allS.map(a => ({ kind: 's', base: raidSimBase(env, me, a.cards), cards: a.cards, plans: a.plans, lite })), (f) => progress ? progress(`計算中 ${Math.round(f * 60)}%`) : undefined);
             if (!quick) {
                 quick = [];
@@ -17466,7 +17499,7 @@
                     const me = raidSimPlayer(v, env0.morale, env0.season, { boss: a.boss, rl: a.raidLevel, realLoyalty: true });
                     a.cards.forEach(c => { me.lv[c.name] = Math.max(me.lv[c.name] || 0, Number(c.level) || 0); }); me.fromAttack = true;
                     const board = {}; LOCS.forEach((l, i) => { const ch = a.simB[i]; board[l] = ch === 'X' || ch === 'x' ? { layer: 'banned', cursed: ch === 'x', under: 'armor' } : ch === 'A' || ch === 'a' ? { layer: 'armor', cursed: ch === 'a' } : ch === 'B' ? { layer: 'body' } : { layer: 'skeleton' }; });
-                    const env = { ...(await raidSimEnvForAttack(env0, a)), board, curse: a.simC ? { type: a.simC[0], per: a.simC[1] } : null, mirror: a.cycle >= 2 ? 0.35 : 0, miss: raidMissOfAttack(a.simMs) };
+                    const env = { ...(await raidSimEnvForAttack(env0, a)), board, curse: a.simC ? { type: a.simC[0], per: a.simC[1] } : null, mirror: a.cycle >= 2 ? 0.35 : 0, decayHistory: raidDecayHistory(a.simH, a.simHA), miss: raidMissOfAttack(a.simMs) };
                     const cards = a.cards.map(c => c.name);
                     jobs.push({ kind: 'f', base: raidSimBase(env, me, cards), o: { cards, tg: a.simTg } }); keys.push(k);
                 }

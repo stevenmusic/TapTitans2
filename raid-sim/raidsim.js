@@ -61,7 +61,17 @@ function simRawAttack(opt, P, batch) {
     if (board[l].layer === 'armor' && !(hpL[l][0] > 0)) board[l] = { layer: hpL[l][1] > 0 ? 'body' : 'skeleton', cursed: false };   // 盔甲已經打光（例如前面的組打掉了）：一開始就是肉體
     else if (board[l].layer === 'body' && !(hpL[l][1] > 0)) board[l] = { layer: 'skeleton', cursed: false }; } }
   // opt.miss：{ 部位: 目前這一層缺失比例 0～1 }，或 [盔甲缺失比例, 肉體缺失比例]（一刀之內破甲後改用肉體的）；腐敗突擊用
-  const missOf = (l) => { const x = opt.miss ? opt.miss[l] : null; if (x == null) return null; const v = Array.isArray(x) ? (board[l] && board[l].layer === 'body' ? x[1] : x[0]) : x; return Number.isFinite(+v) ? +v : null; };
+  // 腐敗每次結算讀取該部位當前層。舊紀錄只有起始缺血比例時，依剩血推回上限。
+  const missOf = l => {
+    const i = board[l]?.layer === 'body' ? 1 : 0;
+    const remaining = hpL?.[l]?.[i], max = opt.hpMax?.[l]?.[i];
+    if (remaining != null && max > 0) return 1 - remaining / max;
+    const pair = opt.miss?.[l];
+    const initial = Array.isArray(pair) ? pair[i] : pair;
+    if (initial == null || !Number.isFinite(+initial)) return null;
+    const start = opt.hp?.[l]?.[i];
+    return start > 0 && remaining != null ? 1 - (1 - initial) * (remaining / start) : +initial;
+  };
   const targets = (opt.targets && opt.targets.length) ? opt.targets : LOCS.filter(l => board[l] && board[l].layer !== 'banned' && board[l].layer !== 'skeleton');
   const layerOf = (l) => board[l] ? board[l].layer : 'body';
   let cursedOpenN = LOCS.filter(l => board[l] && board[l].cursed && (board[l].layer === 'armor' || board[l].layer === 'banned')).length; const cursedOpen = () => cursedOpenN;   // 盤面只在部位打破時變：重算一次

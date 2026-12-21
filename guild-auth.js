@@ -174,12 +174,12 @@ const guildAuth = (() => {
       parent.append(btn);
     };
     const records = ids.map(id => ({ id, ...saved(id) })).filter(r => r.token);
-    document.querySelector('#guild-bar strong').textContent = '公會 ' + root.dataset.guild;
+    document.querySelector('#guild-bar strong').textContent = '亞瑟斯';
     for (const entry of records) {
       const current = entry.token === token && active;
       const row = document.createElement('div');
       const label = document.createElement('span');
-      label.textContent = '公會 ' + entry.id + (current ? '（使用中）' : '');
+      label.textContent = '亞瑟斯';
       const until = document.createElement('small');
       until.textContent = new Date(entry.expires).toLocaleDateString('zh-TW') + ' 到期';
       label.append(until);
@@ -190,7 +190,7 @@ const guildAuth = (() => {
           if (latest) activate(latest.token);
           else renderSaved();
         };
-        add(active ? quick : guest, (active ? '切換至 ' : '進入 ') + '公會 ' + entry.id, select);
+        add(active ? quick : guest, '進入 亞瑟斯', select);
       }
       add(row, '登出', () => logout(entry.token));
       list.append(row);

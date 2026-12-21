@@ -7412,7 +7412,7 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_VER = 132;
+        const RAID_RECO_VER = 133;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -15133,6 +15133,7 @@
             const capOf = (tg, est) => { const per = est / tg.length; return tg.reduce((t, k) => t + Math.min(per, left[k] || 0), 0); };
             pick.sort((a, b) => (!!a.flakLater - !!b.flakLater) || (b.raw || b.avg || 0) - (a.raw || a.avg || 0)); pick.forEach((o, j) => { o.depOrder = j; });   // 防空高砲等肉體的組排最後打（跟瘋狂無效一樣放後面）   // 打的順序：強的先打（前面的組先扣部位的血），畫面也照這個順序列
             pick.forEach(o => {
+                if (o.flakLater) return; // 預留牌組不參與當前盤面扣血
                 const raw0 = o.raw || o.avg; o.preAvg = o.avg;
                 const alts = (o.alts && o.alts.length ? o.alts : [{ plan: o.plan, tg: o.tg, raw: raw0 }]);
                 const cur = alts.find(a => a.tg.join() === o.tg.join());
@@ -15329,6 +15330,7 @@
             const items = list.concat(extra);
             /* 每組換部位互不影響：所有組同時算（以前一組一組排隊，4 個核心只用到 1 個） */
             const pick = await Promise.all(pick0.map(async (o) => {
+                if (o.flakLater) return { ...o }; // 保留一肉體盤面的精算結果
                 const it = items.find(x => x.cards === o.cards || x.cards.join() === o.cards.join());
                 // 打王四階段：照這一段的優先部位改打（少不到容忍值才改），優先部位從第一個開始試
                 let best = o;
@@ -15386,7 +15388,7 @@
                 pick.sort((a, b) => (a.depOrder ?? 99) - (b.depOrder ?? 99) || b.avg - a.avg);   // 照打的順序（第 1 組先打），不照扣血後的傷害重排：順序一變，前面的組先扣掉的血就不一樣
             }
             // 防呆：精算出來是 0（Worker 出錯或部位剩血算錯）就在主畫面重算一次，還是 0 就不推薦這組
-            for (let i = pick.length - 1; i >= 0; i--) { const o = pick[i]; if (o.avg > 0) continue;   // 盔甲卡、盔甲不夠：直接拿掉，不重算
+            for (let i = pick.length - 1; i >= 0; i--) { const o = pick[i]; if (o.avg > 0) continue; if (o.flakLater) { pick.splice(i, 1); continue; }   // 盔甲卡、盔甲不夠：直接拿掉，不重算
                 try { const oo = { cards: o.cards, tg: o.tg, plan: o.plan, cap: env.hp ? o.tg.reduce((t, k) => t + (env.hp[k] || 0), 0) : undefined }; const fr = await raidSimParallel(P, [{ kind: 'f', base: raidSimBase(env, me, o.cards), o: oo }]); const f = fr && fr[0] ? fr[0] : raidSimFinal(P, env, me, oo); if (f && f.avg > 0) { pick[i] = { ...o, ...f }; continue; } } catch (e) { console.error(e); }
                 pick.splice(i, 1); }
             // 拿掉之後補滿：從同一批算好的牌組，挑卡片不重複、打的部位還有血、傷害最高的補上（不然會少一組）
@@ -15400,7 +15402,7 @@
                     const q = { ...o }; if (q.avg > cap) { const f = cap / q.avg; q.avg = cap; if (q.lo != null) q.lo *= f; if (q.hi != null) q.hi = Math.min(q.hi, cap * 1.08); } pick.push(q); o.cards.forEach(c => usedC.add(c)); (q.tg || []).forEach(k => { took[k] = (took[k] || 0) + q.avg / Math.max(1, q.tg.length); }); } } }
             pick.forEach((o, i) => { if ((o.cards.includes('DecayingAttack') || raidPlagueFactor(o.cards) < 1) && !o.decayF) pick[i] = raidDecayAdj([o])[0]; });   // 中途重算過的組：腐敗突擊照樣打折
             /* 保險：顯示前還有沒精算過的組（只有粗算值、沒有上下限），先補跑 100 次（種子 1000 起，跟攻擊紀錄的應打同一套） */
-            { const nf = pick.map((o, i) => [o, i]).filter(([o]) => o && !o.final);
+            { const nf = pick.map((o, i) => [o, i]).filter(([o]) => o && !o.final && !o.flakLater);
               if (nf.length) { const fr = await raidSimParallel(P, nf.map(([o]) => ({ kind: 'f', base: raidSimBase(env, me, o.cards), o: { cards: o.cards, tg: o.tg, plan: o.plan, cap: o.cap != null ? o.cap : env.hp ? o.tg.reduce((t, k) => t + (env.hp[k] || 0), 0) : undefined } })));
                 nf.forEach(([o, i], j) => { const f = fr && fr[j] ? fr[j] : raidSimFinal(P, env, me, { cards: o.cards, tg: o.tg, plan: o.plan, cap: o.cap }); pick[i] = { ...o, ...f, cards: o.cards, tg: o.tg }; }); } }
             const rows = pick.map(o => ({ cards: byPartOrderCards(o.cards), rawCards: o.cards, targets: o.tg.map(k => ({ part: k, layer: env.board[k].layer === 'body' ? 'body' : 'armor', cursed: !!env.board[k].cursed })), allParts: o.tg.length >= 2 && o.tg.length >= env.open.length, simDmg: o, flakLater: !!o.flakLater }));
@@ -15464,7 +15466,18 @@
                 if (!el) continue;
                 const row = rows[i], cards = row.cards || row.rawCards || [];
                 if (cards.length !== 3 || cards.some(c => !me.lv[c])) { el.textContent = ''; continue; }
-                // 預留時機與部位屬於打法建議。應打統一用牌組頁「自動」的當前傷害。
+                // 預留牌組使用選牌時的預定盤面精算結果，不用目前盤面覆蓋。
+                if (row.nextBoss || row.voidLater || row.finLater || row.msLater || row.flakLater) {
+                    const res = row.simDmg;
+                    const targets = row.targets || [];
+                    const badge = targets.length ? byPartRecoTagHtml({ targets, game: true, partLabel: escapeHtml(deckTargetLabel(targets.map(t => t.part))) }) : '';
+                    const note = '<div class="rl-current-target" style="font-size:12px;color:#4a3728;margin-bottom:2px;">預定 ' + badge + '</div>';
+                    el.innerHTML = note + (res && Number.isFinite(res.avg) && res.avg > 0
+                        ? '預估應打 ' + formatNumAlwaysM(res.avg) + (Number.isFinite(res.lo) && Number.isFinite(res.hi) ? '<span style="display:block;font-weight:600;color:#8a7a6a;font-size:12px;white-space:nowrap;">(' + formatNumAlwaysM(res.lo) + '～' + formatNumAlwaysM(res.hi) + ')</span>' : '')
+                        : '等待預定盤面精算');
+                    continue;
+                }
+                // 一般牌組才用牌組頁「自動」的當前傷害。
                 const { plans } = deckDamagePlans(env, cards);
                 if (!plans.length) { el.textContent = '目前無可打部位'; continue; }
                 const key = JSON.stringify([raidSimBase(env, me, cards), plans]);

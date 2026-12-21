@@ -4,7 +4,7 @@ const guildAuth = (() => {
   const nativeFetch = window.fetch.bind(window);
   const storage = window.localStorage;
   const sessionKey = 'tt2_relay_session_A_v1';
-  const token = storage.getItem(sessionKey) || (() => { try { const saved = JSON.parse(storage.getItem('tt2_saved_guild_A')); if (saved?.expires > Date.now() && /^[a-f0-9]{64}$/.test(saved.token)) { storage.setItem(sessionKey, saved.token); return saved.token; } } catch {} return null; })();
+  let token = storage.getItem(sessionKey) || (() => { try { const saved = JSON.parse(storage.getItem('tt2_saved_guild_A')); if (saved?.expires > Date.now() && /^[a-f0-9]{64}$/.test(saved.token)) { storage.setItem(sessionKey, saved.token); return saved.token; } } catch {} return null; })();
   const levels = {}, buffs = [];
   const root = document.documentElement;
   let prefix = 'guest:', active = false;
@@ -86,7 +86,18 @@ const guildAuth = (() => {
   window.addEventListener('storage', sync);
   window.addEventListener('pageshow', sync);
   const ready = (async () => {
-    if (!token) return false;
+    if (!token) {
+      try {
+        const response = await nativeFetch(origin + '/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, redirect: 'error', body: JSON.stringify({ guild: 'A' }) });
+        if (!response.ok) return false;
+        const entry = await response.json();
+        if (entry.guild !== 'A' || !/^[a-f0-9]{64}$/.test(entry.token) || !(entry.expires > Date.now())) return false;
+        token = entry.token;
+        headers.Authorization = 'Bearer ' + token;
+        remember(entry);
+        storage.setItem(sessionKey, token);
+      } catch { return false; }
+    }
     try {
       const response = await nativeFetch(origin + '/auth/session', { headers, redirect: 'error' });
       if (response.status === 401) { await recover(); return false; }
@@ -182,9 +193,9 @@ const guildAuth = (() => {
       label.textContent = '亞瑟斯';
       const until = document.createElement('small');
       until.textContent = new Date(entry.expires).toLocaleDateString('zh-TW') + ' 到期';
-      label.append(until);
+      // Expiration is managed automatically; do not display it.
       row.append(label);
-      if (!current && !active) {
+      if (false) {
         const select = () => {
           const latest = saved(entry.id);
           if (latest) activate(latest.token);

@@ -1,6 +1,6 @@
 // 推薦牌組的計算：主畫面把「快速篩選」「精算 100 次」的工作丟給 1 個 Worker，算 50ms 休息 50ms（單核最多約 50%）
 // 算法跟 index.html 的 raidSimScreen／raidSimFinal 完全一樣（同樣的亂數種子），結果不變，只是比較快
-importScripts('raidsim.js?v=41');
+importScripts('raidsim.js?v=42');
 const ready = fetch('skills.json?v=1').then(r => r.json()).then(sk => RaidSim.init(sk));
 const SCREEN_RUNS = 2, FINAL_RUNS = 100;
 let JM = 0, JMP = {};   // JMP：每個部位單刀最多扣多少血   // 這個工作裡單刀模擬最高打多少（主畫面判斷剩血會不會影響結果、能不能沿用用）
@@ -14,7 +14,7 @@ async function tick() { const now = performance.now(); if (!sliceAt || now - las
 async function simMeanT(opt, runs, P) {
   const acc = { tap: 0, by: {}, total: 0 };
   for (let r = 0; r < runs; r++) {
-    await tick();
+    if (BUSY_MS < 1e9) await tick();
     const o = trk(RaidSim.simAttack({ ...opt, seed: (opt.seed || 7) * 1000 + r + 1, trackPart: true }, P));
     acc.tap += o.tap / runs; acc.total += o.total / runs;
     for (const id in o.by) acc.by[id] = (acc.by[id] || 0) + o.by[id] / runs;
@@ -39,7 +39,12 @@ async function screen(P, base, cards, plans, lite, known) {   // lite：配卡�
 }
 async function final(P, base, o, n) {
   const runs = [];
-  for (let k = 0; k < (n || FINAL_RUNS); k++) { await tick(); const t = trk(RaidSim.simAttack({ ...base, targets: o.tg, seed: 1000 + k, trackPart: true }, P)).total; runs.push(t); }
+  const batch = {}, opt = { ...base, targets: o.tg, seed: 1000, trackPart: true };
+  for (let k = 0; k < (n || FINAL_RUNS); k++) {
+    if (BUSY_MS < 1e9) await tick();
+    opt.seed = 1000 + k;
+    runs.push(trk(batch.run ? batch.run(opt.seed) : RaidSim.simAttack(opt, P, batch)).total);
+  }
   runs.sort((x, y) => x - y);
   const c = o.cap > 0 ? o.cap : Infinity, raw = runs.reduce((x, y) => x + y, 0) / runs.length;
   // 範圍（八成的刀落在哪）：照攻擊紀錄實測（網頁校正算的，放在 P.rangeQ），不用模擬的亂數（模擬比實際分散很多）

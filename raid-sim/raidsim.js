@@ -20,7 +20,7 @@ const P0 = { burst: 1.17, aff: 1.0, weakenDur: 3, decayMissing: 0.35, decayK: 0.
    targets: [loc]（這組牌點擊的部位，輪流打）
    taps, dur, tau（每下點擊基礎傷害）, mirror（0～0.35）, curse: { type: 'Burst'|'Afflicted'|'Body', per }, buff: { burstChance, burstDamage, affChance, affDamage, all }
 */
-function simAttack(opt, P = P0) {
+function simAttack(opt, P = P0, batch) {
   // 效能：卡片數值表先存起來（跟外面的 A 完全一樣的查法，只是不用每次去大表找）；aLast：每張卡記上一次查的等級和數值，等級一樣就直接用（只在這一刀的模擬裡，等級不同就重查）
   const aTab = new Map(), aLast = new Map(); const A = (id, lv) => { let c = aLast.get(id); if (c !== undefined && c.lv === lv) return c.v; let a = aTab.get(id); if (a === undefined) { const s = SK[id]; a = s ? s.a : null; aTab.set(id, a); } const v = a ? a[Math.max(1, Math.min(150, Math.round(lv))) - 1] : 0; if (c === undefined) aLast.set(id, { lv, v }); else { c.lv = lv; c.v = v; } return v; };
   const R = rng(opt.seed || 1);
@@ -33,7 +33,8 @@ function simAttack(opt, P = P0) {
   const buff = opt.buff || {};
   // opt.hp：{ 部位: [盔甲剩多少, 肉體剩多少] }（沒給的部位當作打不完）。一刀之內盔甲打完就變肉體（盔甲卡失效、帶刺的晨星等部位數跟著變），肉體打完變骨架（之後打在上面是 0）
   const hpL = opt.hp ? {} : null;
-  const board = opt.hp ? Object.fromEntries(Object.entries(opt.board).map(([l, b]) => [l, { ...b }])) : opt.board;
+  // 層別改變時整筆替換，只需複製最外層。
+  const board = opt.hp ? { ...opt.board } : opt.board;
   if (hpL) for (const l in opt.hp) { const h = opt.hp[l]; if (h && board[l] && (board[l].layer === 'armor' || board[l].layer === 'body')) { hpL[l] = [Math.max(0, +h[0] || 0), Math.max(0, +h[1] || 0)];
     if (board[l].layer === 'armor' && !(hpL[l][0] > 0)) board[l] = { layer: hpL[l][1] > 0 ? 'body' : 'skeleton', cursed: false };   // 盔甲已經打光（例如前面的組打掉了）：一開始就是肉體
     else if (board[l].layer === 'body' && !(hpL[l][1] > 0)) board[l] = { layer: 'skeleton', cursed: false }; } }
@@ -125,7 +126,10 @@ function simAttack(opt, P = P0) {
   };
   // 倍率只跟這幾件事有關：種類、部位、虛弱有沒有在、這個部位的漩渦層數、放大層數（一刀之內其他都固定）→ 同樣條件只算一次（結果完全一樣，效能）
   const multMemo = new Map(), hasWeaken = has.has('Weaken'), hasRune = has.has('RuneAttack'), hasPotion = has.has('MagicPotion');
+  // 沒有會改變倍率的疊層時，直接依種類與位置取值。破甲、變骨架時一併清空。
+  const fixed = !hasWeaken && !hasRune && !hasPotion ? { tap: {}, burst: {}, aff: {} } : null;
   const mult = (kind, loc, t, self) => {
+    if (fixed) return fixed[kind][loc] ??= multRaw(kind, loc, t, self);
     const key = (((((KIND_I[kind] * 8 + LOC_I[loc]) * 2 + (hasWeaken && weakenEnd[loc] > t ? 1 : 0)) * 64 + (hasRune ? liveCount(loc, 'RuneAttack', t) : 0)) * 2 + (hasRune && self === 'RuneAttack' && !P.runeSelf ? 1 : 0)) * 64) + (hasPotion ? liveCount(loc, 'MagicPotion', t) : 0);   // 數字當索引（比字串快）
     let v = multMemo.get(key);
     if (v === undefined) { v = multRaw(kind, loc, t, self); multMemo.set(key, v); }
@@ -149,13 +153,18 @@ function simAttack(opt, P = P0) {
     cursedOpenN = LOCS.filter(l => board[l] && board[l].cursed && (board[l].layer === 'armor' || board[l].layer === 'banned')).length;
     openN = LOCS.filter(x => board[x] && board[x].layer !== 'banned' && board[x].layer !== 'skeleton').length;
     multMemo.clear();
+    if (fixed) { fixed.tap = {}; fixed.burst = {}; fixed.aff = {}; }
     return got;
   };
   let burstChanceMult = (has.has('BurstBoost') ? 1.3 : 1) * (has.has('ExecutionersAxe') ? 1.1 : 1) * (1 + (buff.burstChance || 0));
   // 苦痛觸發機率加成：變質氣體 ×1.3、靈魂之火 ×1.1 同時帶時只取最高（P.affChanceMax；攻擊紀錄：兩張都帶時毀了雨、電擊都比只帶變質氣體少約 9%＝1.3÷1.43）
   let affChanceMult = (P.affChanceMax ? Math.max(has.has('MentalFocus') ? 1.3 : 1, has.has('InnerTruth') ? 1.1 : 1) : (has.has('MentalFocus') ? 1.3 : 1) * (has.has('InnerTruth') ? 1.1 : 1)) * (1 + (buff.affChance || 0));
   let burstCount = 0, haymaker = 0, charge = 0, tapCount = 0;
+  const hasChain = has.has('ChainLightning');
   const hitHistory = [], hitSet = new Set();   // hitSet：打過的部位（跟 new Set(hitHistory) 一樣，不用每次重建）
+  // 盤面不會轉層、倍率固定時，依原結算順序記錄每個部位的苦痛效果。
+  const simpleTicks = fixed && !hpL && affDeck.length && !has.has('Fuse') && !has.has('Purify') && !has.has('DecayingAttack') && !P.plagueMode && (!has.has('SandsOfTime') || P.sandsNoExt);
+  const effects = [];
   const addStack = (loc, id, t, inherit) => {
     const s = SK[id];
     let dur = s.dur;
@@ -163,7 +172,7 @@ function simAttack(opt, P = P0) {
     if (buff.affDuration) dur *= 1 + buff.affDuration;
     // 時間之沙（卡片說明：其他苦痛持續時間 +100%）：有時間之沙在的時候（P.sandsGlobal：任何部位），新套上的苦痛持續時間加倍，電擊也算；P.sandsNoExt：不回頭延長已經在的苦痛
     // （M-44、M-46 帶沙 169 刀：整體誤差 0.217→0.073，電擊單打／多部位都 1.0，原本電擊＋沙漏的補丁拿掉）
-    const sandsOn = inherit || (P.sandsGlobal ? LOCS.some(l => liveCount(l, 'SandsOfTime', t)) : liveCount(loc, 'SandsOfTime', t));
+    const sandsOn = inherit || has.has('SandsOfTime') && (P.sandsGlobal ? LOCS.some(l => liveCount(l, 'SandsOfTime', t)) : liveCount(loc, 'SandsOfTime', t));
     if (has.has('SandsOfTime') && id !== 'SandsOfTime' && !(P.sandsSkip || []).includes(id) && sandsOn && !P.sandsNoNew) dur *= (P.sandsMul || 2);
     const arr = (stacks[loc][id] || []).filter(x => x.end > t);
     if (id === 'SandsOfTime') { // 時間之沙：套上去時，這個部位其他苦痛延長
@@ -177,20 +186,82 @@ function simAttack(opt, P = P0) {
     }
     if (id === 'Disease' && !arr.length) diseaseSince[loc] = t;   // 放射毒素：從這個部位開始中毒算時間
     arr.push({ end: t + dur, start: t });
-    if (!(id in stacks[loc])) sKeys[loc].push(id);
+    if (!(id in stacks[loc])) {
+      sKeys[loc].push(id);
+      if (simpleTicks) {
+        const entry = { loc, id, order: LOC_I[loc], stacks: stacks[loc], factor: mult('aff', loc, t, id),
+          strength: power[id], rust: id === 'RuinousRust' && board[loc]?.cursed && board[loc].layer === 'armor' ? 1.5 : 1 };
+        effects.push(entry);
+        effects.sort((a,b) => a.order - b.order);
+      }
+    }
     stacks[loc][id] = arr;
     if (id === 'PowerBubble' && arr.length >= 5) { // 爆開
       out.by.PowerBubble += hit(loc, 26 * P.aff * A(id, effLv(id, t, loc)) * opt.tau * mult('aff', loc, t));
       stacks[loc][id] = [];
     }
   };
+  // 保持原本浮點乘法順序。放大會改變等級，仍逐次計算。
+  const affPower = (id, lv) => P.aff * (P.k[id] || 1) * (id === 'CosmicBarb' && has.has('SandsOfTime') ? (targets.length === 1 ? (P.cbSands1 ?? 1) : targets.length >= 4 ? (P.cbSands4 ?? 1) : 1) : 1) * A(id, lv) * opt.tau;
+  const power = {};
+  if (!hasPotion) for (const [id] of affDeck) power[id] = affPower(id, lvl[id]);
+  const staticTap = fixed && !hpL ? {} : null;
+  if (staticTap) for (const loc of targets) staticTap[loc] = opt.tau * mult('tap', loc, 0) * (P.tapK || 1);
+  const burstFactor = (id, loc, layer) => {
+      let m = 1;
+      if (id === 'MoonBeam' && (isTorso(loc) || isArm(loc))) m = 1.5;
+      if (id === 'SkullBash' && (isHead(loc) || isLeg(loc))) m = 1.5;
+      if (id === 'RazorWind' && layer === 'body') m = 1.5;
+      if (id === 'LimbBurst' && isLimb(loc)) m = 1.5;
+      if (id === 'FlakShot' && P.flakArmor && layer === 'armor') m = P.flakArmor;
+      if (id === 'Fragmentize' && layer === 'armor') m = board[loc].cursed ? 1.5 * 1.25 : 1.5;
+      if (id === 'BarbedMorningstar') m = layer === 'armor' ? 1 + 0.15 * Math.min(5, nBody) : 1 + 0.15 * Math.min(5, nArmor);
+      if (id === 'MirrorForce') m = 1 + (opt.mirror || 0);
+      return m;
+  };
+  // 同一打法的整批種子共用固定傷害表。每次仍依點擊、牌序抽取亂數並依原順序累加。
+  if (batch && staticTap && !affDeck.length && !hasAstral && !has.has('TotemFairySkill') &&
+      burstDeck.every(b => ['MoonBeam','SkullBash','RazorWind','LimbBurst','Fragmentize','BarbedMorningstar','MirrorForce','Haymaker','CelestialStatic'].includes(b.id))) {
+    const taps = targets.map(l => staticTap[l]);
+    let tap = 0;
+    for (let i = 0; i < opt.taps; i++) tap += taps[i % taps.length];
+    const table = burstDeck.map(({id,s,rnd}) => ({
+      id, chance: s.ch * burstChanceMult, jitter: !rnd && P.burstJitter != null,
+      interval: id === 'Haymaker' ? 70 : id === 'CelestialStatic' ? 8 : 0,
+      damage: targets.map(l => P.burst * (P.k[id] || 1) * A(id, lvl[id]) * opt.tau *
+        burstFactor(id, l, layerOf(l)) * mult('burst', l, 0, id))
+    }));
+    const scale = P.deckK ? deckKf(P.deckK[opt.deck.map(d => d[0]).slice().sort().join('+')], targets.length) : 1;
+    batch.run = seed => {
+      const random = rng(seed || 1), by = { ...out.by };
+      for (const b of table) { b.acc = 0; b.threshold = null; }
+      for (let i = 0; i < opt.taps; i++) {
+        for (const b of table) {
+          if (b.interval) {
+            if ((i + 1) % b.interval) continue;
+          } else if (b.jitter) {
+            b.acc += b.chance;
+            if (b.threshold == null) b.threshold = 1 + P.burstJitter * (2 * random() - 1) - random();
+            if (b.acc < b.threshold) continue;
+            b.acc -= b.threshold;
+            b.threshold = 1 + P.burstJitter * (2 * random() - 1);
+          } else if (random() >= b.chance) continue;
+          by[b.id] += b.damage[i % targets.length];
+        }
+      }
+      const total = tap + Object.values(by).reduce((a,b) => a+b, 0);
+      if (scale !== 1) for (const id in by) by[id] *= scale;
+      return { tap: tap * scale, by, total: total * scale, ...(pd ? { pd: {} } : {}) };
+    };
+    return batch.run(opt.seed);
+  }
   const doTap = (i, loc, bonus) => {
     const t = i * dt;
     const layer = layerOf(loc);
     if (hpL && board[loc] && board[loc].layer === 'skeleton') return;   // 打到骨架：沒傷害、也不會觸發卡片
-    out.tap += hit(loc, opt.tau * mult('tap', loc, t) * (P.tapK || 1));   // tapK：網頁用攻擊紀錄滾動校正的點擊傷害係數
+    out.tap += staticTap ? staticTap[loc] : hit(loc, opt.tau * mult('tap', loc, t) * (P.tapK || 1));   // tapK：網頁用攻擊紀錄滾動校正的點擊傷害係數
     tapCount++;
-    if (!bonus) { hitHistory.push(loc); hitSet.add(loc); }
+    if (!bonus) { if (hasAstral) hitHistory.push(loc); if (hasChain) hitSet.add(loc); }
     const chMul = bonus ? 0.5 : 1;
     // 爆裂
     for (let di = 0; di < burstDeck.length; di++) {
@@ -211,14 +282,7 @@ function simAttack(opt, P = P0) {
       burstCount++;
       let m = 1;
       const lv = effLv(id, t, loc);
-      if (id === 'MoonBeam' && (isTorso(loc) || isArm(loc))) m = 1.5;
-      if (id === 'SkullBash' && (isHead(loc) || isLeg(loc))) m = 1.5;
-      if (id === 'RazorWind' && layer === 'body') m = 1.5;
-      if (id === 'LimbBurst' && isLimb(loc)) m = 1.5;
-      if (id === 'FlakShot' && P.flakArmor && layer === 'armor') m = P.flakArmor;
-      if (id === 'Fragmentize' && layer === 'armor') m = board[loc].cursed ? 1.5 * 1.25 : 1.5;
-      if (id === 'BarbedMorningstar') m = layer === 'armor' ? 1 + 0.15 * Math.min(5, nBody) : 1 + 0.15 * Math.min(5, nArmor);
-      if (id === 'MirrorForce') m = 1 + (opt.mirror || 0);
+      m = burstFactor(id, loc, layer);
       if (id === 'BurstCount') m = 1 + 0.04 * burstCount;
       if (id === 'ChainLightning') { const n = Math.min(6, hitSet.size || 1); m = Math.pow(1.027, n - 1); }
       if (id === 'Purify') { let n = 0; for (const c in stacks[loc]) { n += liveCount(loc, c, t); stacks[loc][c] = []; } m = 1 + n; }
@@ -244,14 +308,42 @@ function simAttack(opt, P = P0) {
       }
     }
   };
+  // 無擴散時，未點擊的部位不會產生苦痛。保留原本結算順序。
+  const tickLocs = !affDeck.length || hasPlague || has.has('Swarm') || has.has('CosmicBarb') ? LOCS : LOCS.filter(k => targets.includes(k));
   for (let i = 0; i < opt.taps; i++) {
     const t = i * dt;
     doTap(i, targets[i % targets.length], false);
     if (hasAstral && (i + 1) % 5 === 0 && hitHistory.length) doTap(i, hitHistory[Math.floor(R() * hitHistory.length)], true);
     // 苦痛持續傷害（這一小段時間）
     if (!affDeck.length) continue;   // 效能：沒有苦痛卡就不會有任何苦痛層（只有苦痛卡會加層）
+    if (simpleTicks) {
+      let affected = 0, last = -1;
+      for (let j = 0; j < effects.length; j++) {
+        const e = effects[j], arr = e.stacks[e.id];
+        if (arr !== e.arr || t >= e.expiry) {
+          e.arr = arr;
+          e.live = 0;
+          e.expiry = Infinity;
+          for (const x of arr) if (x.end > t) {
+            e.live++;
+            if (x.end < e.expiry) e.expiry = x.end;
+          }
+        }
+        if (e.live && last !== e.order) { affected++; last = e.order; }
+      }
+      for (let j = 0; j < effects.length; j++) {
+        const e = effects[j], n = e.live;
+        if (!n) continue;
+        let m = e.rust;
+        if (e.id === 'Shadow') m = Math.pow(1.2, n);
+        if (e.id === 'PlagueAttack') m = 1 + 0.1467 * Math.min(P.plagueCap || 6, P.plagueOpen ? Math.max(affected, openN) : affected);
+        const dmg = e.id === 'Disease' ? n * (1 + 0.13 * (t - (diseaseSince[e.loc] ?? t))) : n;
+        out.by[e.id] += e.strength * dmg * m * dt * e.factor;
+      }
+      continue;
+    }
     const ap = hasPlague ? afflictedParts(t) : 0;   // 只有肆虐瘟疫用得到
-    for (const l of LOCS) {
+    for (const l of tickLocs) {
       const ks = sKeys[l], kn = ks.length;
       for (let ki = 0; ki < kn; ki++) { const id = ks[ki];
         const liveN = liveCount(l, id, t);
@@ -262,7 +354,7 @@ function simAttack(opt, P = P0) {
           continue;
         }
         if (!liveN || id === 'PowerBubble' && false) continue;
-        const lv = effLv(id, t, l);
+        const strength = hasPotion ? affPower(id, effLv(id, t, l)) : power[id];
         let m = 1;
         if (id === 'Shadow') m = Math.pow(1.2, liveN);
         if (id === 'RuinousRust' && board[l] && board[l].cursed && board[l].layer === 'armor') m = 1.5;
@@ -277,7 +369,7 @@ function simAttack(opt, P = P0) {
         let dmg = 0;
         if (id === 'Disease') dmg = liveN * (1 + 0.13 * (t - (diseaseSince[l] != null ? diseaseSince[l] : t))); else dmg = liveN;
         if (hpL && board[l] && board[l].layer === 'skeleton') continue;   // 變骨架的部位：苦痛沒傷害
-        out.by[id] += hit(l, P.aff * (P.k[id] || 1) * (id === 'CosmicBarb' && has.has('SandsOfTime') ? (targets.length === 1 ? (P.cbSands1 ?? 1) : targets.length >= 4 ? (P.cbSands4 ?? 1) : 1) : 1) * A(id, lv) * opt.tau * dmg * m * dt * mult('aff', l, t, id));
+        out.by[id] += hit(l, strength * dmg * m * dt * mult('aff', l, t, id));
       }
     }
   }

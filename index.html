@@ -15621,7 +15621,13 @@
             const after = { ...env, board: { ...env.board }, hp: { ...env.hp }, hpSim: { ...env.hpSim }, miss: { ...env.miss } };
             for (const [j, { i, cards }] of current.entries()) {
                 let res = selected[j];
-                if (j && res) {
+                // 前刀未改變層別，且不會打到扣過血的部位時，沿用同一套 100 次的原始結果。
+                const unchanged = j && res && !cards.some(c => ['PlagueAttack', 'Swarm', 'FlakShot', 'CosmicBarb'].includes(c))
+                    && res.tg.every(k => after.hp[k] === env.hp[k])
+                    && Object.keys(after.board).every(k => after.board[k].layer === env.board[k].layer);
+                if (unchanged) {
+                    res = current[j].results.find(r => r.tg.join() === res.tg.join());
+                } else if (j && res) {
                     const { plans } = deckDamagePlans(after, cards);
                     const same = plans.find(p => p.tg.join() === res.tg.join());
                     res = plans.length ? await raidSimDeck(P, after, me, cards, same ? [same] : plans) : null;
@@ -16676,7 +16682,7 @@
         const RAID_SIM_MEMO_ON = !window.RAID_SIM_MEMO_OFF, raidSimJobMemo = new Map(), raidSimMemoStat = { hit: 0, miss: 0 };
         /* 存在本機（IndexedDB）：重新整理、手機切回來也能沿用。結果只由 key（校正參數 P、玩家／盤面參數、牌組、打法、固定種子）和程式決定，
            所以模擬器、Worker、推薦版本、skills.json、瀏覽器（數學函式最後幾位可能不同）任何一個換了就整包清掉；6 小時沒用到的丟掉 */
-        const RAID_SIM_JS_V = 41, RAID_SIM_WORKER_V = 50;   // raid-sim/raidsim.js、simworker.js 的版本（改了模擬器一定要換，本機快取靠這個作廢）
+        const RAID_SIM_JS_V = 42, RAID_SIM_WORKER_V = 51;   // raid-sim/raidsim.js、simworker.js 的版本（改了模擬器一定要換，本機快取靠這個作廢）
         const RAID_SIM_MEMO_DB = 'tt2_simmemo', RAID_SIM_MEMO_TTL = 6 * 3600e3;
         function raidSimMemoTag() { return ['rs' + RAID_SIM_JS_V, 'w' + RAID_SIM_WORKER_V, 'r' + RAID_RECO_VER, 'sk1', (navigator && navigator.userAgent) || ''].join('|'); }
         const raidSimMemoIdb = { db: null, loadP: null, dirty: new Set(), timer: 0, at: new Map() };
@@ -16720,7 +16726,7 @@
         // 參數（不含剩血）每個 base 物件只雜湊一次（一個工作上萬種打法共用；base 建好後不會再改）
         const raidSimMemoBHs = new WeakMap();
         function raidSimMemoBH(j) { let h = raidSimMemoBHs.get(j.base); if (h === undefined) { h = raidSimHash(raidSimStable(raidSimMemoBase(j))); raidSimMemoBHs.set(j.base, h); } return h; }
-        function raidSimMemoKeyF(pk, j) { return pk + '|f|' + raidSimMemoBH(j) + '|' + raidSimStable([j.o && j.o.tg, j.runs || 0]); }
+        function raidSimMemoKeyF(pk, j) { return pk + '|f|' + raidSimMemoBH(j) + '|' + raidSimStable([j.o && j.o.tg, j.runs || RAID_SIM_FINAL_RUNS]); }
         function raidSimMemoKeyS(pk, j, tg, ch) { return pk + '|s|' + raidSimMemoBH(j) + '|' + (ch || JSON.stringify(j.cards)) + '|' + tg.join(); }
         function raidSimMemoKeyL(pk, j) { return pk + '|l|' + raidSimMemoBH(j) + '|' + raidSimHash(raidSimStable([j.cards, (j.plans || []).map(pl => [pl.label, pl.tg])])); }
         // 剩血換了還能不能用：每個部位剩血一樣，或新舊兩次這一層都比「上次單刀最多扣的血」多（mxp；沒有就用 3×單刀最高總傷）
@@ -16818,7 +16824,8 @@
             function cur() { const e = raidRecoLast.get(r.player + raidRecoModeKey()); return e === ent ? ent.rows : null; }
         }
         async function raidSimParallelInner(P, jobs, onProgress, pool, lo, bg) {
-            const CH = 2, chunks = [];
+            // 粗篩每次模擬很短，批次送出以減少訊息往返。精算小批量避免核心閒置。
+            const CH = jobs.every(j => j.kind === 's' || j.kind === 'r') ? Math.min(12, Math.max(1, Math.ceil(jobs.length / (pool.n * 3)))) : jobs.length <= pool.n * 2 ? 1 : 2, chunks = [];
             for (let i = 0; i < jobs.length; i += CH) chunks.push([i, jobs.slice(i, i + CH)]);
             const out = new Array(jobs.length); let next = 0, done = 0, stopped = false;
             try {

@@ -30,7 +30,7 @@ const assert = require('node:assert/strict');
       raidSimDeckList = [];
       const box = document.createElement('div');
       box.dataset.recoPlayer = 'Test';
-      box.innerHTML = '<div class="rl-reco-dmg" data-i="0"></div><div class="rl-reco-total"></div>';
+      box.innerHTML = '<div class="rl-reco-dmg" data-i="0"></div>';
       document.body.appendChild(box);
       raidLogRecoRows.set('Test', [{
         cards: deckSimCards, targets: [{ part: 'Head' }], simDmg: { avg: 999e6 }
@@ -49,8 +49,8 @@ const assert = require('node:assert/strict');
       deckSimCards = ['FlakShot', 'Swarm', 'TriangleSupport'];
       raw.cards = deckSimCards.map((skill_name, i) => ({ skill_name, level: [50, 50, 60][i] }));
       raidLogRecoRows.set('Test', [{
-        cards: deckSimCards, flakLater: true, simDmg: { avg: 633.6e6 },
-        targets: ['Head', 'ChestUpper', 'ArmUpperLeft'].map(part => ({ part }))
+        cards: deckSimCards, flakLater: true, simDmg: { avg: 633.6e6, tg: ['Head', 'ChestUpper', 'ArmUpperLeft'] },
+        targets: ['Head'].map(part => ({ part }))
       }]);
       await deckSimRun();
       if (deckSimRes.err) throw Error(deckSimRes.err);
@@ -61,7 +61,7 @@ const assert = require('node:assert/strict');
         throw Error('target mismatch: ' + box.textContent);
       if (deckTargetLabel(['Head', 'ChestUpper', 'ArmUpperLeft']) !== '3部位') throw Error('incorrect target count');
       if (!box.textContent.includes('應打 633.6M')) throw Error('reserved damage');
-      if (!box.querySelector('.rl-reco-total').textContent.includes('633.6M')) throw Error('total');
+      if (box.textContent.includes('推薦合計')) throw Error('unexpected total');
       const plan = (k, avg) => ({ tg: [k], avg, lo: avg * .95, hi: avg * 1.04 });
       const joint = raidJointTargets([[plan('A',100),plan('B',90)],[plan('A',99),plan('B',10)]], { A:100,B:100 });
       if (joint[0].tg[0] !== 'B' || joint[0].avg + joint[1].avg !== 189) throw Error('joint optimum');
@@ -90,6 +90,26 @@ const assert = require('node:assert/strict');
         if (!counts.has(i)) throw Error('missing count ' + i);
       if (deckSimRes.info.buff.affDuration !== 0.5) throw Error('missing duration bonus');
       results.push({ expected: '應打 ' + formatNumAlwaysM(deckSimRes.avg), shown: box.querySelector(".rl-reco-dmg").textContent.match(/應打 [^(]+/)[0] });
+      if (!box.querySelector('.rl-current-target').textContent.includes(deckTargetLabel(best.tg))) throw Error('automatic target mismatch');
+      // 強制第一刀打完頭，第二刀原本的頭肚打法必須改成只打肚。
+      raidBannedParts = Object.keys(raidState.parts).filter(k => !['Head','ChestUpper'].includes(k));
+      Object.assign(raidState.parts.Head, { armor: 0, body: 1 });
+      Object.assign(raidState.parts.ChestUpper, { armor: 0, body: 1e10 });
+      box.innerHTML = [0,1].map(i => '<div class="rl-reco-dmg" data-i="' + i + '"></div>').join('');
+      raidLogRecoRows.set('Test', [{cards:deckSimCards}, {cards:deckSimCards}]);
+      const original = raidJointTargets;
+      try {
+        raidJointTargets = groups => groups.map((g,i) => g.find(p => p.tg.includes('Head') && p.tg.length === i+1));
+        await raidSimFillRecoDamage('Test', box);
+      } finally { raidJointTargets = original; }
+      const second = box.querySelector('[data-i="1"]');
+      if (!second.textContent.includes(raidPartLabel('ChestUpper')) || second.textContent.includes('2部位')) throw Error('depleted target ' + box.textContent);
+      const later = await raidSimEnv();
+      later.board.Head = {layer:'skeleton', cursed:false};
+      later.hpSim.Head = [0,0];
+      later.hpSim.ChestUpper = [0,1e10];
+      const check = raidSimFinal(P, later, me, { cards:deckSimCards, tg:['ChestUpper'], cap:1e10 });
+      if (!second.textContent.includes('應打 ' + formatNumAlwaysM(check.avg))) throw Error('second damage ' + second.textContent);
       return results;
     });
     for (const { expected, shown } of samples) assert.equal(shown, expected);

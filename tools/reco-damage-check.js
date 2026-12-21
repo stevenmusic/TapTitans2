@@ -62,6 +62,12 @@ const assert = require('node:assert/strict');
       if (deckTargetLabel(['Head', 'ChestUpper', 'ArmUpperLeft']) !== '3部位') throw Error('incorrect target count');
       if (!box.textContent.includes('應打 633.6M')) throw Error('reserved damage');
       if (box.textContent.includes('推薦合計')) throw Error('unexpected total');
+      // 單組最高的牌會同時撞兩組。最佳必須一起比較，且預留傷害不受當下剩血截斷。
+      const testDeck = (cards,avg,reserve) => ({cards:cards.split(''), avg, raw:avg, tg:['Head'], final:true, reserve});
+      const opts = [testDeck('ABX',120),testDeck('ACD',100,'void'),testDeck('BEF',95,'morning'),
+        ...['GHI','JKL','MNO','PQR'].map(cs=>testDeck(cs,80))];
+      const six = await raidSimPickPool({}, {hp:{Head:320}, board:{Head:{layer:'body'}}}, {}, opts,6,false,true,6,true);
+      if (six.length !== 6 || six.reduce((v,o)=>v+o.avg,0)!==515 || new Set(six.flatMap(o=>o.cards)).size!==18) throw Error('joint six');
       const plan = (k, avg) => ({ tg: [k], avg, lo: avg * .95, hi: avg * 1.04 });
       const joint = raidJointTargets([[plan('A',100),plan('B',90)],[plan('A',99),plan('B',10)]], { A:100,B:100 });
       if (joint[0].tg[0] !== 'B' || joint[0].avg + joint[1].avg !== 189) throw Error('joint optimum');
@@ -94,6 +100,18 @@ const assert = require('node:assert/strict');
       ring.forEach((k,i) => { outer.board[k] = {layer:i ? 'body' : 'armor'}; outer.hp[k] = 1e10; });
       const outerPlans = deckDamagePlans(outer, plague).plans;
       if (outerPlans.some(p => p.tg.includes('ChestUpper')) || new Set(outerPlans.map(p => p.tg.length)).size !== 7) throw Error('missing seven-part plan');
+      // 所有肉體數均可當下出刀，六肉體預留的七部位則沿用預留精算。
+      for (let count=0; count<=7; count++) {
+        ring.forEach((k,i) => outer.board[k].layer = i<count ? 'body' : 'armor');
+        if (!deckDamagePlans(outer, plague).plans.some(p => p.tg.length === 7)) throw Error('body gate '+count);
+      }
+      raw.cards.push(...plague.map(skill_name => ({skill_name,level:50})));
+      raidLogRecoRows.set('Test', [{ cards:plague, voidLater:true, simDmg:{tg:ring,avg:589e6},
+        targets:ring.map((part,i) => ({part,layer:i?'body':'armor'})) }]);
+      await raidSimFillRecoDamage('Test',box);
+      if (!box.textContent.includes('7部位') || !box.textContent.includes('應打 '+formatNumAlwaysM(589e6))) throw Error('reserved void '+box.textContent);
+      raidLogRecoRows.set('Test', [{ cards: deckSimCards }]);
+      await raidSimFillRecoDamage('Test',box);
       const candidates = plans.map(pl => raidSimFinal(P, env, me, { ...pl, cards: deckSimCards }));
       const best = candidates.reduce((a, b) => b.avg > a.avg ? b : a);
       if (best.avg !== deckSimRes.avg || best.tg.join() !== deckSimRes.tg.join()) throw Error('not the best plan');

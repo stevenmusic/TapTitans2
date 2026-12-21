@@ -13019,7 +13019,8 @@
                 const hp = hitParts(cards), plans = []; env.plans.forEach(pl => { const tg = pl.tg.filter(x => hp.includes(x)); if (tg.length && !plans.some(y => y.tg.join() === tg.join())) plans.push({ tg, label: pl.label }); });
                 const pl2 = raidSimPlansFor(cards, env.board, plans); if (pl2.length) items.push({ cards, plans: pl2 }); }
             if (!items.length) return null;
-            const pool = (await raidSimEvalPool(P, env, me, items, 1, progress, Math.max(k, 12))).filter(o => o.final).sort((a, b) => b.avg - a.avg);
+            const pool = (await raidSpecialPool(VOID,r,info.specialWarm ? {...P,fg:false,lowPri:true,bg:true}:P,env,me,items,progress,Math.max(k,12),used)).filter(o => o.final).sort((a, b) => b.avg - a.avg);
+            if (!info.specialWarm) raidSpecialWarm(r,info,null,VOID);
             return pool.slice(0, k).map(o => o.cards);
         }
         async function raidSimBruteTop(r, info, k) { return raidSimMemoGet('bt' + k, r, info, () => raidSimBruteTop0(r, info, k)); }
@@ -13194,6 +13195,39 @@
             return [tag, r.player, raidBossId(), (raidBannedParts || []).slice().sort().join(), Object.keys(P).sort().map(k => k + ((Number(P[k].armor) || 0) > 0 ? 'A' : (Number(P[k].body) || 0) > 0 ? 'B' : 'S')).join(''), [...(info.used || [])].sort().join(), lv, raidCalSig()].join('|'); }   /* 校正每小時更新：晨星、凱旋、全部組合的暫存也要跟著換，不然推薦跟攻擊紀錄的應打不一致 */
         async function raidSimMemoGet(tag, r, info, fn) { const k = raidSimMemoKey(tag, r, info); if (raidSimMemo.has(k)) return raidSimMemo.get(k); const p = fn().catch(() => null); raidSimMemo.set(k, p); if (raidSimMemo.size > 300) raidSimMemo.delete(raidSimMemo.keys().next().value); const v = await p; if (v == null) raidSimMemo.delete(k); return v; }
         async function raidSimMorningBest(r, info, data, progress) { return raidSimMemoGet('ms', r, info, () => raidSimMorningBest0(r, info, data, progress)); }
+        const raidSpecialCacheKey = 'tt2_special_candidates_v1';
+        const raidSpecialPending = new Map();
+        function raidSpecialSig(card, r, env, me) {
+            return JSON.stringify([card,r.identity || r.player, Object.entries(me.lv).sort(), Object.entries(env.board).sort().map(([k,b])=>[k,b.layer,!!b.cursed]),env.buff,env.curse,env.strategy,raidCalSig()]);
+        }
+        async function raidSpecialPool(card,r,P,env,me,items,progress,topN,used) {
+            const sig = raidSpecialSig(card,r,env,me), key = raidSpecialCacheKey;
+            const cache = raidRecoLocalRead(key) || {};
+            const entry = cache[sig], deckKey = x => x.cards.slice().sort().join('+');
+            const allowed = new Set(entry?.cards || []);
+            const shortlist = items.filter(x=>allowed.has(deckKey(x)));
+            const fresh = entry && Date.now()-entry.at < 86400000;
+            const min = Math.min(items.length,Math.max(topN*2,40));
+            const full = !fresh || shortlist.length < min;
+            const result = await raidSimEvalPool(P,env,me,full ? items : shortlist,1,progress,topN);
+            if (full && !used.size && result.length) {
+                const cards = [...result].sort((a,b)=>b.avg-a.avg).slice(0,100).map(deckKey);
+                const current = raidRecoLocalRead(key) || {};
+                current[sig]={at:Date.now(),cards};
+                raidRecoLocalWrite(key,Object.fromEntries(Object.entries(current).sort((a,b)=>b[1].at-a[1].at).slice(0,160)));
+            }
+            return result;
+        }
+        function raidSpecialWarm(r, info, data, card) {
+            if (!(info.used && [...info.used].length)) return;
+            const key = card+'|'+r.player;
+            if (raidSpecialPending.has(key)) return;
+            const timer = setTimeout(async function warm() {
+                if (raidRecoActive() || document.hidden) { raidSpecialPending.set(key,setTimeout(warm,15000)); return; }
+                try { const clean={...info,used:new Set(),specialWarm:true}; if(card==='BarbedMorningstar') await raidSimMorningBest0(r,clean,data); else await raidSimVoidTopNow0(r,clean,4); } catch(e) {} finally { raidSpecialPending.delete(key); }
+            },15000);
+            raidSpecialPending.set(key,timer);
+        }
         async function raidSimMorningBest0(r, info, data, progress) {
             const MS = 'BarbedMorningstar', used = new Set(info.used || []);
             if (used.has(MS)) return null;
@@ -13216,7 +13250,8 @@
             for (let a = 0; a < own.length; a++) for (let b = a + 1; b < own.length; b++) { const cards = [MS, own[a], own[b]]; if (raidSimDeckBanned(cards)) continue;   /* 不限公會打過的組合（快來加入！ 晨星＋皎月光束＋瘋狂無效 公會只打過 1 次：模擬 734M、實際 727.8M，比推薦的 714M 高） */ const hp = fS.hitParts(cards);
                 const plans = tgs.filter(tg => tg.every(k => hp.includes(k))).map(tg => ({ tg, label: '', cap: env.hp ? tg.reduce((t, k) => t + (env.hp[k] || 0), 0) : undefined })); if (plans.length) list.push({ cards, plans }); }
             if (!list.length) return null;
-            const pool = (await raidSimEvalPool(P, envS, me, list, 1, progress, 24)).filter(o => o.final).sort((a, b) => b.avg - a.avg);   /* 精算前 24 名（原本 8）：初篩只跑 2 次、誤差約 ±5%，實測跟第 1 名差 1% 內的晨星組初篩排到第 14 名（晨星＋爆擊增強＋處決之斧 初篩 946M、精算 998M，被刷掉） */
+            const pool = (await raidSpecialPool(MS,r,info.specialWarm ? {...P,fg:false,lowPri:true,bg:true}:P,envS,me,list,progress,24,used)).filter(o => o.final).sort((a, b) => b.avg - a.avg);   /* 精算前 24 名（原本 8）：初篩只跑 2 次、誤差約 ±5%，實測跟第 1 名差 1% 內的晨星組初篩排到第 14 名（晨星＋爆擊增強＋處決之斧 初篩 946M、精算 998M，被刷掉） */
+            if (!info.specialWarm) raidSpecialWarm(r,info,data,MS);
             return pool[0] ? { ...pool[0], ms: { mode: plan.mode, now: plan.now, need: msNeed }, alts: pool.slice(0, 16).map(o => ({ ...o, ms: { mode: plan.mode, now: plan.now, need: msNeed } })) } : null;   // alts：前 8 名晨星組（最強那組的卡可能跟別組撞，換一組晨星合計可能更高）
         }
         // 凱旋行軍：禁打 0～1 個時，其他部位清成骨架（≥6 個）後打最厚的部位。算這個人「凱旋行軍那組在 6 骨架時打最厚部位」最好的一組

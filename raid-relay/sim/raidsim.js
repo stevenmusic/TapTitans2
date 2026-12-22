@@ -43,11 +43,31 @@ function simAttack(opt, P = P0, batch) {
   return adjust(result);
 }
 // 紀錄沒有逐次觸控。每部位至少一次，其餘依傷害占比估計；占比只控制點擊順序。
-function replayPicker(targets, parts, board) {
+function replayPicker(targets, parts, board, exposure) {
   if (!parts?.length || targets.length < 2) return null;
   const weights = targets.map(l => parts.reduce((n,p) => n + (p?.part === l && p.damage > 0 ? Number(p.damage) : 0), 0));
   const sum = weights.reduce((a,b) => a+b, 0);
   if (!sum) return null;
+  // 苦痛延長場的多部位重播。只推估點擊分配，不改每次傷害或觸發率。
+  // 同時帶兩種卡時，無法從總傷拆開兩種效應，沿用紀錄占比。
+  if (exposure?.shadow) {
+    // 唯一可能滿層的部位，傷害占比會低估多出的點擊。
+    // 其餘情形以平方根近似反推疊層造成的非線性傷害。
+    const loads = weights.map(w => w / sum * exposure.shadow);
+    if (loads.filter(n => n > 1).length === 1) {
+      const j = loads.findIndex(n => n > 1);
+      weights[j] *= loads[j];
+    } else {
+      for (let j = 0; j < weights.length; j++) weights[j] = Math.sqrt(weights[j]);
+    }
+  } else if (exposure?.decay) {
+    // 缺血越多，每次腐敗的傷害越大。與平均缺血量取平均，保留其他卡及點擊的貢獻。
+    const missing = targets.map(exposure.decay);
+    if (missing.every(Number.isFinite)) {
+      const mean = missing.reduce((a,b) => a+b, 0) / missing.length;
+      if (mean > 0) for (let j = 0; j < weights.length; j++) weights[j] *= 2 * mean / (mean + missing[j]);
+    }
+  }
   const credit = weights.map(() => 0);
   return i => {
     if (i < targets.length && board[targets[i]]?.layer !== 'skeleton') return targets[i];
@@ -365,7 +385,21 @@ function simRawAttack(opt, P, batch) {
   // 無擴散時，未點擊的部位不會產生苦痛。保留原本結算順序。
   const tickLocs = !affDeck.length || hasPlague || has.has('Swarm') || has.has('CosmicBarb') ? LOCS : LOCS.filter(k => targets.includes(k));
   const hasFuse = has.has('Fuse');
-  const pickReplay = replayPicker(targets, opt.replayParts, board);
+  let exposure;
+  if (opt.replayParts?.length && targets.length > 1 && buff.affDuration > 0 &&
+      has.has('Shadow') !== has.has('DecayingAttack')) {
+    if (has.has('Shadow')) {
+      const card = SK.Shadow;
+      const duration = Math.min(opt.dur, card.dur * (1 + buff.affDuration));
+      exposure = {shadow: card.ch * affChanceMult * duration / dt / card.stk};
+    } else {
+      exposure = {decay: l => {
+        const missing = missOf(l);
+        return missing == null ? null : Math.min(P.decayCap ?? 0.7, Math.max(0, missing));
+      }};
+    }
+  }
+  const pickReplay = replayPicker(targets, opt.replayParts, board, exposure);
   for (let i = 0; i < opt.taps; i++) {
     const t = i * dt;
     // 同一刻先引爆再敲擊，避免 addStack 把剛到期的炸彈當成過期層丟掉。

@@ -7317,7 +7317,7 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_VER = 142;
+        const RAID_RECO_VER = 143;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -7909,9 +7909,12 @@
                 let changed = false;
                 Object.entries((j && j.sim) || {}).forEach(([k, v]) => {
                     const old = raidSimExpMap.get(k);
-                    if (!old || old.v !== v.v || old.exp !== v.exp) {
-                        if (old && old.v !== v.v) raidDeckCalAt = 0;
+                    if (!old || old.v !== v.v || old.exp !== v.exp || old.cap !== v.cap ||
+                        old.t !== v.t || JSON.stringify(old.by) !== JSON.stringify(v.by) ||
+                        JSON.stringify(old.tg) !== JSON.stringify(v.tg)) {
+                        if (old) raidDeckCalAt = 0;
                         raidCsExpBy.delete(k);
+                        raidCsExpMem.delete(k);
                         changed = true;
                     }
                     raidSimExpMap.set(k, v);
@@ -7998,7 +8001,7 @@
         // 配卡算過的每一刀記在這台裝置上，之後打開網頁不重算（模擬器規則改了也保留，不再換名稱清掉）
         const RAID_SIM_PICK_KEY = 'tt2_sim_pick';
         const RAID_SIM_PICK_VER = 14;   // 12：新版推薦邏輯（不為部位平衡犧牲傷害）＋新版模擬校正
-        const RAID_WEB_EXP_VER = 'c24';   // 存的是原始應打（不含牌組滾動校正）   // 網頁重算的應打存到伺服器的版本（模擬校正 calibration 改版就要跟著改）   // 11：詛咒甲只給撼地破甲、毀了雨的牌組打
+        const RAID_WEB_EXP_VER = 'c25';   // 存的是原始應打（不含牌組滾動校正）   // 網頁重算的應打存到伺服器的版本（模擬校正 calibration 改版就要跟著改）   // 11：詛咒甲只給撼地破甲、毀了雨的牌組打
           // 10：剛開打時賽季加成沿用上一場（之前變成沒加成，分母偏低）
           // 9：6 組一定要有一組帶鏡子力
           // 8：分母照目標部位剩下的血封頂、挑組時算部位份額
@@ -8311,6 +8314,11 @@
         let raidRatioScale = { play: 1, pick: 1 };   // 打法、配卡這場用的校正（中位數）
         function buildRaidLogRanking(keyword) {
             raidSimExpLoad();
+            if (!raidLogDemoActive && !raidDeckCalBase && !raidCalibrationReady) {
+                raidLoadCalibration().then(() => {
+                    if (raidLogPanelShown()) renderRaidLogQueryResult();
+                }).catch(() => {});
+            }
             if (!raidLogDemoActive && raidSimExpMap.size >= 50) refreshRaidLogCalibration();
             setTimeout(raidSimPickAuto, 0);
             const fullLog = raidLogDemoActive ? raidLogDemoData.slice() : serverAttackLogCache;
@@ -8369,10 +8377,13 @@
                     //   照剩的盔甲算會以為一刀之內破甲、盔甲加成中途消失而低估（快來加入 撼地破甲＋稜角裂痕 盔甲記 460M、實際打在盔甲 678M：應打 529M、實際 678M）
                     //   這種刀在網頁照遊戲記錄的層別重算（不套錯的剩血）
                     const armMis = !!(sx && sx.ha && (a.parts || []).some(pp => pp && pp.layer === 'armor' && (Number(pp.damage) || 0) > (Number(sx.ha[RAID_LOCS8.indexOf(pp.part)]) || 0) * 1e6 * 1.05 + 1e6));
-                    if (armMis && sx.b && serverSessionsSummary && serverSessionsSummary[0] && a.raidStartedAt === serverSessionsSummary[0].startedAt) { /* 網頁重算只做這一場（場次加成用這場的） */ const w = raidCsExp(a, sx); a.simExp = w ? raidExpAdjusted(a, w) : null; }
+                    const latest = serverSessionsSummary?.[0];
+                    const needsUpdate = sx && ((sx.v < 15 && latest && sessionBuffFor(latest) === 'afflictionDuration')
+                        || (sx.v < 16 && a.cards?.some(c => c.name === 'DecayingAttack')));
+                    if ((armMis || needsUpdate) && sx.b && sx.tg?.length && latest && a.raidStartedAt === latest.startedAt) { /* 網頁重算只做這一場（場次加成用這場的） */ const w = raidCsExp(a, sx); a.simExp = w ? raidExpAdjusted(a, w) : null; }
                     else if (sx && sx.v >= 3 && sx.by && sx.exp) {   // 伺服器新版（v3）：模擬器跟網頁同一版，帶每張卡的傷害——直接套網頁最新的校正，跟推薦同一套算法，不用再背景重算
-                        const k = raidSimExpKey(a); if (!raidCsExpBy.has(k)) raidCsExpBy.set(k, { t: sx.t || 0, b: sx.by });
-                        const adj = raidExpAdjusted(a, sx.exp); a.simExp = sx.cap > 0 ? Math.min(adj, sx.cap) : adj;
+                        const k = raidSimExpKey(a); raidCsExpBy.set(k, { t: sx.t || 0, b: sx.by });
+                        a.simExp = raidExpAdjusted(a, sx.exp);
                     } else { const w = sx && sx.exp && sx.b ? raidCsExp(a, sx) : null; a.simExp = sx && sx.exp ? (w ? raidExpAdjusted(a, w) : csAtk ? null : raidSimExpFix(a, sx)) : null; } a.simTg = sx ? sx.tg : null; a.simB = sx ? sx.b : null; a.simU = sx ? sx.u : null; a.simHA = sx ? sx.ha : null; a.simC = sx ? sx.c : null; a.simH = sx ? sx.h : null; a.simMs = sx ? sx.ms : null;
                     if (a.simExp) { simAct += a.totalDamage; simExp += a.simExp; simN++; }
                     const base = a.simExp || baseDmg;
@@ -13501,7 +13512,11 @@
             const t0 = Date.now();
             for (;;) {
                 try { await raidSimLoad(); } catch (e) {}
-                if (raidDeckCalAt > 0 || Date.now() - t0 > RAID_RECO_CAL_WAIT_S * 1000) break;
+                // 場次總刀數不足時，等資料下載也無法達到校正門檻。
+                const sessions = serverSessionsSummary || [];
+                const tooFew = sessions.length && sessions.every(s => Number.isFinite(s.attackCount)) &&
+                    sessions.reduce((n,s) => n + s.attackCount, 0) < 50;
+                if (tooFew || raidDeckCalAt > 0 || Date.now() - t0 > RAID_RECO_CAL_WAIT_S * 1000) break;
                 if (!raidRecoCalWait.logged) { raidRecoCalWait.logged = 1; raidRecoLogAdd({ p: r.player, ev: '等校正', why: '攻擊紀錄的應打還在載，校正好了再算' }); }
                 { const bx = raidLogRecoBox(r.player); if (bx && !bx.innerHTML.trim()) { bx.style.display = 'block'; bx.innerHTML = raidRecoWrap(r, '<div style="font-size:12px; color:#5a4a3a;">等校正資料…</div>'); } }
                 try { raidSimExpLoad(); } catch (e) {}
@@ -14844,8 +14859,8 @@
                 await new Promise(r => setTimeout(r, 0));
                 const r = await raidSimDeck(P, env, me, cards3, plans);
                 // 每張卡各打多少（跟遊戲的攻擊數據一樣分開列）：同一個打法再跑 100 次取平均
-                const bd = RaidSim.simMean({ ...raidSimBase(env, me, cards3), targets: r.tg, seed: 7 }, 100, P);
-                const sc = bd.total > 0 ? Math.min(1, r.avg / bd.total) : 1;   // 部位剩的血不夠打完時，照比例縮
+                const bd = RaidSim.simMean({ ...raidSimBase(env, me, cards3), targets: r.tg, seed: 0.999 }, RAID_SIM_FINAL_RUNS, P);
+                const sc = bd.total > 0 ? r.avg / bd.total : 1;   // 部位剩的血不夠打完時，照比例縮
                 deckSimRes = { avg: r.avg, lo: r.lo, hi: r.hi, tg: r.tg || [], cards: cards3, lv: cards3.map(c => me.lv[c] || 0), tap: bd.tap * sc, by: cards3.map(c => (bd.by[c] || 0) * sc), boss: raidState.bossName, mirror: env.mirror,
                     info: { rl: v.raw.player_raid_level, morale: env.morale, buff: env.buff, curse: env.curse, cap: r.raw > r.avg } };
             } catch (e) { deckSimRes = { err: '計算失敗：' + (e && e.message || e) }; }
@@ -15881,12 +15896,25 @@
             </svg>`;
         }
         /* 突襲蒙地卡羅模擬（raid-sim/）：卡片說明頁機制＋CSV A 值＋攻擊紀錄校正。每個人照自己的突襲等級、卡片等級、死靈熊研究算推薦牌組和應打傷害 */
-        let raidSimReady = null;
+        let raidSimReady = null, raidCalibrationReady = null;
+        // 新公會未滿 50 刀時，先讀攻擊紀錄也要套用與牌組頁相同的基準。
+        function raidLoadCalibration() {
+            if (!raidCalibrationReady) {
+                raidCalibrationReady = fetch('raid-sim/calibration.json?v=27').then(r => {
+                    if (!r.ok) throw Error('無法讀取傷害校正');
+                    return r.json();
+                }).then(cal => {
+                    raidDeckCalBase = { ...(cal.deckK || {}) };
+                    return cal;
+                }).catch(err => { raidCalibrationReady = null; throw err; });
+            }
+            return raidCalibrationReady;
+        }
         function raidSimLoad() {
             if (raidSimReady) return raidSimReady.then(P => { raidDeckCalApply(P); return P; });
             raidSimReady = (async () => {
                 if (!window.RaidSim) await new Promise((ok, ng) => { const sc = document.createElement('script'); sc.src = 'raid-sim/raidsim.js?v=' + RAID_SIM_JS_V; sc.onload = ok; sc.onerror = ng; document.head.appendChild(sc); });
-                const [sk, cal] = await Promise.all([fetch('raid-sim/skills.json?v=1').then(r => r.json()), fetch('raid-sim/calibration.json?v=27').then(r => r.json())]);
+                const [sk, cal] = await Promise.all([fetch('raid-sim/skills.json?v=1').then(r => r.json()), raidLoadCalibration()]);
                 RaidSim.init(sk);
                 { /* 校正要用的場次（上一場、最近一場同樣場次加成的）先載好，不然第一次算推薦時校正資料不夠 */
                   const SS = serverSessionsSummary || [], cur0 = SS[0], same = cur0 && SS.slice(1).find(x => x && x.buffType && x.buffType === cur0.buffType && (x.attackCount || 0) >= 300);
@@ -15935,7 +15963,7 @@
             /* 伺服器升版只重算用到改動卡片的刀（跟 raid-relay/simexp.js 的 VER_CARDS 一樣），其他刀版本號不變但結果一樣：
                只排除「版本比較舊、而且用到之後改過的卡」的刀（還是舊模擬器的應打） */
             const VER_CARDS = { 5: ['DecayingAttack'], 6: ['PlagueAttack'], 7: ['InnerTruth'], 8: ['TriangleSupport'], 10: ['WhipOfLightning'], 11: ['WhipOfLightning', 'PowerBubble'], 12: ['PowerBubble'], 13: ['PowerBubble'], 14: ['PowerBubble'], 16: ['DecayingAttack'] };
-            let vMax = 0; atks.forEach(a => { const e = ebOf(a); if (e && e.v > vMax) vMax = e.v; });
+            let vMax = 16; atks.forEach(a => { const e = ebOf(a); if (e && e.v > vMax) vMax = e.v; });
             const stale = (a, v) => { if (!(v >= 3)) return true; const cs = a.cards.map(c => c.name); for (let x = v + 1; x <= vMax; x++) if ((VER_CARDS[x] || []).some(c => cs.includes(c))) return true; return false; };
             const ebMap = new Map(); atks.forEach(a => { const e = ebOf(a); if (e && !(durationStarts.has(a.raidStartedAt) && e.v < 15) && (!vMax || !stale(a, e.v))) ebMap.set(raidSimExpKey(a), e); });
             /* 滾動校正：所有牌組用同一套規則，不設「幾刀以上才修」的門檻，刀數少就少修一點、刀數多就修足（收縮估計）：
@@ -16032,15 +16060,38 @@
                 if (rs.length < RAID_RANGE_MIN_N) return null; rs.sort((x, y) => x - y); const q = (p) => Math.round(rs[Math.floor(p * (rs.length - 1))] * 100) / 100; return [Math.min(0.99, q(RAID_RANGE_Q[0])), Math.max(1.01, q(RAID_RANGE_Q[1]))]; })();   // 取到 1%：每小時重算差一點點不要讓大家的推薦重算
             return { card, deck, tap, sup, pair, player, ptau: RAID_PLAYER_TAU_ON ? ptau : {}, spread };
         }
-        // 攻擊紀錄某一刀顯示的應打：原始公式的分卡模擬，乘上每張卡的校正，再乘剩下的整組偏差
-        function raidExpAdjusted(a, w) {
-            const eb = raidCsExpBy.get(raidSimExpKey(a));
-            const who = a && (a.playerCode || a.player), pt = (who && raidPlayerCal.tap[who]) || 1, pc = (who && raidPlayerCal.card[who]) || {};
-            const base = eb ? (eb.t || 0) * raidTapCal * pt + Object.entries(eb.b || {}).reduce((t, [c, x]) => t + x * (raidCardCal[c] || 1) * (pc[c] || 1), 0) : w * raidPlayerDeckF(who, a.cards);
-            const sx0 = raidSimExpMap.get(raidSimExpKey(a)); return base * raidDeckFactorOf(a.cards, sx0 && sx0.tg ? sx0.tg.length : (a.simTg ? a.simTg.length : 1)) * raidPlayerTauOf(who);
+        // 三個入口共用相同係數。個人和當場的校正只取自本公會。
+        // tools/cross-calibration.py：僅發佈跨公會驗證過的同加成倍率，不含玩家資料。
+        const RAID_CROSS_FACTORS = {};
+        function raidDamageCalibration(who, cards, buff) {
+            const pc = raidPlayerCal.card[who] || {};
+            const names = cards.map(c => c.name || c);
+            const key = raidDeckKeyOf(names);
+            // 有足夠本地樣本時用本地估計，不再疊乘跨站倍率。
+            const shared = !raidDeckCal && buff && RAID_CROSS_FACTORS[buff]?.[key];
+            return {
+                card: Object.fromEntries(names.map(c => [c, (raidCardCal[c] || 1) * (pc[c] || 1)])),
+                tap: raidTapCal * (raidPlayerCal.tap[who] || 1),
+                deck: (raidDeckCal || raidDeckCalBase || {})[key],
+                factor: raidSupFactorOf(names) * raidPlayerTauOf(who) * (shared || 1)
+            };
         }
-        // 推薦快取要跟著校正換（舊的校正算的推薦不能再用）：卡片校正＋剩下的整組偏差，取到小數兩位
-        function raidCalSig() { const r2 = (v) => Math.round(v * 100) / 100, r = (o) => Object.entries(o || {}).map(([k, v]) => k + (Array.isArray(v) ? r2(v[0]) + '^' + Math.round(v[1] * 1000) / 1000 : r2(v))).sort().join(','); return r(raidCardCal) + '/' + r(raidDeckCal || raidDeckCalBase) + '/t' + raidTapCal + '/s' + r(raidSupCal) + '/p' + r(raidPairCal) + '/u' + r(raidPlayerCal.tap) + Object.keys(raidPlayerCal.card).length + '/pt' + r(raidPlayerTau) + '/q' + raidCalSpread.join('-'); }
+        function raidExpAdjusted(a, w) {
+            const key = raidSimExpKey(a), sx = raidSimExpMap.get(key);
+            const eb = raidCsExpBy.get(key), who = a.playerCode || a.player;
+            const session = !raidDeckCal && a.raidStartedAt && serverSessionsSummary.find(s => s.startedAt === a.raidStartedAt);
+            const cal = raidDamageCalibration(who, a.cards, session && sessionBuffFor(session));
+            const base = eb ? (eb.t || 0) * cal.tap + Object.entries(eb.b || {}).reduce(
+                (sum, [id, x]) => sum + x * (cal.card[id] || 1), 0) : w * raidPlayerDeckF(who, a.cards);
+            const avg = base * raidDeckKf(cal.deck, (sx?.tg || a.simTg || []).length) * cal.factor;
+            return sx?.cap > 0 ? Math.min(avg, sx.cap) : avg;
+        }
+        // 個人卡片係數或部位曲線改變時也要淘汰舊推薦。
+        function raidCalSig() {
+            return raidSimHash(raidSimStable([raidCardCal, raidDeckCal || raidDeckCalBase,
+                raidTapCal, raidSupCal, raidPairCal, raidPlayerCal.tap, raidPlayerCal.card,
+                raidPlayerTau, raidCalSpread, RAID_CROSS_FACTORS]));
+        }
         const RAID_PLAYER_TAU_ON = !window.RAID_PLAYER_TAU_OFF;   // 第 0 層：每個人的整體強度（點擊量出來，整組都乘）
         let raidPlayerTau = {};
         function raidPlayerTauOf(who) { return (who && raidPlayerTau[who]) || 1; }
@@ -16527,15 +16578,8 @@
             // 只在推薦及牌組頁使用。攻擊紀錄的原始模擬仍由 raidExpAdjusted 校正。
             let logCal;
             if (me.baseTau != null && !me.fromAttack && raidCardKBase) {
-                const who = me.logWho, pc = raidPlayerCal.card[who] || {};
-                const key = raidDeckKeyOf(cards);
-                logCal = {
-                    k: Object.fromEntries(cards.map(c => [c, raidCardKBase[c] || 1])),
-                    card: Object.fromEntries(cards.map(c => [c, (raidCardCal[c] || 1) * (pc[c] || 1)])),
-                    tap: raidTapCal * (raidPlayerCal.tap[who] || 1),
-                    deck: (raidDeckCal || raidDeckCalBase || {})[key],
-                    factor: raidSupFactorOf(cards) * raidPlayerTauOf(who)
-                };
+                logCal = raidDamageCalibration(me.logWho, cards, currentSessionBuff());
+                logCal.k = Object.fromEntries(cards.map(c => [c, raidCardKBase[c] || 1]));
             }
             let hp = env.hpSim, hpMax;
             if (cards.includes('DecayingAttack')) {

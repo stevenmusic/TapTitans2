@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /* 推薦牌組回歸檢查：改完推薦（index.html）推上去之前跑一次。
    用法：node tools/reco-check.js [人數上限，預設 15]
-   會用本機起一個靜態伺服器開 index.html（資料照樣從 Render 讀，只讀不寫），檢查：
+   會用本機起一個靜態伺服器開 index.html（資料照樣從 Render 讀，只允許登入、登出和讀取），檢查：
    1. 每個人的推薦：卡片不重複、沒有 0／NaN 傷害、一起打的部位連在一起、組數＋太弱沒列的組＝剩的刀數
    2. 重播最近 20 刀：一刀一刀扣部位血量，看推薦重算幾次（盤面沒破甲時應該接近 0）
    3. 應打校正：這一場前半校正、後半檢查，實際÷應打的誤差
@@ -19,7 +19,7 @@ const srv = http.createServer((req, res) => {
   await new Promise(r => srv.listen(PORT, r));
   const b = await chromium.launch(), p = await b.newPage(); p.setDefaultTimeout(0);
   await p.addInitScript((tauOff) => { window.RAID_SIM_WORKERS = 4; window.RAID_RECO_IDLE_OFF = true; if (tauOff) window.RAID_PLAYER_TAU_OFF = true; }, !!process.env.TAU_OFF);   // TAU_OFF=1：關掉個人整體強度比較   // 檢查時關掉閒置輪巡（會跟檢查搶同一個人的推薦）
-  await p.route('**/*', r => { if (/cdn|googleapis|gstatic/.test(r.request().url())) return r.fulfill({ body: '' }); if (r.request().method() !== 'GET') return r.abort(); r.continue(); });   // 只讀，不寫伺服器
+  await p.route('**/*', r => { if (/cdn|googleapis|gstatic/.test(r.request().url())) return r.fulfill({ body: '' }); if (r.request().method() !== 'GET' && !['https://taptitans2.onrender.com/auth/login','https://taptitans2.onrender.com/auth/logout'].includes(r.request().url())) return r.abort(); r.continue(); });   // 只允許登入及讀取，不寫伺服器
   await p.goto(`http://localhost:${PORT}/index.html?z=${Date.now()}`); await p.waitForTimeout(25000);
   const res = await p.evaluate(async (LIMIT) => {
     window.kvGet = async () => null; window.kvSet = async () => null; raidLogRecoOpen.clear(); raidRecoLogArr = [];
@@ -42,6 +42,7 @@ const srv = http.createServer((req, res) => {
     raidRecoLogArr.filter(e => e.ev === '少一組').forEach(e => out.errors.push(e.p + ' 少一組：' + e.why));
     out.notes.push(`推薦：${players.length} 人、${rowsN} 組`);
     // 2. 重播最近 20 刀
+    if (!serverSessionsSummary.length) throw Error('沒有可驗證的場次');
     const sa = serverSessionsSummary[0].startedAt, six = players.slice(0, 6);
     const atk = serverAttackLogCache.filter(a => a && a.raidStartedAt === sa && a.boss === raidState.bossName).sort((x, y) => x.ts - y.ts).slice(-20);
     for (const r of six) { raidLogRecoOpen.add(r.player); await raidLogRenderPlayerReco(r); }
@@ -58,7 +59,17 @@ const srv = http.createServer((req, res) => {
     const all = serverAttackLogCache.filter(a => a && a.raidStartedAt === sa && a.cards && a.cards.length === 3).sort((x, y) => x.ts - y.ts);
     if (all.length >= 100) {
       const half = all[Math.floor(all.length / 2)].ts, test = all.filter(a => a.ts >= half), tk = new Set(test.map(raidSimExpKey));
-      const keep = serverAttackLogCache; serverAttackLogCache = keep.filter(a => !(a && tk.has(raidSimExpKey(a)))); const c = raidDeckCalCompute(); serverAttackLogCache = keep;
+      const keep = serverAttackLogCache, cached = sessionAttacksCache.get(sa);
+      const training = rows => rows.filter(a => !(a && tk.has(raidSimExpKey(a))));
+      let c;
+      try {
+        serverAttackLogCache = training(keep);
+        if (cached) sessionAttacksCache.set(sa, training(cached));
+        c = raidDeckCalCompute();
+      } finally {
+        serverAttackLogCache = keep;
+        if (cached) sessionAttacksCache.set(sa, cached);
+      }
       if (c) { const saveS = raidSupCal, saveP = raidPairCal, saveD = raidDeckCal, saveC = raidCardCal, saveT = raidTapCal; raidSupCal = c.sup || {}; raidPairCal = c.pair || {}; raidDeckCal = c.deck; raidCardCal = c.card; raidTapCal = c.tap;
         const ev = (usePl) => test.map(a => { const sx = raidSimExpMap.get(raidSimExpKey(a)); if (!sx || !sx.by) return null; const who = a.playerCode || a.player, pl = usePl && c.player ? c.player : { tap: {}, card: {} }, pt = pl.tap[who] || 1, pc = pl.card[who] || {}; const base = (sx.t || 0) * c.tap * pt + Object.entries(sx.by).reduce((t, [k, x]) => t + x * (c.card[k] || 1) * (pc[k] || 1), 0); return a.totalDamage / (base * raidDeckFactorOf(a.cards, sx.tg ? sx.tg.length : 1) * ((c.ptau && c.ptau[who]) || 1)); }).filter(Boolean).sort((x, y) => x - y);
         const rs = ev(true), rs0 = ev(false);
@@ -71,5 +82,6 @@ const srv = http.createServer((req, res) => {
   }, LIMIT);
   res.notes.forEach(x => console.log('・' + x));
   if (res.errors.length) { console.log(`✗ ${res.errors.length} 個錯誤：`); res.errors.forEach(x => console.log('  ' + x)); } else console.log('✓ 沒有錯誤');
+  await p.evaluate(() => fetch(guildAuth.origin + '/auth/logout', {method:'POST'}).catch(()=>{}));
   await b.close(); srv.close(); process.exit(res.errors.length ? 1 : 0);
 })().catch(e => { console.error(e); srv.close(); process.exit(2); });

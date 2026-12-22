@@ -1,3 +1,4 @@
+if (require.main === module) require('./memory-guard').limitMemory();   // 要放最前面：其他程式載入之前就換成有記憶體上限的程序
 // Each guild has its own closures, database, files and watcher.
 const { gateway, configurations } = require('./gateway');
 const express = require('express');
@@ -6,6 +7,7 @@ const subscriptionFailure = require('./subscription-diagnostics');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const { Readable, pipeline } = require('stream');
 const { io: ioClient } = require('socket.io-client');
 const webpush = require('web-push');
 const { createClient } = require('@libsql/client');
@@ -363,6 +365,10 @@ function attackInsertArgs(entry) {
 // 進到快取，就保證乾淨，之後任何讀取端（/recent-attacks、/full-attack-log…）都不用
 // 再自己過濾一次。damage 欄位一定要留著——攻擊紀錄面板的八部位傷害圖表要靠這個顯示
 // 每個部位個別的傷害數字，不是只用整次攻擊的總傷害。
+// 幾萬刀都重複同樣的卡名、部位、玩家、場次字串：共用同一份，省記憶體（內容不變）
+const sharedText = new Map();
+function share(x) { if (typeof x !== 'string') return x; const y = sharedText.get(x); if (y !== undefined) return y; if (sharedText.size < 20000) sharedText.set(x, x); return x; }
+function shareCards(cards) { if (Array.isArray(cards)) cards.forEach(c => { if (c && typeof c.name === 'string') c.name = share(c.name); }); return cards; }
 function dedupPartsList(rawParts) {
   const byKey = new Map();
   (rawParts || []).forEach((p) => {
@@ -373,7 +379,7 @@ function dedupPartsList(rawParts) {
     if (byKey.has(key)) {
       byKey.get(key).damage += damage;
     } else {
-      byKey.set(key, { part: p.part, layer, damage });
+      byKey.set(key, { part: share(p.part), layer, damage });
     }
   });
   const parts = [...byKey.values()];
@@ -385,16 +391,16 @@ function rowToAttack(row) {
     ts: Number(row.ts) || 0,
     attackDatetime: row.attack_datetime,
     cycle: row.cycle,
-    raidStartedAt: row.raid_started_at,
+    raidStartedAt: share(row.raid_started_at),
     raidLevelTier: row.raid_level_tier,
-    player: row.player,
-    playerCode: row.player_code,
+    player: share(row.player),
+    playerCode: share(row.player_code),
     raidLevel: row.raid_level,
     attacksRemaining: row.attacks_remaining,
-    boss: row.boss,
+    boss: share(row.boss),
     bossOrdinal: row.boss_ordinal,
     bossTotal: row.boss_total,
-    cards: JSON.parse(row.cards || '[]'),
+    cards: shareCards(JSON.parse(row.cards || '[]')),
     cardDamage: JSON.parse(row.card_damage || '{}'),
     tapDamage: Number(row.tap_damage) || 0,
     parts: dedupPartsList(JSON.parse(row.parts || '[]')),
@@ -419,13 +425,13 @@ function normalizeAttackForCache(entry) {
     ts: Number(entry.ts) || 0,
     attackDatetime: entry.attackDatetime || null,
     cycle: (typeof entry.cycle === 'number') ? entry.cycle : null,
-    raidStartedAt: entry.raidStartedAt || null,
+    raidStartedAt: share(entry.raidStartedAt || null),
     raidLevelTier: (typeof entry.raidLevelTier === 'number') ? entry.raidLevelTier : null,
-    player: entry.player,
-    playerCode: entry.playerCode || null,
+    player: share(entry.player),
+    playerCode: share(entry.playerCode || null),
     raidLevel: (typeof entry.raidLevel === 'number') ? entry.raidLevel : null,
     attacksRemaining: (typeof entry.attacksRemaining === 'number') ? entry.attacksRemaining : null,
-    boss: entry.boss || null,
+    boss: share(entry.boss || null),
     bossOrdinal: entry.bossOrdinal || null,
     bossTotal: entry.bossTotal || null,
     cards: entry.cards || [],
@@ -1981,7 +1987,14 @@ app.get('/full-attack-log', async (req, res) => {
   const currentBoss = buildCurrentBossPayload();
 
   if (req.query.all === 'true') {
-    return res.json({ attacks: await getAllAttacks(), currentBoss });
+    // 全部場次約 35MB：一段一段送，不要整包組成一個字串
+    const all = await getAllAttacks();
+    res.type('application/json');
+    return pipeline(Readable.from((function* () {
+      yield '{"attacks":[';
+      for (let i = 0; i < all.length; i += 200) yield (i ? ',' : '') + all.slice(i, i + 200).map(a => JSON.stringify(a)).join(',');
+      yield '],"currentBoss":' + JSON.stringify(currentBoss) + '}';
+    })()), res, err => { if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') console.error('[full-attack-log]', err.message); });
   }
 
   const { sessions } = await computeSessionSummary();
@@ -2759,6 +2772,7 @@ app.get('/subscription-status', (req, res) => {
 app.get('/watcher-debug', (req, res) => {
   res.json({
     serverCommit: (config.RENDER_GIT_COMMIT || 'unknown').slice(0, 7),
+    memory: { rssMB: Math.round(process.memoryUsage.rss() / 1048576), heapLimitMB: Math.round(require('v8').getHeapStatistics().heap_size_limit / 1048576), upSeconds: Math.round(process.uptime()), node: process.version },
     connected: !!(watcherSocket && watcherSocket.connected),
     tokensConfigured: !!(WATCHER_APP_TOKEN && WATCHER_PLAYER_TOKEN),
     consecutiveFailures: watcherConsecutiveFailures,

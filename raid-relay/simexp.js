@@ -7,7 +7,7 @@ const RaidSim = require('./sim/raidsim');
 const CAL = require('./sim/calibration.json');
 // 跟網頁攻擊紀錄重算同一套：卡片係數用 calibration.json，整組修正（deckK）、點擊校正不在這裡乘——網頁拿每張卡的傷害（by）套最新的滾動校正
 const P = { ...RaidSim.P0, ...CAL, k: { ...(CAL.k || {}) }, deckK: {}, tapK: 1 };
-const SIM_VER = 17;   // 核融炸彈引信與到期順序
+const SIM_VER = 18;   // 所有牌組按實際受傷部位重播
 // v15：苦痛持續時間，當場舊刀需補算
 // v14：拿掉氣泡照王修正（死靈熊研究已經算進王的差別，偏差是網頁用現在帳號資料重算舊刀造成的），只重算有氣泡的刀；v13：腐蝕性氣泡持續 2→1.85 秒（326 刀：其他王打 1／2–3／4+ 部位 實際÷模擬 1.017／0.996／0.964 → 1.019／1.015／0.994，部位多不再高估），只重算有氣泡的刀；v12：腐蝕性氣泡照王修正（Klonk 1.14、Terro 1.12、Takedar 1.04），只重算有氣泡的刀；v11：雷霆之鞭只有配會擴散的苦痛卡（炎燒地獄、暴食蜂擁、毀了雨）才照能打的部位數算，腐蝕性氣泡持續 2 秒（多部位不再高估）；v10：雷霆之鞭沒帶苦痛卡時只照有苦痛的部位算觸發機率（基本 2%）；v9：出刀前盔甲記錄不準時照遊戲記錄（打在盔甲的傷害）修正；v8：三角支援苦痛、爆裂傷害都加（不用湊另一類卡）；v7：變質氣體＋內在真理的苦痛機率相乘（原本取最大）；v6：肆虐瘟疫擴散機率 50%（係數 0.786，拿掉氣體＋瘟疫＋漩渦整組修正）； v5：腐敗突擊照部位目前這一層缺血比例算（env.hpMax，存 ms）； v4：模擬照打之前每個部位剩的盔甲／肉體（一刀之內破甲、打成骨架）；v3：模擬器跟網頁同一版（sim/ 從 raid-sim/ 複製），存 by／t／cap，網頁直接套校正、不用再背景重算
 const LOCS = ['Head', 'ChestUpper', 'ArmUpperLeft', 'ArmUpperRight', 'HandLeft', 'HandRight', 'LegUpperLeft', 'LegUpperRight'];
@@ -20,7 +20,15 @@ const DECK_BAN = [['Haymaker', 'TotemFairySkill']];
 const LOCS8 = ['Head', 'ChestUpper', 'ArmUpperLeft', 'ArmUpperRight', 'HandLeft', 'HandRight', 'LegUpperLeft', 'LegUpperRight'];
 // v9 跟卡片無關：只重算盔甲記錄不準的刀（遊戲記錄打在盔甲的傷害比以為剩的盔甲還多）
 const armorMismatch = (r, a) => !!(r && Array.isArray(r.ha) && Array.isArray(a && a.parts) && a.parts.some(pp => pp && pp.layer === 'armor' && (Number(pp.damage) || 0) > (Number(r.ha[LOCS8.indexOf(pp.part)]) || 0) * 1e6 * 1.05 + 1e6));
-const VER_CARDS = { 5: ['DecayingAttack'], 6: ['PlagueAttack'], 7: ['InnerTruth'], 8: ['TriangleSupport'], 9: armorMismatch, 10: ['WhipOfLightning'], 11: ['WhipOfLightning', 'PowerBubble'], 12: ['PowerBubble'], 13: ['PowerBubble'], 14: ['PowerBubble'], 16: ['DecayingAttack'], 17: ['Fuse'] };
+// 包含收尾、彈射與擴散。破甲後打到肉體仍是同一部位，保留首次出現順序。
+function attackTargets(a) {
+  return [...new Set((a?.parts || []).filter(p => p?.damage > 0 && LOCS.includes(p.part)).map(p => p.part))];
+}
+function targetMismatch(r, a) {
+  const parts = attackTargets(a);
+  return parts.length > 0 && (r.tg?.length !== parts.length || parts.some((l,i) => l !== r.tg[i]));
+}
+const VER_CARDS = { 5: ['DecayingAttack'], 6: ['PlagueAttack'], 7: ['InnerTruth'], 8: ['TriangleSupport'], 9: armorMismatch, 10: ['WhipOfLightning'], 11: ['WhipOfLightning', 'PowerBubble'], 12: ['PowerBubble'], 13: ['PowerBubble'], 14: ['PowerBubble'], 16: ['DecayingAttack'], 17: ['Fuse'], 18: targetMismatch };
 function simFresh(r, a) {
   if (!r || !(r.v >= 4)) return false;
   if (r.v >= SIM_VER) return true;
@@ -82,16 +90,6 @@ function createSimExp(deps) {
     return out;
   }
 
-  // 從攻擊紀錄推回點擊的部位：受到傷害 ≥ 最大部位 25% 的部位；有防空高砲只算盔甲（彈射到的不是點擊目標）
-  function inferTargets(a, board) {
-    const ps = (a.parts || []).filter(p => p.damage > 0 && LOCS.includes(p.part));
-    if (!ps.length) return [];
-    const mx = Math.max(...ps.map(p => p.damage));
-    let t = ps.filter(p => p.damage >= 0.25 * mx);
-    if (a.cards.some(c => c.name === 'FlakShot')) { const ar = t.filter(p => board[p.part] && board[p.part].layer === 'armor'); if (ar.length) t = ar; }
-    return [...new Set(t.map(p => p.part))];
-  }
-
   // env：{ board, curse, buff, morale, extraSec }；a：攻擊紀錄；ctxUsed：這一輪他之前用過的卡
   async function compute(a, env, sessionAttacks) {
     const cd = getClanData();
@@ -117,7 +115,7 @@ function createSimExp(deps) {
     const baseOpt = (deck) => { const drums = deck.some(d => d[0] === 'BattleDrums'); return { deck, board: env.board, taps: (drums ? 400 : 600) + env.extraSec * 20, dur: (drums ? 20 : 30) + env.extraSec, tau, mirror, curse: env.curse, buff: env.buff, necro, hp: env.hpAB || undefined, hpMax: env.hpMax, miss }; };   // hp：打之前每個部位剩的盔甲、肉體（一刀之內破甲、打成骨架照實際算）
     // 打法：實際牌組、實際等級、實際打的部位
     const deckAct = a.cards.map(c => [c.name, Number(c.level) || 0]);
-    const tgAct = inferTargets(a, env.board);
+    const tgAct = attackTargets(a);
     // 跟網頁推薦、牌組頁的精算一樣：100 次、種子 1000～1099（simMean 種子＝seed×1000＋r＋1，seed 0.999 → 1000 起），同樣條件算出一樣的應打
     const sm = tgAct.length ? RaidSim.simMean({ ...baseOpt(deckAct), targets: tgAct, seed: 0.999 }, 100, P) : null;
     let exp = sm ? sm.total : null;
@@ -134,7 +132,8 @@ function createSimExp(deps) {
     const h = env.hp ? LOCS.map(l => toM((Number(env.hp[l]) || 0) / 1e6)) : null;   // 每個部位剩多少血（百萬），網頁算配卡用
     const ha = env.hpAB ? LOCS.map(l => toM((Number((env.hpAB[l] || [])[0]) || 0) / 1e6)) : null;   // 其中盔甲剩多少（百萬）：網頁算配卡時照剩的盔甲模擬（一刀之內破甲）
     const ms = miss ? LOCS.map(l => miss[l] || null) : null;   // 每個部位 [盔甲缺血比例, 肉體缺血比例]：網頁重算這一刀（配卡、範圍）時腐敗突擊用同一組
-    if (!deps.withBest) return { exp: exp ? Math.round(exp) : null, t: tTap, by, cap, tg: tgAct, b, u, c, h, ha, ms, v: SIM_VER };   // v2：模擬器含瘟疫＋無效、電擊＋沙、整組修正（網頁看到 v2 就不再補修正）   // 配卡太花 CPU（一刀約 4,000 次模擬），伺服器只算打法；配卡在網頁展開玩家時才算
+    const replay = { exp: exp ? Math.round(exp) : null, t: tTap, by, cap, tg: tgAct, b, u, c, h, ha, ms, v: SIM_VER };   // v2：模擬器含瘟疫＋無效、電擊＋沙、整組修正（網頁看到 v2 就不再補修正）   // 配卡太花 CPU（一刀約 4,000 次模擬），伺服器只算打法；配卡在網頁展開玩家時才算
+    if (!deps.withBest) return replay;
     // 配卡：他能用的牌組（這一輪之前用過的卡不能用）
     const season = seasonBonus(sessionAttacks, byCode);
     const lv = {}; (p.cards || []).forEach(c => { const l = baseLevel(p, c.skill_name); if (l > 0) lv[c.skill_name] = l + (season[c.skill_name] || 0); });
@@ -164,7 +163,7 @@ function createSimExp(deps) {
       if (!top || r > top.r) top = { r, cards: s.cards, tg: s.tg };
       await yieldLoop();
     }
-    return { exp: exp ? Math.round(exp) : null, best: top ? Math.round(top.r) : null, bestCards: top ? top.cards : null, bestTg: top ? top.tg : null };
+    return { ...replay, best: top ? Math.round(top.r) : null, bestCards: top ? top.cards : null, bestTg: top ? top.tg : null };
   }
 
   async function worker() {
@@ -231,4 +230,4 @@ function createSimExp(deps) {
     status: () => ({ ready, queue: queue.length, busy, done: results.size, ver: SIM_VER, commit: String(process.env.RENDER_GIT_COMMIT || '').slice(0, 7) }),   // ver／commit：從外面確認 Render 有沒有部署到新版
   };
 }
-module.exports = { createSimExp, missOf };
+module.exports = { createSimExp, missOf, attackTargets, simFresh };

@@ -43,7 +43,7 @@
         document.documentElement.style.setProperty('background-color', '#16120f', 'important');
         add(document.body);
         if (obs) return;
-        obs = new MutationObserver(ms => { if (writing) return; ms.forEach(m => { if (m.type === 'childList') m.addedNodes.forEach(n => add(n)); else if (m.type === 'attributes' && m.target.nodeType === 1) { if (justWrote.has(m.target)) { justWrote.delete(m.target); return; } queue.push(m.target); if (!sched) { sched = true; setTimeout(flush, 0); } } }); });
+        obs = new MutationObserver(ms => { if (writing) return; ms.forEach(m => { if (m.type === 'childList') m.addedNodes.forEach(n => add(n)); else if (m.type === 'attributes' && m.target.nodeType === 1) { if (justWrote.has(m.target)) { justWrote.delete(m.target); return; } queue.push(m.target); } }); if (queue.length) flush(); });   // 在瀏覽器畫出來之前就換好色，不然重畫的卡片會先閃一下淺色
         obs.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['style', 'class'] });
     }
     function stop() {

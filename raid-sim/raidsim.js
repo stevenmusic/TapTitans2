@@ -242,7 +242,8 @@ function simRawAttack(opt, P, batch) {
     const s = SK[id];
     let dur = s.dur;
     if (id === 'PowerBubble' && P.bubbleDur) dur = P.bubbleDur;   // 腐蝕性氣泡實際持續時間比卡片數值短（攻擊紀錄：打 1 個部位 實際÷模擬 1.11、5 個以上 0.82；改 2 秒後各部位數都在 ±2%；326 刀再細調成 1.85 秒，其他王打 4 個以上部位不再高估約 4%）
-    // 核融炸彈用卡片的引信秒數。M-1 重播推定場次苦痛加成只延長持續效果。
+    // 核融炸彈：引信照卡片秒數引爆，場次苦痛持續時間只加大「每秒傷害加成」的秒數（引爆時算）。
+    // M-1（+50%）14 刀：卡片實際÷模擬 1.20→0.96，其他場次 0.92～0.94；引信也延長則變 1.46，不採用。
     if (id !== 'Fuse' && buff.affDuration) dur *= 1 + buff.affDuration;
     // 時間之沙（卡片說明：其他苦痛持續時間 +100%）：有時間之沙在的時候（P.sandsGlobal：任何部位），新套上的苦痛持續時間加倍，電擊也算；P.sandsNoExt：不回頭延長已經在的苦痛
     // （M-44、M-46 帶沙 169 刀：整體誤差 0.217→0.073，電擊單打／多部位都 1.0，原本電擊＋沙漏的補丁拿掉）
@@ -409,7 +410,7 @@ function simRawAttack(opt, P, batch) {
       if (!x || x.end > t + 1e-9) continue;
       bombs.length = 0;
       const other = P.fuseStack ? Object.keys(stacks[l]).filter(c => c !== 'Fuse').reduce((n, c) => n + liveCount(l, c, t), 0) : 0;
-      out.by.Fuse += hit(l, P.aff * (P.k.Fuse || 1) * A('Fuse', effLv('Fuse', t, l)) * opt.tau * (1 + 0.5 * (x.end - x.start)) * (1 + (P.fuseStack || 0) * other) * mult('aff', l, t, 'Fuse'));
+      out.by.Fuse += hit(l, P.aff * (P.k.Fuse || 1) * A('Fuse', effLv('Fuse', t, l)) * opt.tau * (1 + 0.5 * (x.end - x.start) * (1 + (buff.affDuration || 0))) * (1 + (P.fuseStack || 0) * other) * mult('aff', l, t, 'Fuse'));
     }
     const target = pickReplay ? pickReplay(i) : targets[i % targets.length];
     if (!target) break;

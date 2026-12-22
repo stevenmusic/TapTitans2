@@ -14,8 +14,10 @@ for (const sim of [client, relay]) {
     const delay = original.Fuse.dur;
     const one = run(delay,0);
     assert.ok(one > 0);
-    assert.equal(run(delay,0.5),one);
-    assert.equal(run(delay,0.5,3),2*one);
+    // 苦痛持續時間不延長引信，只加大引爆時的每秒傷害加成（0.5／秒）
+    const boosted = one * (1 + 0.5*delay*1.5) / (1 + 0.5*delay);
+    assert.ok(Math.abs(run(delay,0.5)-boosted) < 1e-6*one);
+    assert.ok(Math.abs(run(delay,0.5,3)-2*boosted) < 1e-6*one);
     assert.equal(run(delay*0.75,0.5,3),0); // 提前刷新，尚未到期
   } finally { sim.init(original); }
 }

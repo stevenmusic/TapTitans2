@@ -71,7 +71,7 @@ const srv = http.createServer((req, res) => {
         if (cached) sessionAttacksCache.set(sa, cached);
       }
       if (c) { const saveS = raidSupCal, saveP = raidPairCal, saveD = raidDeckCal, saveC = raidCardCal, saveT = raidTapCal; raidSupCal = c.sup || {}; raidPairCal = c.pair || {}; raidDeckCal = c.deck; raidCardCal = c.card; raidTapCal = c.tap;
-        const ev = (usePl) => test.map(a => { const sx = raidSimExpMap.get(raidSimExpKey(a)); if (!sx || !sx.by) return null; const who = a.playerCode || a.player, pl = usePl && c.player ? c.player : { tap: {}, card: {} }, pt = pl.tap[who] || 1, pc = pl.card[who] || {}; const base = (sx.t || 0) * c.tap * pt + Object.entries(sx.by).reduce((t, [k, x]) => t + x * (c.card[k] || 1) * (pc[k] || 1), 0); return a.totalDamage / (base * raidDeckFactorOf(a.cards, sx.tg ? sx.tg.length : 1) * ((c.ptau && c.ptau[who]) || 1)); }).filter(Boolean).sort((x, y) => x - y);
+        const ev = (usePl) => test.map(a => { const sx = raidSimExpMap.get(raidSimExpKey(a)); if (!sx || !sx.by) return null; const who = a.playerCode || a.player, pl = usePl && c.player ? c.player : { tap: {}, card: {} }, pt = pl.tap[who] || 1, pc = pl.card[who] || {}; const base = (sx.t || 0) * c.tap * pt + Object.entries(sx.by).reduce((t, [k, x]) => t + x * (c.card[k] || 1) * (pc[k] || 1), 0); return a.totalDamage / (base * raidDeckFactorOf(a.cards, raidClickCount(a, sx)) * ((c.ptau && c.ptau[who]) || 1)); }).filter(Boolean).sort((x, y) => x - y);
         const rs = ev(true), rs0 = ev(false);
         raidSupCal = saveS; raidPairCal = saveP; raidDeckCal = saveD; raidCardCal = saveC; raidTapCal = saveT;
         const med = (x) => x[x.length >> 1], err = rs.map(v => Math.abs(v - 1)).sort((x, y) => x - y);

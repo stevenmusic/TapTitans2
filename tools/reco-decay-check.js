@@ -45,7 +45,7 @@ const path = require('node:path');
           pt.body = pt.bodyMax * ratio;
         }
         const env = await raidSimEnv(), me = raidSimPlayerNow(raidClanData.byCode.get('test'),env);
-        const [row] = await raidPeakReserves(P,env,me,order,[{cards:deck}]);
+        const [row] = await raidPeakReserves(P,env,me,order,[{cards:deck}],true);   // true＝精算（網頁最後採用的那一次），預設是粗篩
         for (const k of order.slice(0,row.peakCount)) raidState.parts[k].armor = 0;
         const actual = await raidSimEnv();
         const plan = deckDamagePlans(actual,deck).plans.find(p=>p.tg.join()===row.tg.join());

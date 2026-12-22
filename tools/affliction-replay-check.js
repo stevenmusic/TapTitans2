@@ -19,6 +19,6 @@ for (const name of ['Shadow','DecayingAttack']) {
   const log={cards:a.deck.map(([name])=>({name})),parts:a.replayParts};
   assert.equal(simFresh({v:19,tg:targets},log),false);
   assert.equal(simFresh({v:20,tg:targets},log),true);
-  assert.equal(simFresh({v:19,tg:targets},{...log,cards:[{name:'Fuse'}]}),true);
+  assert.equal(simFresh({v:19,tg:targets},{...log,cards:[{name:'Haymaker'}]}),true);
 }
 console.log('Replay scaling, cache version and relay parity passed');

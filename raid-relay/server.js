@@ -2799,8 +2799,33 @@ app.get('/attack-sim', safeRoute(async (req, res) => {
 app.get('/deck-list', async (req, res) => { try { res.json({ decks: await simExp.getDeckList() }); } catch (e) { res.status(500).json({ error: '讀取失敗' }); } });
 // 補算這一場：等開場快照（門票、加成、禁打）和官方帳號資料都到了，用 seed＋攻擊順序還原部位狀態
 let lastSnapshotBackfill = null;
+// 突襲中部署新版模擬器時，上一場改到的刀也補算一次（用上一場自己的開場快照，不動監聽狀態）。
+let previousBackfillDone = false;
+async function simExpBackfillPrevious() {
+  try {
+    if (previousBackfillDone || !watcherCurrentRaidStartedAt || !clanDataLatest) return;
+    await dbReady;
+    const last = cacheAllAttacksSorted().filter(a => a.raidStartedAt && a.raidStartedAt < watcherCurrentRaidStartedAt).at(-1);
+    if (!last) return;
+    const start = last.raidStartedAt;
+    const snap = await db.execute({ sql: 'SELECT data FROM raid_snapshots WHERE started_at = ?', args: [start] });
+    const payload = JSON.parse(snap.rows[0]?.data || 'null'), saved = payload?.raid, morale = Number(payload?.morale?.bonus_amount);
+    previousBackfillDone = true;
+    if (payload?.raid_started_at !== start || !saved?.level || !(morale > 0) || !Array.isArray(saved.area_buffs) ||
+        !Array.isArray(saved.titans) || !Array.isArray(payload.titan_target) || Number(saved.level) !== Number(last.raidLevelTier)) return;
+    const at = start.replace('Z', '').slice(0, 19);
+    const r = await db.execute({ sql: 'SELECT data FROM raid_seed WHERE valid_from <= ? AND (expire_at IS NULL OR expire_at >= ?) ORDER BY id DESC LIMIT 1', args: [at, at] });
+    const raid = r.rows.length && (JSON.parse(r.rows[0].data).raids || []).find(x => x.t === 9999 && x.l === Number(saved.level));
+    if (!raid) return;
+    const names = Object.fromEntries(saved.titans.map(t => [t.enemy_id, t.enemy_name])), bans = {};
+    payload.titan_target.forEach(t => { const n = names[t.enemy_id]; if (n && Array.isArray(t.state)) bans[n] = t.state.filter(x => String(x.state) === '1').map(x => x.id); });
+    const n = await simExp.backfill(start, raid, bans, simEnvBuffs(saved.area_buffs, morale));
+    if (n) console.log(`[simexp] 補算上一場 ${n} 刀（背景排隊）`);
+  } catch (e) { console.error('[simexp] 補算上一場失敗:', e && e.message ? e.message : e); }
+}
 async function simExpBackfill() {
   try {
+    await simExpBackfillPrevious();
     await dbReady;
     const live = !!watcherCurrentRaidStartedAt;
     if (!clanDataLatest || (live && (!watcherCurrentRaidLevel || !watcherMorale))) {

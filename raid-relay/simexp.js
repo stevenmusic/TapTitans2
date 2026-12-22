@@ -7,7 +7,7 @@ const RaidSim = require('./sim/raidsim');
 const CAL = require('./sim/calibration.json');
 // 跟網頁攻擊紀錄重算同一套：卡片係數用 calibration.json，整組修正（deckK）、點擊校正不在這裡乘——網頁拿每張卡的傷害（by）套最新的滾動校正
 const P = { ...RaidSim.P0, ...CAL, k: { ...(CAL.k || {}) }, deckK: {}, tapK: 1 };
-const SIM_VER = 20;   // 所有牌組按實際受傷部位重播
+const SIM_VER = 21;   // v21：防空高砲彈射到的肉體不算點擊部位；核融炸彈的每秒加成吃苦痛持續時間。v20：所有牌組按實際受傷部位重播
 // v15：苦痛持續時間，當場舊刀需補算
 // v14：拿掉氣泡照王修正（死靈熊研究已經算進王的差別，偏差是網頁用現在帳號資料重算舊刀造成的），只重算有氣泡的刀；v13：腐蝕性氣泡持續 2→1.85 秒（326 刀：其他王打 1／2–3／4+ 部位 實際÷模擬 1.017／0.996／0.964 → 1.019／1.015／0.994，部位多不再高估），只重算有氣泡的刀；v12：腐蝕性氣泡照王修正（Klonk 1.14、Terro 1.12、Takedar 1.04），只重算有氣泡的刀；v11：雷霆之鞭只有配會擴散的苦痛卡（炎燒地獄、暴食蜂擁、毀了雨）才照能打的部位數算，腐蝕性氣泡持續 2 秒（多部位不再高估）；v10：雷霆之鞭沒帶苦痛卡時只照有苦痛的部位算觸發機率（基本 2%）；v9：出刀前盔甲記錄不準時照遊戲記錄（打在盔甲的傷害）修正；v8：三角支援苦痛、爆裂傷害都加（不用湊另一類卡）；v7：變質氣體＋內在真理的苦痛機率相乘（原本取最大）；v6：肆虐瘟疫擴散機率 50%（係數 0.786，拿掉氣體＋瘟疫＋漩渦整組修正）； v5：腐敗突擊照部位目前這一層缺血比例算（env.hpMax，存 ms）； v4：模擬照打之前每個部位剩的盔甲／肉體（一刀之內破甲、打成骨架）；v3：模擬器跟網頁同一版（sim/ 從 raid-sim/ 複製），存 by／t／cap，網頁直接套校正、不用再背景重算
 const LOCS = ['Head', 'ChestUpper', 'ArmUpperLeft', 'ArmUpperRight', 'HandLeft', 'HandRight', 'LegUpperLeft', 'LegUpperRight'];
@@ -20,15 +20,25 @@ const DECK_BAN = [['Haymaker', 'TotemFairySkill']];
 const LOCS8 = ['Head', 'ChestUpper', 'ArmUpperLeft', 'ArmUpperRight', 'HandLeft', 'HandRight', 'LegUpperLeft', 'LegUpperRight'];
 // v9 跟卡片無關：只重算盔甲記錄不準的刀（遊戲記錄打在盔甲的傷害比以為剩的盔甲還多）
 const armorMismatch = (r, a) => !!(r && Array.isArray(r.ha) && Array.isArray(a && a.parts) && a.parts.some(pp => pp && pp.layer === 'armor' && (Number(pp.damage) || 0) > (Number(r.ha[LOCS8.indexOf(pp.part)]) || 0) * 1e6 * 1.05 + 1e6));
-// 包含收尾、彈射與擴散。破甲後打到肉體仍是同一部位，保留首次出現順序。
+// 有受傷的全部部位（含彈射與擴散）。破甲後打到肉體仍是同一部位，保留首次出現順序。
+function hitParts(a, layer) {
+  return [...new Set((a?.parts || []).filter(p => p?.damage > 0 && LOCS.includes(p.part) && (!layer || p.layer === layer)).map(p => p.part))];
+}
+// 點擊的部位。防空高砲打盔甲會彈射到肉體部位，那些部位不是點擊目標（當成點擊會讓彈射變少，應打低估約 26%）。
 function attackTargets(a) {
-  return [...new Set((a?.parts || []).filter(p => p?.damage > 0 && LOCS.includes(p.part)).map(p => p.part))];
+  // 肉體部位的最高傷害超過盔甲 2 倍：玩家真的在點肉體，盔甲只是零星打到，照全部受傷部位算。
+  const armor = a?.cards?.some(c => c?.name === 'FlakShot') ? hitParts(a, 'armor') : [];
+  if (!armor.length) return hitParts(a);
+  const dmg = l => a.parts.reduce((n, p) => n + (p?.part === l && p.damage > 0 ? p.damage : 0), 0);
+  const top = Math.max(...armor.map(dmg));
+  return hitParts(a).some(l => !armor.includes(l) && dmg(l) > 2 * top) ? hitParts(a) : armor;
 }
 function targetMismatch(r, a) {
   const parts = attackTargets(a);
   return parts.length > 0 && (r.tg?.length !== parts.length || parts.some((l,i) => l !== r.tg[i]));
 }
-const VER_CARDS = { 5: ['DecayingAttack'], 6: ['PlagueAttack'], 7: ['InnerTruth'], 8: ['TriangleSupport'], 9: armorMismatch, 10: ['WhipOfLightning'], 11: ['WhipOfLightning', 'PowerBubble'], 12: ['PowerBubble'], 13: ['PowerBubble'], 14: ['PowerBubble'], 16: ['DecayingAttack'], 17: ['Fuse'], 18: targetMismatch, 19: (_, a) => attackTargets(a).length > 1, 20: (_, a) => attackTargets(a).length > 1 && a.cards?.filter(c => c.name === 'Shadow' || c.name === 'DecayingAttack').length === 1 };
+const VER_CARDS = { 5: ['DecayingAttack'], 6: ['PlagueAttack'], 7: ['InnerTruth'], 8: ['TriangleSupport'], 9: armorMismatch, 10: ['WhipOfLightning'], 11: ['WhipOfLightning', 'PowerBubble'], 12: ['PowerBubble'], 13: ['PowerBubble'], 14: ['PowerBubble'], 16: ['DecayingAttack'], 17: ['Fuse'], 18: targetMismatch, 19: (_, a) => attackTargets(a).length > 1, 20: (_, a) => attackTargets(a).length > 1 && a.cards?.filter(c => c.name === 'Shadow' || c.name === 'DecayingAttack').length === 1,
+  21: (r, a) => a.cards?.some(c => c.name === 'Fuse') || (a.cards?.some(c => c.name === 'FlakShot') && targetMismatch(r, a)) };
 function simFresh(r, a) {
   if (!r || !(r.v >= 4)) return false;
   if (r.v >= SIM_VER) return true;
@@ -121,7 +131,7 @@ function createSimExp(deps) {
     let exp = sm ? sm.total : null;
     // 打的部位剩下的血比期望還少：打完部位就破了，多的打不出來（期望不能超過目標部位剩下的血）
     const hpOf = (tg) => env.hp ? tg.reduce((x, l) => x + (Number(env.hp[l]) || 0), 0) : Infinity;
-    const cap = env.hp && tgAct.length ? Math.round(Math.max(hpOf(tgAct), a.totalDamage)) : null;
+    const cap = env.hp && tgAct.length ? Math.round(Math.max(hpOf(hitParts(a)), a.totalDamage)) : null;
     if (exp != null && cap != null) exp = Math.min(exp, cap);
     const by = sm ? Object.fromEntries(Object.entries(sm.by || {}).filter(([, x]) => x > 0).map(([c, x]) => [c, Math.round(x)])) : null, tTap = sm ? Math.round(sm.tap) : null;
     // b：打之前的部位狀態（8 個部位各一個字母：A 盔甲、a 詛咒甲、B 肉體、S 骨架、X 禁打、x 禁打的詛咒甲），c：詛咒；網頁算「配卡」用

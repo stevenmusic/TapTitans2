@@ -60,6 +60,10 @@ const assert = require('node:assert/strict');
       if (!tag || !tag.textContent.includes(expectedTarget) || box.querySelectorAll('.raid-recent-part').length !== 1)
         throw Error('target mismatch: ' + box.textContent);
       if (deckTargetLabel(['Head', 'ChestUpper', 'ArmUpperLeft']) !== '3部位') throw Error('incorrect target count');
+      for (const [tg, all, want] of [[['Head'],true,'頭'],[['ChestUpper','Head'],true,'頭肚'],[['HandLeft','ArmUpperLeft'],false,'左肩手'],[['LegUpperRight','LegUpperLeft'],false,'雙腳'],[['Head','ChestUpper','ArmUpperLeft'],true,'全部位']])
+        if (deckTargetLabel(tg, all) !== want) throw Error('label ' + want + ' / ' + deckTargetLabel(tg, all));
+      const layers = { Head:{layer:'body'}, ChestUpper:{layer:'armor'}, HandLeft:{layer:'banned'}, LegUpperLeft:{layer:'skeleton'} };
+      if (!deckTargetAll(['Head','ChestUpper'], layers) || deckTargetAll(['Head'], layers)) throw Error('all targets');
       if (!box.textContent.includes('應打 633.6M')) throw Error('reserved damage');
       if (box.textContent.includes('推薦合計')) throw Error('unexpected total');
       // 單組最高的牌會同時撞兩組。最佳必須一起比較，且預留傷害不受當下剩血截斷。
@@ -121,7 +125,7 @@ const assert = require('node:assert/strict');
         if (!counts.has(i)) throw Error('missing count ' + i);
       if (deckSimRes.info.buff.affDuration !== 0.5) throw Error('missing duration bonus');
       results.push({ expected: '應打 ' + formatNumAlwaysM(deckSimRes.avg), shown: box.querySelector(".rl-reco-dmg").textContent.match(/應打 [^(]+/)[0] });
-      if (!box.querySelector('.rl-current-target').textContent.includes(deckTargetLabel(best.tg))) throw Error('automatic target mismatch');
+      if (!box.querySelector('.rl-current-target').textContent.includes(deckTargetLabel(best.tg, deckTargetAll(best.tg, env.board)))) throw Error('automatic target mismatch');
       // 強制第一刀打完頭，第二刀原本的頭肚打法必須改成只打肚。
       raidBannedParts = Object.keys(raidState.parts).filter(k => !['Head','ChestUpper'].includes(k));
       Object.assign(raidState.parts.Head, { armor: 0, body: 1 });
@@ -134,7 +138,7 @@ const assert = require('node:assert/strict');
         await raidSimFillRecoDamage('Test', box);
       } finally { raidJointTargets = original; }
       const second = box.querySelector('[data-i="1"]');
-      if (!second.textContent.includes(raidPartLabel('ChestUpper')) || second.textContent.includes('2部位')) throw Error('depleted target ' + box.textContent);
+      if (!second.textContent.includes(raidPartLabel('ChestUpper')) || second.textContent.includes('頭肚')) throw Error('depleted target ' + box.textContent);
       const later = await raidSimEnv();
       later.board.Head = {layer:'skeleton', cursed:false};
       later.hpSim.Head = [0,0];

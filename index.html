@@ -7339,7 +7339,7 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_HTML_VER = '153c';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
+        const RAID_RECO_HTML_VER = '153d';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
         const RAID_RECO_VER = 153;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
@@ -13219,7 +13219,7 @@
             split.pool = pool; split.poolUsed = used; split.poolP = P; split.poolMe = me;
             split.items = items;
             const pick = await raidSimNextDeplete(P, E, me, await raidSimPickPool(P, E, me, pool.filter(o => o.avg > 0), k), items, pool.filter(o => o.avg > 0), used);   // 從全部候選挑（只用精算過的前幾名會共用同幾張強卡，湊不滿 k 組）
-            return pick.map(o => ({ cards: byPartOrderCards(o.cards), rawCards: o.cards, targets: (o.tg || []).map(x => ({ part: x, layer: (o.msLater && o.msMode === 'body') || o.voidLater ? 'body' : E.board[x].layer === 'armor' ? 'armor' : 'body', cursed: !((o.msLater && o.msMode === 'body') || o.voidLater) && !!E.board[x].cursed })), allParts: false, simDmg: o, nextBoss: split.name, nbEta: split.eta, nbWait: o.voidLater ? `瘋狂無效・${o.voidN || 6} 肉體再打` : o.flakLater ? '1 個肉體再打' : o.msLater ? (o.msMode === 'body' ? raidPartLabel((o.tg || [])[0] || '') + '破甲再打' : '5 肉體再打盔甲') : '' }));
+            return pick.map(o => ({ cards: byPartOrderCards(o.cards), rawCards: o.cards, targets: (o.tg || []).map(x => ({ part: x, layer: (o.msLater && o.msMode === 'body') || o.voidLater ? 'body' : E.board[x].layer === 'armor' ? 'armor' : 'body', cursed: !((o.msLater && o.msMode === 'body') || o.voidLater) && !!E.board[x].cursed })), allParts: (o.tg || []).length >= 2 && deckTargetAll(o.tg, E.board), simDmg: o, nextBoss: split.name, nbEta: split.eta, nbWait: o.voidLater ? `瘋狂無效・${o.voidN || 6} 肉體再打` : o.flakLater ? '1 個肉體再打' : o.msLater ? (o.msMode === 'body' ? raidPartLabel((o.tg || [])[0] || '') + '破甲再打' : '5 肉體再打盔甲') : '' }));
         }
         // 同一個人、同樣的盤面（各部位層別）、同樣用過的卡和等級：晨星組、全部組合算過就直接用（盤面小變化、別人出刀不重算）
         const raidSimMemo = new Map();
@@ -14967,9 +14967,17 @@
             if (hit && hit.player_code !== deckSimPlayer) { deckSimPlayer = hit.player_code; deckSimRes = null; renderDeckSim(true).then(() => { if (deckSimSel().length === 3) deckSimRun(); }); }
         }
         // 推薦與牌組頁共用當前盤面、可攻擊部位及傷害上限。
-        function deckTargetLabel(tg) {
-            return tg.length === 1 ? raidPartLabel(tg[0]) : tg.length + '部位';
+        /* 1 個寫名稱；2 個連在一起寫（一起打的一定相連：頭肚、肚左肩、左肩手、左手腳、雙腳）；3 個以上寫「N部位」，打到當時所有能打的就寫「全部位」 */
+        function deckTargetLabel(tg, all = false) {
+            if (tg.length === 1) return raidPartLabel(tg[0]);
+            if (tg.length > 2) return all ? t('raidAllParts') : tg.length + '部位';
+            const pair = RAID_PARTS.map(p => p.key).filter(k => tg.includes(k)), [a, b] = pair.map(raidPartLabel);
+            if (currentLang === 'en') return a + '+' + b;
+            if (pair[0] === 'LegUpperLeft' && pair[1] === 'LegUpperRight') return '雙腳';
+            return a.length === 2 && a[0] === b[0] ? a + b.slice(1) : a + b;   // 同一邊只寫一次左右
         }
+        // tg 是不是這個盤面所有還能打的部位（禁打、骨架不算）
+        function deckTargetAll(tg, board) { return Object.keys(board || {}).filter(k => ['armor', 'body'].includes(board[k].layer)).every(k => tg.includes(k)); }
         function deckDamagePlans(env, cards3, target = '') {
             const scene = {}; Object.keys(env.board).forEach(k => { const b = env.board[k]; scene[k] = b.layer === 'armor' ? (b.cursed ? 'cursed' : 'armor') : b.layer; });
             // 牌組頁：只保留卡片的部位限制（例如錘子只打頭、肚）；推薦用的條件（詛咒甲只給撼地破甲／毀了雨、帶刺的晨星）不套
@@ -15040,7 +15048,7 @@
                 : !r ? '' : r.none ? '<div style="text-align:center; font-size:13px; color:#5a4a3a;">這一場還沒算好（後台算好就會出現）</div>' : r.busy ? '<div style="text-align:center; font-size:13px; color:#5a4a3a;">計算中…</div>'
                 : r.err ? `<div style="text-align:center; font-size:13px; line-height:1.6; color:#c0392b; white-space:pre-line;">${escapeHtml(r.err)}</div>`
                 : `<div style="padding:8px 10px; background:#eef6ee; border-radius:10px;">
-                    <div style="text-align:center; font-size:12px; color:#4a3728;">${escapeHtml(r.boss)}・打 ${escapeHtml(deckTargetLabel(r.tg))}${r.tg.length > 1 ? '（' + r.tg.map(k => escapeHtml(raidPartLabel(k))).join('、') + '）' : ''}${r.mirror ? '・鏡子力 +35%' : ''}</div>
+                    <div style="text-align:center; font-size:12px; color:#4a3728;">${escapeHtml(r.boss)}・打 ${escapeHtml(deckTargetLabel(r.tg, deckTargetAll(r.tg, env.board)))}${r.tg.length > 2 ? '（' + r.tg.map(k => escapeHtml(raidPartLabel(k))).join('、') + '）' : ''}${r.mirror ? '・鏡子力 +35%' : ''}</div>
                     <div style="text-align:center; font-size:22px; font-weight:900; color:#2e7d32;">應打 ${formatNumAlwaysM(r.avg)}</div>
                     <div style="text-align:center; font-size:12px; color:#5a4a3a;">八成的刀落在 ${formatNumAlwaysM(r.lo)}～${formatNumAlwaysM(r.hi)}${r.info.cap ? '｜打到部位沒血為止' : ''}</div>
                     <div style="text-align:center; font-size:12px; color:#5a4a3a;">用這場實際等級模擬</div>
@@ -15719,7 +15727,7 @@
                     const targets = tg.map(part => saved.find(t => t.part === part) || {
                         part, layer: row.flakLater || (row.msLater && row.msMode === 'armor') ? 'armor' : 'body'
                     });
-                    const badge = targets.length ? byPartRecoTagHtml({ targets, game: true, partLabel: escapeHtml(deckTargetLabel(targets.map(t => t.part))) }) : '';
+                    const badge = targets.length ? byPartRecoTagHtml({ targets, game: true, partLabel: escapeHtml(deckTargetLabel(targets.map(t => t.part), !!row.allParts)) }) : '';
                     const note = '<div class="rl-current-target" style="font-size:12px;color:#4a3728;margin-bottom:2px;">' + badge + '</div>';
                     el.innerHTML = note + (res && Number.isFinite(res.avg) && res.avg > 0
                         ? '應打 ' + formatNumAlwaysM(res.avg) + (Number.isFinite(res.lo) && Number.isFinite(res.hi) ? '<span style="display:block;font-weight:600;color:#8a7a6a;font-size:12px;white-space:nowrap;">(' + formatNumAlwaysM(res.lo) + '～' + formatNumAlwaysM(res.hi) + ')</span>' : '')
@@ -15769,7 +15777,7 @@
                 }
                 const el = staged.get(i);
                 if (!(res?.avg > 0)) { el.textContent = '前組已打完，請重算'; continue; }
-                const targets = res.tg.map(part => ({ part, ...after.board[part] }));
+                const targets = res.tg.map(part => ({ part, ...after.board[part] })), all = deckTargetAll(res.tg, after.board);   // 先看打之前的盤面，下面會扣血
                 let remaining = res.avg;
                 res.tg.slice().sort((a,b) => after.hp[a] - after.hp[b]).forEach((k,n) => {
                     const d = Math.min(after.hp[k], remaining / (res.tg.length - n));
@@ -15783,7 +15791,7 @@
                     const miss = raidMissOf([k], () => armor, () => body, () => [pt.armorMax, pt.bodyMax]);
                     if (miss) after.miss[k] = miss[k];
                 });
-                const badge = byPartRecoTagHtml({ targets, game: true, partLabel: escapeHtml(deckTargetLabel(res.tg)) });
+                const badge = byPartRecoTagHtml({ targets, game: true, partLabel: escapeHtml(deckTargetLabel(res.tg, all)) });
                 const note = `<div class="rl-current-target" style="font-size:12px;color:#4a3728;margin-bottom:2px;">${badge}</div>`;
                 el.innerHTML = note + `應打 ${formatNumAlwaysM(res.avg)}` + (isFinite(res.lo) && isFinite(res.hi) ? `<span style="display:block; font-weight:600; color:#8a7a6a; font-size:12px; white-space:nowrap; margin:0 -8px; letter-spacing:-0.3px; text-align:center;">(${formatNumAlwaysM(res.lo)}～${formatNumAlwaysM(res.hi)})</span>` : '');   // 範圍算不出來（還沒精算）就只顯示應打
             }

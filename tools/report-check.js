@@ -28,6 +28,7 @@ const path = require('node:path');
           if(cols.length!==2 || cols[0].rows.length!==26 || cols[1].rows.length!==n-23) throw Error('two-column split');
           for (const [i,col] of [...cols].entries()) {
             const cell = col.rows[1].cells[0];
+            if (getComputedStyle(cell).fontWeight !== '400') throw Error('report text too bold');
             if (cell.offsetWidth !== [205,172][i] || cell.offsetHeight !== 33) throw Error('M-56 layout');
             if (parseFloat(getComputedStyle(cell).fontSize) !== 16.5) throw Error('text shrank');
           }

@@ -7317,7 +7317,7 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_VER = 144;
+        const RAID_RECO_VER = 146;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -12976,7 +12976,7 @@
                 const hp = hitParts(cards), plans = []; env.plans.forEach(pl => { const tg = pl.tg.filter(x => hp.includes(x)); if (tg.length && !plans.some(y => y.tg.join() === tg.join())) plans.push({ tg, label: pl.label }); });
                 const pl2 = raidSimPlansFor(cards, env.board, plans); if (pl2.length) items.push({ cards, plans: pl2 }); }
             if (!items.length) return null;
-            const pool = (await raidSpecialPool(VOID,r,info.specialWarm ? {...P,fg:false,lowPri:true,bg:true}:P,env,me,items,progress,Math.max(k,12),used)).filter(o => o.final).sort((a, b) => b.avg - a.avg);
+            const pool = (await raidSpecialPool(VOID,r,info.specialWarm ? {...P,fg:false,lowPri:true,bg:true}:P,env,me,raidSpecialPairs(items,own,usesM),progress,Math.max(k,12),used)).filter(o => o.final).sort((a, b) => b.avg - a.avg);
             if (!info.specialWarm) raidSpecialWarm(r,info,null,VOID);
             return pool.slice(0, k).map(o => o.cards);
         }
@@ -13153,10 +13153,32 @@
             return [tag, r.player, raidBossId(), JSON.stringify(Object.values(P).map(p => [p.armor,p.body,p.armorMax,p.bodyMax])), (raidBannedParts || []).slice().sort().join(), Object.keys(P).sort().map(k => k + ((Number(P[k].armor) || 0) > 0 ? 'A' : (Number(P[k].body) || 0) > 0 ? 'B' : 'S')).join(''), [...(info.used || [])].sort().join(), lv, raidCalSig()].join('|'); }   /* 校正每小時更新：晨星、凱旋、全部組合的暫存也要跟著換，不然推薦跟攻擊紀錄的應打不一致 */
         async function raidSimMemoGet(tag, r, info, fn) { const k = raidSimMemoKey(tag, r, info); if (raidSimMemo.has(k)) return raidSimMemo.get(k); const p = fn().catch(() => null); raidSimMemo.set(k, p); if (raidSimMemo.size > 300) raidSimMemo.delete(raidSimMemo.keys().next().value); const v = await p; if (v == null) raidSimMemo.delete(k); return v; }
         async function raidSimMorningBest(r, info, data, progress) { return raidSimMemoGet('ms', r, info, () => raidSimMorningBest0(r, info, data, progress)); }
-        const raidSpecialCacheKey = 'tt2_special_candidates_v1';
+        const raidSpecialCacheKey = 'tt2_special_candidates_v2';
         const raidSpecialPending = new Map();
         function raidSpecialSig(card, r, env, me) {
             return JSON.stringify([card,r.identity || r.player, Object.entries(me.lv).sort(), Object.entries(env.board).sort().map(([k,b])=>[k,b.layer,!!b.cursed]),env.buff,env.curse,env.strategy,raidCalSig()]);
+        }
+        // 保留有出刀紀錄的搭配。未使用過的組合只展開等級前 16 張，避免把歷史隊友全部兩兩重組。
+        function raidSpecialPairs(items, own, uses) {
+            if (items.length <= 160) return items;
+            const top = new Set(own.slice(0,16));
+            const kept = items.filter(({cards}) => (top.has(cards[1]) && top.has(cards[2])) ||
+                uses.get(cards.slice().sort().join('+')) > 0);
+            return kept.length >= 40 ? kept : items;
+        }
+        // 大量特殊牌組先比較單點、中等部位數和最多部位，再展開入選牌組的完整打法。
+        function raidSamplePlans(item) {
+            const plans = item.plans.filter(p => p.tg.length && raidPartsConnected(p.tg));
+            if (plans.length <= 3) return {...item, plans};
+            plans.sort((a,b) => a.tg.length - b.tg.length || (b.cap || 0) - (a.cap || 0));
+            const max = plans.at(-1).tg.length;
+            return {...item, plans:[...new Set([plans[0], plans.find(p => p.tg.length >= Math.ceil(max/2)), plans.find(p => p.tg.length === max)])]};
+        }
+        async function raidVoidShortlist(P, env, me, items) {
+            if (items.length <= 80) return items;
+            const scores = await raidSimEvalPool(P, env, me, items.map(raidSamplePlans), 1, null, 0, false, false, true);
+            const keep = new Set(scores.sort((a,b) => b.avg-a.avg).slice(0,80).map(o => o.cards.join('+')));
+            return items.filter(o => keep.has(o.cards.join('+')));
         }
         async function raidSpecialPool(card,r,P,env,me,items,progress,topN,used) {
             const sig = raidSpecialSig(card,r,env,me), key = raidSpecialCacheKey;
@@ -13167,7 +13189,7 @@
             const fresh = entry && Date.now()-entry.at < 86400000;
             const min = Math.min(items.length,Math.max(topN*2,40));
             const full = !fresh || shortlist.length < min;
-            const result = await raidSimEvalPool(P,env,me,full ? items : shortlist,1,progress,topN);
+            const result = await raidSimEvalPool(P,env,me,full ? (card === "CrushingVoid" ? await raidVoidShortlist(P,env,me,items) : items) : shortlist,1,progress,topN);
             if (full && !used.size && result.length) {
                 const cards = [...result].sort((a,b)=>b.avg-a.avg).slice(0,100).map(deckKey);
                 const current = raidRecoLocalRead(key) || {};
@@ -13208,7 +13230,7 @@
             for (let a = 0; a < own.length; a++) for (let b = a + 1; b < own.length; b++) { const cards = [MS, own[a], own[b]]; if (raidSimDeckBanned(cards)) continue;   /* 不限公會打過的組合（快來加入！ 晨星＋皎月光束＋瘋狂無效 公會只打過 1 次：模擬 734M、實際 727.8M，比推薦的 714M 高） */ const hp = fS.hitParts(cards);
                 const plans = tgs.filter(tg => tg.every(k => hp.includes(k)) && raidPartsConnected(tg) && (tg.length === 1 || !cards.some(c => RAID_SIM_SINGLE.has(c)))).map(tg => ({ tg, label: '', cap: tg.reduce((t, k) => t + (envS.hp[k] || 0), 0) })); if (plans.length) list.push({ cards, plans }); }
             if (!list.length) return null;
-            const pool = (await raidSpecialPool(MS,r,info.specialWarm ? {...P,fg:false,lowPri:true,bg:true}:P,envS,me,list,progress,24,used)).filter(o => o.final).sort((a, b) => b.avg - a.avg);   /* 精算前 24 名（原本 8）：初篩只跑 2 次、誤差約 ±5%，實測跟第 1 名差 1% 內的晨星組初篩排到第 14 名（晨星＋爆擊增強＋處決之斧 初篩 946M、精算 998M，被刷掉） */
+            const pool = (await raidSpecialPool(MS,r,info.specialWarm ? {...P,fg:false,lowPri:true,bg:true}:P,envS,me,raidSpecialPairs(list,own,usesM),progress,24,used)).filter(o => o.final).sort((a, b) => b.avg - a.avg);   /* 精算前 24 名（原本 8）：初篩只跑 2 次、誤差約 ±5%，實測跟第 1 名差 1% 內的晨星組初篩排到第 14 名（晨星＋爆擊增強＋處決之斧 初篩 946M、精算 998M，被刷掉） */
             if (!info.specialWarm) raidSpecialWarm(r,info,data,MS);
             return pool[0] ? { ...pool[0], ms: { mode: plan.mode, now: plan.now, need: msNeed }, alts: pool.slice(0, 16).map(o => ({ ...o, ms: { mode: plan.mode, now: plan.now, need: msNeed } })) } : null;   // alts：前 8 名晨星組（最強那組的卡可能跟別組撞，換一組晨星合計可能更高）
         }
@@ -13236,7 +13258,7 @@
             for (let a = 0; a < own.length; a++) for (let b = a + 1; b < own.length; b++) { const cards = [FIN, own[a], own[b]]; if (raidSimDeckBanned(cards) || !fS.hitParts(cards).includes(big)) continue;
                 list.push({ cards, plans: [{ tg: [big], label: '', cap: env.hp ? env.hp[big] : undefined }] }); }
             if (!list.length) return null;
-            const pool = (await raidSimEvalPool(P, envS, me, list, 1, progress, 24)).filter(o => o.final).sort((a, b) => b.avg - a.avg);   /* 精算前 24 名（原本 8）：初篩只跑 2 次、誤差約 ±5%，實測跟第 1 名差 1% 內的晨星組初篩排到第 14 名（晨星＋爆擊增強＋處決之斧 初篩 946M、精算 998M，被刷掉） */
+            const pool = (await raidSimEvalPool(P, envS, me, raidSpecialPairs(list,own,usesM), 1, progress, 24)).filter(o => o.final).sort((a, b) => b.avg - a.avg);   /* 精算前 24 名（原本 8）：初篩只跑 2 次、誤差約 ±5%，實測跟第 1 名差 1% 內的晨星組初篩排到第 14 名（晨星＋爆擊增強＋處決之斧 初篩 946M、精算 998M，被刷掉） */
             return pool[0] ? { ...pool[0], big, alts: pool.slice(0, 3).map(o => ({ ...o, big })) } : null;   // alts：前 3 名（最強那組的卡可能跟別組撞）
         }
         // 這輪（或到下一輪結束）全公會剩下的傷害，夠不夠把最厚以外的部位清成骨架
@@ -15214,8 +15236,8 @@
                 const E = {...env, board:{...board}, hp:{...hp}, hpA:{...hpA}, hpSim:{...hpSim}, miss:{...miss}};
                 const items = Array.from(unique.values(), cards => ({cards, plans:deckDamagePlans(E, cards).plans}));
                 const evaluated = exact
-                    ? await Promise.all(items.filter(x => x.plans.length).map(x => raidSimDeck(P, E, me, x.cards, x.plans)))
-                    : await raidSimEvalPool(P, E, me, items, 1, null, 0, false, false, true);
+                    ? await raidSimEvalPool(P, E, me, items, 1, null, items.length)
+                    : await raidSimEvalPool(P, E, me, items.map(raidSamplePlans), 1, null, 0, false, false, true);
                 report?.(++stage / stages.length);
                 for (const o of evaluated) {
                     const id = key(o.cards);
@@ -15356,7 +15378,7 @@
                     for (let a = 0; a < own.length; a++) for (let b = a + 1; b < own.length; b++) { const cards = [VOID, own[a], own[b]]; if (raidSimDeckBanned(cards) || !fF.playable(cards)) continue;
                         const hp = fF.hitParts(cards); const plans = []; envF.plans.forEach(pl => { const tg = pl.tg.filter(k => hp.includes(k)); if (tg.length && !plans.some(x => x.tg.join() === tg.join())) plans.push({ tg, label: pl.label }); });
                         const pl2 = raidSimPlansFor(cards, envF.board, plans).map(p => ({ ...p, cap: p.tg.reduce((s,k) => s + envF.hp[k], 0) })); if (pl2.length) vlist.push({ cards, plans: pl2 }); }
-                    return vlist.length ? (await raidSimEvalPool(P, envF, me, vlist, 1, seg(0, 8), 30)).filter(o => o.final).sort((a, b) => b.avg - a.avg).slice(0, 8) : [];
+                    return vlist.length ? (await raidSimEvalPool(P, envF, me, await raidVoidShortlist(P,envF,me,raidSpecialPairs(vlist,own,usesM)), 1, seg(0, 8), 30)).filter(o => o.final).sort((a, b) => b.avg - a.avg).slice(0, 8) : [];
                 })(); raidSimMemo.set(vKey, vpoolP); vpoolP.catch(() => raidSimMemo.delete(vKey)); if (raidSimMemo.size > 300) raidSimMemo.delete(raidSimMemo.keys().next().value); }
                 const gotP = raidSimPoolGetOrEval(poolKey, P, env, me, list.concat(extra), n, seg(P0, P1), null, fast || !RAID_SIM_SWAP_ON ? null : (pool) => expand(pool, env, playable, hitParts, null, RAID_SIM_SWAP_K, RAID_SIM_SWAP_TOP));   /* 跟瘋狂組的候選同時算（互不影響，核心不會閒著） */ gotP.catch(() => {});
                 const vpool = raidDecayAdj((await vpoolP).map(o => ({ ...o }))).sort((a, b) => b.avg - a.avg); if (info.poolOut) info.poolOut.vpool = vpool;   /* 瘟疫暫時打折也套在瘋狂候選 */
@@ -15380,7 +15402,7 @@
             // 預留盤面先篩全部打法，只有入選的牌組才逐階精算，精算後必須重選。
             const peaks = joint ? await raidPeakReserves(P, env, me, phaseK?.order, poolAll.concat(reservedPool), false,
                 f => progress?.(`計算中 ${65 + Math.round(f * 11)}%`)) : [];
-            // 選中的特殊牌組逐階精算所有連通目標，再與當下用法一起重選。
+            // 選中的特殊牌組逐階篩選連通目標並精算入選打法，再與當下用法一起重選。
             const checked = new Set(), sig = o => o.cards.slice().sort().join('+');
             let selected;
             for (;;) {

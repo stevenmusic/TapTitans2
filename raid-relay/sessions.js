@@ -7,8 +7,8 @@ const fingerprint = token => crypto.createHash('sha256').update(token).digest('h
 // traffic does not add a database read per request.
 function sessionStore(guilds) {
   const sessions = new Map();
-  function remember(key, guild, expires) {
-    const session = { guild, expires, sockets: new Set(),
+  function remember(key, guild, expires, admin = false) {
+    const session = { guild, expires, admin, sockets: new Set(),
       active: () => sessions.get(key) === session && expires > Date.now() };
     sessions.set(key, session);
   }
@@ -18,12 +18,16 @@ function sessionStore(guilds) {
     // Bind stored sessions to this guild and database credential, independent of passwords.
     guild.binding = crypto.createHmac('sha256', config?.TURSO_AUTH_TOKEN || 'local-test')
       .update(JSON.stringify([guild.id, 'passwordless-v1'])).digest('hex');
+    // Separate bindings keep member sessions valid when an admin password rotates.
+    guild.adminBinding = guild.config?.ADMIN_PASSWORD
+      ? crypto.createHmac('sha256', guild.config.ADMIN_PASSWORD).update('admin:' + guild.binding).digest('hex')
+      : null;
     const result = await db.batch([
       'CREATE TABLE IF NOT EXISTS web_sessions (digest TEXT PRIMARY KEY, binding TEXT NOT NULL, expires INTEGER NOT NULL)',
-      { sql: 'DELETE FROM web_sessions WHERE expires <= ? OR binding <> ?', args: [Date.now(), guild.binding] },
-      'SELECT digest, expires FROM web_sessions'
+      { sql: 'DELETE FROM web_sessions WHERE expires <= ? OR binding NOT IN (?, ?)', args: [Date.now(), guild.binding, guild.adminBinding || guild.binding] },
+      'SELECT digest, expires, binding FROM web_sessions'
     ], 'write');
-    for (const row of result[2].rows) remember(row.digest, guild, Number(row.expires));
+    for (const row of result[2].rows) remember(row.digest, guild, Number(row.expires), row.binding === guild.adminBinding);
   }
   function ready(guild) {
     if (!guild.loadingSessions) guild.loadingSessions = load(guild).catch(() => {
@@ -34,16 +38,16 @@ function sessionStore(guilds) {
     return guild.loadingSessions;
   }
   guilds.forEach(ready);
-  async function issue(guild) {
+  async function issue(guild, admin = false) {
     if (await ready(guild) === false) throw Error('Session store unavailable');
     const token = crypto.randomBytes(32).toString('hex');
     const key = fingerprint(token), expires = Date.now() + lifetime;
     if (guild.db) await guild.db.execute({
       sql: 'INSERT INTO web_sessions (digest, binding, expires) VALUES (?, ?, ?)',
-      args: [key, guild.binding, expires]
+      args: [key, admin ? guild.adminBinding : guild.binding, expires]
     });
-    remember(key, guild, expires);
-    return { token, guild: guild.id, expires };
+    remember(key, guild, expires, admin);
+    return { token, guild: guild.id, expires, admin };
   }
   async function lookup(token) {
     if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) return null;

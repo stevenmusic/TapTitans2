@@ -93,3 +93,33 @@ test('private JSON is compressed and revalidated only after authentication', asy
   await fetch(url+'/auth/logout', { method:'POST', headers });
   assert.equal((await read()).status, 401);
 });
+
+test('B and C members get raid and recommendation reads, admin sessions are guild specific', async t => {
+  const guilds = ['A','B','C'].map(id => ({
+    id, config:{ADMIN_PASSWORD:id+'-test-only'}, app:(_req,res)=>res.send(id)
+  }));
+  const server = gateway(guilds).listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>server.close());
+  const url='http://127.0.0.1:'+server.address().port;
+  const login = data => fetch(url+'/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+  const get = (session,path,method='GET') => fetch(url+path,{method,headers:{Authorization:'Bearer '+session.token}});
+  for (const guild of ['B','C']) {
+    const member=await (await login({guild})).json();
+    assert.equal(member.admin,false);
+    for (const p of ['/attack-sim','/deck-list','/clan-data','/full-attack-log','/deck-part-stats','/raid-report'])
+      assert.equal((await get(member,p)).status,200);
+    for (const p of ['/watcher-debug','/card-level-history','/kv','/clan-data/history','/deck-scenarios/backups'])
+      assert.equal((await get(member,p)).status,403);
+    assert.equal((await get(member,'/full-attack-log/import','POST')).status,403);
+    assert.equal((await login({guild,admin:true,password:(guild==='C'?'B':'C')+'-test-only'})).status,401);
+    const admin=await (await login({guild,admin:true,password:guild+'-test-only'})).json();
+    assert.equal((await (await get(admin,'/auth/session')).json()).admin,true);
+    assert.equal(await (await get(admin,'/watcher-debug?guild=A')).text(),guild);
+    assert.equal((await get(admin,'/auth/logout','POST')).status,204);
+    assert.equal((await get(admin,'/watcher-debug')).status,401);
+  }
+  delete guilds[1].config.ADMIN_PASSWORD;
+  assert.equal((await login({guild:'B',admin:true,password:''})).status,403);
+  assert.equal((await get(await (await login({guild:'A'})).json(),'/watcher-debug')).status,200);
+});

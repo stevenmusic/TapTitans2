@@ -3,11 +3,11 @@ const assert = require('node:assert/strict');
 const { createClient } = require('@libsql/client');
 const { sessionStore, lifetime } = require('./sessions');
 
-test('session persists for 90 days across relay restarts, but not logout, expiry or password changes', async t => {
+test('session persists for 90 days across relay restarts, but not logout, expiry or database credential changes', async t => {
   const db = createClient({url: ':memory:'});
   t.after(() => db.close());
-  const boot = (password = 'test-password') => {
-    const guild = { id: 'A', password, db, config: {} };
+  const boot = (credential = 'test-credential') => {
+    const guild = { id: 'A', db, config: {TURSO_AUTH_TOKEN:credential} };
     return { store: sessionStore([guild]), guild };
   };
   const { store, guild } = boot();
@@ -25,6 +25,24 @@ test('session persists for 90 days across relay restarts, but not logout, expiry
   await db.execute('UPDATE web_sessions SET expires=1');
   assert.equal(await boot().store.lookup(s2.token), null);
   const s3 = await store.issue(guild);
-  assert.equal(await boot('new-password').store.lookup(s3.token), null);
+  assert.equal(await boot('new-credential').store.lookup(s3.token), null);
   assert.equal(await boot().store.lookup(s3.token), null);
+});
+
+test('admin expiry and password rotation do not promote or revoke member sessions', async t => {
+  const db = createClient({url: ':memory:'});
+  t.after(()=>db.close());
+  const boot = secret => {
+    const guild = {id:'C',db,config:{ADMIN_PASSWORD:secret}};
+    return {store:sessionStore([guild]),guild};
+  };
+  const {store,guild}=boot('old-test');
+  const member=await store.issue(guild);
+  const admin=await store.issue(guild,true);
+  const restored=boot('old-test').store;
+  assert.equal((await restored.lookup(admin.token)).admin,true);
+  assert.equal((await restored.lookup(member.token)).admin,false);
+  const rotated=boot('new-test').store;
+  assert.equal(await rotated.lookup(admin.token),null);
+  assert.equal((await rotated.lookup(member.token)).admin,false);
 });

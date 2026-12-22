@@ -1,4 +1,18 @@
 'use strict';
+const crypto = require('node:crypto');
+const digest = value => crypto.createHash('sha256').update(value).digest();
+const memberReads = new Set([
+  '/current-boss-status', '/raid-sessions-summary', '/recent-attacks', '/attacks-since',
+  '/full-attack-log', '/full-attack-log/summary', '/attack-context', '/attack-sim',
+  '/raid-report', '/raid-players', '/clan-members', '/clan-data', '/card-levels',
+  '/raid-raw-snapshots', '/raid-seed', '/deck-part-stats', '/deck-list',
+  '/cycle-summaries', '/raid-titans', '/push/vapid-public-key', '/subscription-status'
+]);
+function memberAccess(req) {
+  if (req.method === 'POST') return ['/push/subscribe','/push/unsubscribe'].includes(req.path);
+  return req.method === 'GET' && (memberReads.has(req.path) ||
+    /^\/kv\/(cal_spread_v1|sim_pick_v10_[0-9TZ.:%-]+)$/.test(req.path));
+}
 const express = require('express');
 const { Server } = require('socket.io');
 
@@ -56,7 +70,14 @@ function gateway(guilds) {
     bucket.count++;
     const guild = guilds.find(g => g.id === req.body?.guild);
     if (!guild) return res.sendStatus(401);
-    sessions.issue(guild).then(result => res.json(result), () => res.sendStatus(503));
+    const admin = req.body.admin === true;
+    if (admin) {
+      const secret = guild.config?.ADMIN_PASSWORD;
+      if (guild.id === 'A' || !secret?.trim()) return res.sendStatus(403);
+      if (typeof req.body.password !== 'string' ||
+          !crypto.timingSafeEqual(digest(req.body.password), digest(secret))) return res.sendStatus(401);
+    }
+    sessions.issue(guild, admin).then(result => res.json(result), () => res.sendStatus(503));
   });
   app.use(async (req, res, next) => {
     const token = /^Bearer ([a-f0-9]{64})$/.exec(req.get('Authorization') || '')?.[1];
@@ -66,11 +87,15 @@ function gateway(guilds) {
     req.logout = () => sessions.revoke(token, req.guildSession);
     next();
   });
-  app.get('/auth/session', (req, res) => res.json({ guild: req.guildSession.guild.id, history: req.guildSession.guild.history, expires: req.guildSession.expires }));
+  app.get('/auth/session', (req, res) => res.json({ admin: req.guildSession.admin, guild: req.guildSession.guild.id, history: req.guildSession.guild.history, expires: req.guildSession.expires }));
   app.post('/auth/logout', (req, res) => { req.logout().then(() => res.sendStatus(204), () => res.sendStatus(503)); });
   app.use(require('./traffic'));
   app.use(require('compression')({ threshold: 512, level: 4 }));
-  app.use((req, res) => req.guildSession.guild.app(req, res));
+  app.use((req, res) => {
+    const { guild, admin } = req.guildSession;
+    if (guild.id !== 'A' && !admin && !memberAccess(req)) return res.sendStatus(403);
+    guild.app(req, res);
+  });
   io.use(async (socket, next) => {
     let session;
     try { session = await sessions.lookup(socket.handshake.auth?.token); }

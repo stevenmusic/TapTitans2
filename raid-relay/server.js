@@ -2286,7 +2286,21 @@ app.get('/clan-data/history', async (req, res) => {
   } catch (e) { res.status(500).json({ error: '讀取失敗' }); }
 });
 // 官方 clan_data（全公會每個人的死靈熊研究點數、突襲研究、卡片等級、加成卡…）：最近一份
-app.get('/clan-data', (req, res) => { res.json({ at: clanDataLatest ? clanDataLatest.at : null, lastTry: clanDataLastTry, data: clanDataLatest ? clanDataLatest.data : null }); });
+app.get('/clan-data', (req, res) => {
+  const data = clanDataLatest?.data || null;
+  if (id !== 'A' && !req.guildSession.admin) {
+    // Members need these inputs to compute their raid recommendations locally.
+    const players = data?.players_data?.map(p => ({
+      name: p.name, player_code: p.player_code, player_raid_level: p.player_raid_level,
+      loyalty_level: p.loyalty_level, raid_research_tree: p.raid_research_tree,
+      cards: p.cards?.map(({skill_name, level}) => ({skill_name, level})),
+      boosted_cards: p.boosted_cards?.map(({skill_name, boost_level, category, slot_number}) =>
+        ({skill_name, boost_level, category, slot_number}))
+    }));
+    return res.json({ at: clanDataLatest?.at || null, data: players ? {players_data: players} : null });
+  }
+  res.json({ at: clanDataLatest?.at || null, lastTry: clanDataLastTry, data });
+});
 
 app.get('/recent-attacks', async (req, res) => {
   const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 15, 1), 50);

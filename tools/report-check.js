@@ -1,0 +1,49 @@
+const { chromium } = require('playwright');
+const path = require('node:path');
+
+(async () => {
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {});
+  try {
+    const page = await browser.newPage({viewport:{width:390,height:844}});
+    const origin = 'http://localhost';
+    await page.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.pathname.includes("html2canvas") || url.origin !== origin || !/^\/(vendor\/)?[\w.-]+\.(html|js|json)$/.test(url.pathname)) return route.abort();
+      return route.fulfill({ path: path.join(__dirname, '..', url.pathname) });
+    });
+    page.on('dialog',d=>d.dismiss());
+    await page.goto(origin+'/index.html');
+    const sizes = await page.evaluate(async()=>{
+      const sizes = [];
+      window.html2canvas = () => new Promise(()=>{});
+      for (const n of [1,25,26,50]) {
+        const players=Array.from({length:n},(_,i)=>({player:'Steven 長名字 '+(i+1),count:i?6:1,rate:6,accidentRate:6,total:3e9,accident:18e7,net:2.82e9,avg:4.7e8}));
+        const summary=analysisSummary(players);
+        raidReportCurrent={session:{startedAt:'2026-06-01T00:00:00Z',levelTier:51},report:{morale:{percent:30},buffType:'burstDamage'},a:{players,summary}};
+        analysisData=players;
+        renderAnalysisTable();
+        for(const exportFn of [saveRaidReportImage,exportAnalysisImage]) {
+          exportFn();
+          const img=document.querySelector('#image-container img');
+          if (!img || !currentShareableCanvas || !img.src.startsWith('data:image/png;base64,')) throw Error('missing PNG');
+          await img.decode();
+          if(img.naturalWidth!==(n>25?1960:1040)) throw Error('incorrect width');
+          sizes.push(img.naturalWidth);
+          closeModal();
+        }
+      }
+      const toPNG=HTMLCanvasElement.prototype.toDataURL;
+      HTMLCanvasElement.prototype.toDataURL=function(...args){return this.width>1000?'data:,':toPNG.apply(this,args)};
+      saveRaidReportImage();
+      if(currentShareableCanvas?.width!==980) throw Error('fallback');
+      HTMLCanvasElement.prototype.toDataURL=()=>{throw Error('forced failure')};
+      saveRaidReportImage();
+      if(currentShareableCanvas || document.getElementById('result-modal').style.display!=='none') throw Error('stuck');
+      HTMLCanvasElement.prototype.toDataURL=toPNG;
+      saveRaidReportImage();
+      if(currentShareableCanvas?.width!==1960) throw Error('retry');
+      return sizes;
+    });
+    console.log(sizes);
+  } finally { await browser.close(); }
+})().catch(e=>{console.error(e);process.exitCode=1});

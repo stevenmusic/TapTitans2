@@ -5,14 +5,13 @@ const { Server } = require('socket.io');
 function configurations(env) {
   const out = [];
   const databases = new Set(), players = new Set();
-  for (const id of ['A', 'B']) {
+  const backups = new Set();
+  for (const id of ['A', 'B', 'C']) {
     const password = env['GUILD_' + id + '_PASSWORD'] || '';
-    if (id === 'B' && !env.B_WATCHER_APP_TOKEN?.trim()) {
-      console.warn('B_WATCHER_APP_TOKEN 尚未設定，僅啟用 A 公會。');
-      continue;
-    }
-    const config = id === 'A' ? env : Object.fromEntries(Object.entries(env)
-      .filter(([key]) => key.startsWith('B_')).map(([key, value]) => [key.slice(2), value]));
+    const prefix = id === 'A' ? '' : id + '_';
+    if (prefix && !env[prefix + 'WATCHER_APP_TOKEN']?.trim()) continue;
+    const config = !prefix ? env : Object.fromEntries(Object.entries(env)
+      .filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key.slice(prefix.length), value]));
     for (const key of ['WATCHER_APP_TOKEN', 'WATCHER_PLAYER_TOKEN', 'TURSO_DATABASE_URL', 'TURSO_AUTH_TOKEN'])
       if (!config[key]?.trim()) throw Error('Missing guild ' + id + ' ' + key);
     const url = new URL(config.TURSO_DATABASE_URL);
@@ -22,11 +21,10 @@ function configurations(env) {
       throw Error('Each guild needs a separate Turso host and player');
     databases.add(host);
     players.add(player);
-    if (id === 'B') {
-      config.RENDER_GIT_COMMIT = env.RENDER_GIT_COMMIT;
-      if (config.GITHUB_BACKUP_REPO && config.GITHUB_BACKUP_REPO.toLowerCase() === env.GITHUB_BACKUP_REPO?.toLowerCase())
-        throw Error('Use separate private backup repositories');
-    }
+    if (prefix) config.RENDER_GIT_COMMIT = env.RENDER_GIT_COMMIT;
+    const repo = config.GITHUB_BACKUP_REPO?.trim().toLowerCase();
+    if (repo && backups.has(repo)) throw Error('Use separate private backup repositories');
+    if (repo) backups.add(repo);
     out.push({ id, config, password });
   }
   return out;

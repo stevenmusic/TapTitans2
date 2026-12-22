@@ -17,6 +17,12 @@ test('rejects shared credentials or storage', () => {
   assert.throws(() => configurations(env));
   env.B_TURSO_DATABASE_URL = 'libsql://example2.turso.io';
   assert.equal(configurations(env).length, 2);
+  const abc = { ...env, C_WATCHER_APP_TOKEN: 'app3', C_WATCHER_PLAYER_TOKEN: 'player3',
+    C_TURSO_DATABASE_URL: 'libsql://example3.turso.io', C_TURSO_AUTH_TOKEN: 'test3' };
+  assert.deepEqual(configurations(abc).map(g => g.config.WATCHER_PLAYER_TOKEN), ['player','player2','player3']);
+  assert.throws(() => configurations({...abc, C_TURSO_DATABASE_URL: env.B_TURSO_DATABASE_URL}));
+  assert.throws(() => configurations({...abc, C_WATCHER_PLAYER_TOKEN: 'player2'}));
+  assert.throws(() => configurations({...abc, C_GITHUB_BACKUP_REPO:'org/data', B_GITHUB_BACKUP_REPO:'Org/Data'}));
   const pending = configurations({ ...env, B_WATCHER_APP_TOKEN: '  ' });
   assert.deepEqual(pending.map(g => g.id), ['A']);
   assert.equal(pending[0].config.WATCHER_PLAYER_TOKEN, 'player');
@@ -26,7 +32,7 @@ test('rejects shared credentials or storage', () => {
 });
 
 test('guild selection is server-side for HTTP and sockets', { timeout: 8000 }, async t => {
-  const guilds = ['A','B'].map(id => ({
+  const guilds = ['A','B','C'].map(id => ({
     id, password: 'test-password-' + id,
     app: (req, res) => res.send(id),
     connect: socket => socket.emit('guild', id)

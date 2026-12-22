@@ -11,7 +11,7 @@ const webpush = require('web-push');
 const { createClient } = require('@libsql/client');
 
 function createGuild({ id, config }) {
-const dataDir = id === 'A' ? __dirname : path.join(__dirname, 'guild-b');
+const dataDir = id === 'A' ? __dirname : path.join(__dirname, 'guild-' + id.toLowerCase());
 fs.mkdirSync(dataDir, { recursive: true });
 const app = express();
 // 預設 100KB 太小了——匯入舊資料時，一次會送好幾千筆攻擊紀錄過來，輕鬆超過這個限制

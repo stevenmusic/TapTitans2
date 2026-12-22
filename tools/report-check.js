@@ -16,17 +16,21 @@ const path = require('node:path');
     const sizes = await page.evaluate(async()=>{
       const sizes = [];
       window.html2canvas = () => new Promise(()=>{});
-      for (const n of [1,25,26,47,50]) {
+      for (const n of [1,25,26,47,48,50]) {
         const players=Array.from({length:n},(_,i)=>({player:i===17?'《測試》長名字RRRRRRRR':'Steven '+(i+1),count:i?6:1,rate:6,accidentRate:6,total:3e9,accident:18e7,net:2.82e9,avg:4.7e8}));
         const summary=analysisSummary(players);
         raidReportCurrent={session:{startedAt:'2026-06-01T00:00:00Z',levelTier:51},report:{morale:{percent:30},buffType:'burstDamage'},a:{players,summary}};
-        if (n===47) {
+        if (n===47 || n===48) {
           const wrap = buildRaidReportImageNode(players,summary,[]);
           document.body.appendChild(wrap);
           fitRaidReportImageNode(wrap);
           const cols = wrap.querySelectorAll('table');
-          if(cols.length!==2 || cols[0].rows.length!==26 || cols[1].rows.length!==24) throw Error('25/22 split');
-          if(cols[0].rows[1].cells[0].offsetWidth<=cols[1].rows[1].cells[0].offsetWidth) throw Error('name column');
+          if(cols.length!==2 || cols[0].rows.length!==26 || cols[1].rows.length!==n-23) throw Error('two-column split');
+          for (const [i,col] of [...cols].entries()) {
+            const cell = col.rows[1].cells[0];
+            if (cell.offsetWidth !== [205,172][i] || cell.offsetHeight !== 33) throw Error('M-56 layout');
+            if (parseFloat(getComputedStyle(cell).fontSize) !== 16.5) throw Error('text shrank');
+          }
           if([...cols].some(table=>table.scrollWidth>table.parentNode.clientWidth+1)) throw Error('clipping');
           wrap.remove();
         }

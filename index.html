@@ -19102,7 +19102,7 @@
             const maxCount = players.reduce((m, p) => Math.max(m, p.count), 0);
             const W = twoCols ? 980 : 520;
             const wrap = document.createElement('div');
-            wrap.className = 'rrimg';
+            wrap.className = twoCols ? 'rrimg wide' : 'rrimg';
             wrap.style.cssText = `position:fixed; left:-10000px; top:0; width:${W}px; background:#e3f2fd; padding:14px; box-sizing:border-box; font-family:inherit; display:flex; flex-direction:column;`;
             const warn = (on) => on ? ' class="warn"' : '';
             const row = (p, i) => `<tr>
@@ -19145,6 +19145,14 @@
                     .rrimg tr.total td { background:#e3edfb; color:#0d47a1; font-weight:900; border-top:2px solid #0d47a1; }
                     .rrimg tr.total td.rate { color:#d32f2f; }
                     .rrimg .tags { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:2px 14px; margin-top:12px; padding-right:4px; font-size:calc(var(--f) * 1.15); font-weight:900; white-space:nowrap; }
+                    /* M-56：兩側欄寬各自固定，長名字只縮放該格的文字。 */
+                    .rrimg.wide { --f:16.5px; -webkit-text-size-adjust:100%; text-size-adjust:100%; }
+                    .rrimg.wide .card { height:57px; box-sizing:border-box; padding:0 4px; display:flex; flex-direction:column; justify-content:center; }
+                    .rrimg.wide .card .label { line-height:1.2; font-weight:600; }
+                    .rrimg.wide table { table-layout:fixed; }
+                    .rrimg.wide th, .rrimg.wide td { box-sizing:border-box; padding:0 5px; line-height:1.15; font-weight:900; overflow:hidden; }
+                    .rrimg.wide .tags { flex-wrap:nowrap; line-height:1.25; }
+                    .rrimg.wide .tags span { min-width:0; }
                 </style>
                 <div class="cards">
                     ${card(s.players, t('statPlayers'))}
@@ -19165,7 +19173,7 @@
             return wrap;
         }
 
-        // 圖片節點放進畫面後再呼叫：固定長寬比，字級由大到小試到不裁切、放得下為止，再把多的高度分給每一列
+        // 雙欄固定字級與欄寬，單欄依內容縮放。
         function fitRaidReportImageNode(wrap) {
             const W = wrap.offsetWidth;
             const H = Math.round(W * RAID_REPORT_IMG_RATIO);
@@ -19175,6 +19183,19 @@
             const cols = [...wrap.querySelectorAll('.col')];
             const allRows = (col) => [...col.querySelectorAll('tr')];
             const maxRows = Math.max(...cols.map(c => allRows(c).length));
+            if (cols.length === 2) {
+                // 980px 寬圖，左右表各 470px；25 名之後接右表，總計接在末位下方。
+                const widths = [[205,40,70,75,80], [172,51,75,82,90]];
+                const rowHeight = Math.min(33, Math.floor(tablesBox.clientHeight / maxRows));
+                cols.forEach((col,i) => {
+                    const rows = allRows(col);
+                    Array.from(rows[0].cells).forEach((cell,j) => {
+                        cell.style.width = widths[i][j] + 'px';
+                    });
+                    rows.forEach(row => { row.style.height = rowHeight + 'px'; });
+                });
+                return;
+            }
             const fits = () => {
                 const clipped = cols.some(c => c.querySelector('table').scrollWidth > c.clientWidth + 0.5)
                     || [...wrap.querySelectorAll('.card .num, .card .label')].some(el => el.scrollWidth > el.parentNode.clientWidth + 0.5)
@@ -19196,6 +19217,7 @@
 
         // 使用原本表格的實際排版，只繪製戰報本身，避免等待整頁截圖。
         function drawReportCanvas(wrap, scale) {
+            const wide = wrap.classList.contains('wide');
             const bounds = wrap.getBoundingClientRect();
             const canvas = document.createElement('canvas');
             canvas.width = Math.round(bounds.width * scale);
@@ -19223,6 +19245,10 @@
                     }
                 } else ctx.fillRect(x, y, w, h);
                 if (el.matches('.card, table, tr')) continue;
+                if (el.matches('th:not(:first-child)')) {
+                    ctx.fillStyle = 'rgba(255,255,255,.14)';
+                    ctx.fillRect(x, y, 1, h);
+                }
                 if (el.matches('td, th')) {
                     ctx.fillStyle = style.borderBottomColor;
                     ctx.fillRect(x, y + h - .5, w, 1);
@@ -19236,7 +19262,15 @@
                 ctx.font = style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily;
                 ctx.fillStyle = style.color;
                 ctx.textAlign = left ? 'left' : 'center';
-                ctx.fillText(el.textContent, x + (left ? pad : w / 2), y + h / 2, Math.max(1,w - 2 * pad));
+                const tx = x + (left ? pad : w / 2), ty = y + h / 2, limit = Math.max(1,w - 2 * pad);
+                // 部分系統的中文字型沒有 900 字重，補上細描邊保持縮圖清晰。
+                if (wide && !el.classList.contains('label')) {
+                    ctx.strokeStyle = style.color;
+                    ctx.lineWidth = parseFloat(style.fontSize) * 0.032;
+                    ctx.lineJoin = 'round';
+                    ctx.strokeText(el.textContent, tx, ty, limit);
+                }
+                ctx.fillText(el.textContent, tx, ty, limit);
             }
             return canvas;
         }

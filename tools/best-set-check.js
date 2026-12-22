@@ -5,11 +5,11 @@
    用法：node tools/best-set-check.js [index.html 路徑] */
 const fs = require('fs'), path = require('path');
 const src = fs.readFileSync(process.argv[2] || path.resolve(__dirname, '../index.html'), 'utf8');
-const a = src.indexOf('async function raidBestSet('), b = src.indexOf('async function raidSimPickPool(', a);
+const a = src.indexOf('async function raidBestSetLong(') >= 0 ? src.indexOf('async function raidBestSetLong(') : src.indexOf('async function raidBestSet('), b = src.indexOf('async function raidSimPickPool(', a);
 const LIMIT = 8000;
-const make = () => new Function('raidMainTick', "const RAID_MIRROR_CARD='MirrorForce';" + src.slice(a, b) + ';return raidBestSet;');
-const run = async (pool, n, hp, rm, ms = LIMIT) => { const left = hp && { ...hp }, t0 = Date.now();
-  const best = make()(async () => { if (Date.now() - t0 > ms) throw Error('太久'); });
+const make = (per = 6) => new Function('raidMainTick', `const RAID_ATTACKS_PER_CYCLE=${per};` + "const RAID_MIRROR_CARD='MirrorForce';" + src.slice(a, b) + ';return raidBestSet;');
+const run = async (pool, n, hp, rm, ms = LIMIT, per = 6) => { const left = hp && { ...hp }, t0 = Date.now();
+  const best = make(per)(async () => { if (Date.now() - t0 > ms) throw Error('太久'); });
   const take = o => { if (!left || o.reserve || o.flakLater) return { g: o.avg, d: null }; const tg = o.tg, per = o.avg / tg.length; let g = 0; const d = {}; tg.forEach(k => { const u = Math.min(per, left[k] || 0); g += u; d[k] = u; left[k] = (left[k] || 0) - u; }); return { g, d }; };
   const untake = t => { if (t.d) Object.entries(t.d).forEach(([k, u]) => { left[k] += u; }); };
   const res = await best(pool, n, take, untake, left, rm); return { res, ms: Date.now() - t0 }; };
@@ -32,5 +32,16 @@ const brute = (pool, n, hp, rm) => { let bl = 0, bv = -1; const go = (i, L, used
     const pool = f.pool.map(([c, t, avg, r]) => ({ cards: c.split('+'), tg: t.split('+'), avg, ...(r === 'flak' ? { flakLater: true } : r ? { reserve: r } : {}) })).sort((x, y) => y.avg - x.avg);
     try { worst = Math.max(worst, (await run(pool, f.n, f.hp, f.mirror)).ms); } catch (e) { fail++; } }
   console.log(`王快死的真實題目：最久 ${worst}ms，超過 ${LIMIT / 1000} 秒沒算完 ${fail} 題`);
+  // 累積超過一輪的刀數（漏打一輪）：一次窮舉會永遠算不完，改成分批挑再換組。小題目當作一輪 2～3 刀，跟全部試過的答案比
+  let gap = 0, tot = 0, lost = 0, M = 400;
+  for (let i = 0; i < M; i++) { const { pool, hp } = puzzle(8 + Math.floor(R() * 10), 11 + Math.floor(R() * 8), false), rm = R() < 0.5 && pool.some(o => o.cards.includes('MirrorForce')), n = 4 + Math.floor(R() * 2);
+    const { res } = await run(pool, n, hp, rm, LIMIT, 3), [bl, bv] = brute(pool, n, hp, rm);
+    if (rm && !res.some(o => o.cards.includes('MirrorForce')) || new Set(res.flatMap(o => o.cards)).size !== res.length * 3) lost++;
+    const g = Math.max(0, 1 - worth(res, hp) / bv); gap = Math.max(gap, g); tot += g; }
+  console.log(`超過一輪 ${M} 題：漏鏡子力或卡片重複 ${lost}，合計平均少 ${(tot / M * 100).toFixed(2)}%、最多少 ${(gap * 100).toFixed(2)}%`);
+  let longMs = 0; for (const f of require('./fixtures/best-set-low.json')) { const pool = f.pool.map(([c, t, avg, r]) => ({ cards: c.split('+'), tg: t.split('+'), avg, ...(r === 'flak' ? { flakLater: true } : r ? { reserve: r } : {}) })).sort((x, y) => y.avg - x.avg);
+    try { const { res, ms } = await run(pool, 12, f.hp, f.mirror); longMs = Math.max(longMs, ms); if (f.mirror && !res.some(o => o.cards.includes('MirrorForce'))) lost++; } catch (e) { fail++; } }
+  console.log(`真實題目挑 12 組：最久 ${longMs}ms`);
+  if (lost || tot / M > 0.02) bad++;
   if (bad || fail) process.exit(1); console.log('✓ 通過');
 })();

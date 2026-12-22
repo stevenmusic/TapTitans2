@@ -15,7 +15,7 @@ function engine(opt, P, check) {
 }
 // 同一組牌比好幾種打法：只編譯一次，每種打法換目標部位
 function engineOf(P, base) { let run = null; return tg => run && run.aim(tg) ? run : run = engine({ ...base, targets: tg, trackPart: true }, P); }
-const SCREEN_RUNS = 2, FINAL_RUNS = 100;
+const SCREEN_RUNS = 16, FINAL_RUNS = 100;
 let JM = 0, JMP = {};   // JMP：每個部位單刀最多扣多少血   // 這個工作裡單刀模擬最高打多少（主畫面判斷剩血會不會影響結果、能不能沿用用）
 // 節流：連續算 50ms 就休息 50ms（單一核心最多約 50%，低階筆電不會滿載）
 let BUSY_MS = 50, REST_MS = 50;   // 每批由主畫面指定：前景 50/50、背景 35/35
@@ -44,13 +44,13 @@ async function screen(P, base, cards, plans, lite, known) {   // lite：配卡�
   const per = {}, eng = engineOf(P, base);
   let rough = []; for (const pl of plans) { const kk = pl.tg.join(); let raw;
     if (!lite && known && known[kk] != null) raw = known[kk];
-    else { const J0 = JM, P0j = JMP; JM = 0; JMP = {}; raw = (await simMeanT({ ...base, targets: pl.tg, seed: 7 }, lite ? 1 : 2, P, eng(pl.tg))).total; per[kk] = { raw, mx: JM, mxp: JMP }; JM = Math.max(J0, JM); for (const l in JMP) if (!(P0j[l] >= JMP[l])) P0j[l] = JMP[l]; JMP = P0j; }
+    else { const J0 = JM, P0j = JMP; JM = 0; JMP = {}; raw = (await simMeanT({ ...base, targets: pl.tg, seed: 7 }, lite ? 1 : SCREEN_RUNS, P, eng(pl.tg))).total; per[kk] = { raw, mx: JM, mxp: JMP }; JM = Math.max(J0, JM); for (const l in JMP) if (!(P0j[l] >= JMP[l])) P0j[l] = JMP[l]; JMP = P0j; }
     rough.push({ plan: pl.label, tg: pl.tg, cap: pl.cap, raw, avg: Math.min(raw, capOf(pl)) }); }
   const alts = rough.map(x => ({ plan: x.plan, tg: x.tg, raw: x.raw }));
   if (rough.length > 2) rough = rough.sort((a, b) => b.avg - a.avg).slice(0, 2);
-  if (!lite) { const b = rough.reduce((x, y) => !x || y.avg > x.avg ? y : x, null); return { cards, ...b, alts, per }; }   /* 第二段跟第一段同一組種子、同樣 2 次，結果一模一樣：直接用，不重跑 */
+  if (!lite) { const b = rough.reduce((x, y) => !x || y.avg > x.avg ? y : x, null); return { cards, ...b, alts, per }; }   /* 第二段跟第一段同一組種子、同樣次數，結果一模一樣：直接用，不重跑 */
   let best = null;
-  for (const pl of rough) { const r = (await simMeanT({ ...base, targets: pl.tg, seed: 7 }, lite ? 4 : SCREEN_RUNS, P, eng(pl.tg))).total; const v = Math.min(r, capOf(pl)); if (!best || v > best.avg) best = { ...pl, raw: r, avg: v }; }
+  for (const pl of rough) { const r = (await simMeanT({ ...base, targets: pl.tg, seed: 7 }, 4, P, eng(pl.tg))).total; const v = Math.min(r, capOf(pl)); if (!best || v > best.avg) best = { ...pl, raw: r, avg: v }; }
   return { cards, ...best, alts };
 }
 async function final(P, base, o, n) {

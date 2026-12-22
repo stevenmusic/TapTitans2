@@ -17,7 +17,7 @@ assert.deepEqual(attackTargets({}),[]);
 assert.deepEqual(targets({}, {tg:['Head']}),['Head']);
 for (const tg of [['Head'],['Head','HandLeft']]) {
   const sx = {v:17,tg};
-  assert.equal(simFresh(sx,a),tg.length===2);
+  assert.equal(simFresh(sx,a),false);
   assert.equal(mismatch(a,sx),tg.length!==2);
 }
 if (process.argv[2]) {
@@ -33,3 +33,15 @@ if (process.argv[2]) {
   console.log({attacks:rows.length,changed});
 }
 console.log('Attack targets passed');
+const client = require('../raid-sim/raidsim'), relay = require('../raid-relay/sim/raidsim');
+const replay = { targets:['Head','ChestUpper'],deck:[],seed:1000,taps:102,dur:5.1,tau:1000,
+  board:{Head:{layer:'body'},ChestUpper:{layer:'body'}},
+  hp:{Head:[0,1e9],ChestUpper:[0,1e9]},trackPart:true,
+  replayParts:[{part:'Head',damage:99},{part:'ChestUpper',damage:1}] };
+const result = client.simAttack(replay);
+assert.deepEqual(result, relay.simAttack(replay));
+assert.ok(result.pd.Head > 40*result.pd.ChestUpper && result.pd.ChestUpper > 0);
+const finish = client.simAttack({...replay,hp:{...replay.hp,Head:[0,1]}});
+assert.ok(finish.pd.ChestUpper > 40*finish.pd.Head);
+assert.equal(simFresh({v:18,tg:replay.targets},{parts:replay.replayParts}),false);
+assert.equal(simFresh({v:19,tg:replay.targets},{parts:replay.replayParts}),true);

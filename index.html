@@ -7898,7 +7898,7 @@
                 if (!full && latest) for (const a of serverAttackLogCache || []) {
                     if (a?.raidStartedAt !== latest || a.placeholder) continue;
                     const prev = raidSimExpMap.get(raidSimExpKey(a));
-                    if (prev?.ts > 0 && (raidTargetMismatch(a, prev) || prev.v < 15 || (prev.v < 17 && a.cards?.some(c => c.name === 'Fuse')))) since = Math.min(since, prev.ts - 1);
+                    if (prev?.ts > 0 && (raidReplayStale(a, prev) || prev.v < 15 || (prev.v < 17 && a.cards?.some(c => c.name === 'Fuse')))) since = Math.min(since, prev.ts - 1);
                 }
                 const j = await (await fetch(`${relayUrl}/attack-sim` + (full ? '' : `?since=${since}`))).json();
                 if (full) { raidSimExpFullAt = Date.now(); raidSimExpNeedFull = false; }
@@ -8001,7 +8001,7 @@
         // 配卡算過的每一刀記在這台裝置上，之後打開網頁不重算（模擬器規則改了也保留，不再換名稱清掉）
         const RAID_SIM_PICK_KEY = 'tt2_sim_pick';
         const RAID_SIM_PICK_VER = 14;   // 12：新版推薦邏輯（不為部位平衡犧牲傷害）＋新版模擬校正
-        const RAID_WEB_EXP_VER = 'c26';   // 存的是原始應打（不含牌組滾動校正）   // 網頁重算的應打存到伺服器的版本（模擬校正 calibration 改版就要跟著改）   // 11：詛咒甲只給撼地破甲、毀了雨的牌組打
+        const RAID_WEB_EXP_VER = 'c27';   // 存的是原始應打（不含牌組滾動校正）   // 網頁重算的應打存到伺服器的版本（模擬校正 calibration 改版就要跟著改）   // 11：詛咒甲只給撼地破甲、毀了雨的牌組打
           // 10：剛開打時賽季加成沿用上一場（之前變成沒加成，分母偏低）
           // 9：6 組一定要有一組帶鏡子力
           // 8：分母照目標部位剩下的血封頂、挑組時算部位份額
@@ -8279,6 +8279,9 @@
             const parts = [...new Set((a.parts || []).filter(p => p?.damage > 0 && RAID_LOCS8.includes(p.part)).map(p => p.part))];
             return parts.length ? parts : (sx?.tg || a.simTg || []);
         }
+        function raidReplayStale(a, sx) {
+            return raidTargetMismatch(a, sx) || (sx?.v < 19 && a.parts?.length && raidAttackTargets(a, sx).length > 1);
+        }
         function raidTargetMismatch(a, sx) {
             if (!sx || sx.v >= 18 || !a.parts?.length) return false;
             const parts = raidAttackTargets(a, sx);
@@ -8312,7 +8315,7 @@
                     // 盤面是這刀打完的狀態（打破的盔甲已經變肉體）：用這刀自己記錄的部位層別修正（追風 左肩盔甲被打破，被當成打肉體，防空高砲沒算到）
                     (a.parts || []).forEach(pp => { if (pp && board[pp.part] && pp.layer === 'armor' && board[pp.part].layer === 'body') board[pp.part] = { layer: 'armor', cursed: false }; });
                     const tgs = raidAttackTargets(a, sx);
-                    const Pe = { ...P, k: raidCardKBase || P.k, deckK: {}, tapK: 1, bg: true }, opt = { ...raidSimBase(env, me, a.cards.map(c => c.name)), targets: tgs, seed: 0.999 };   // 跟推薦、牌組頁的精算同一組種子（1000～1099）、100 次   // 背景作業：交給 Worker（每分鐘前 30 秒、算 35ms 休息 35ms）
+                    const Pe = { ...P, k: raidCardKBase || P.k, deckK: {}, tapK: 1, bg: true }, opt = { ...raidSimBase(env, me, a.cards.map(c => c.name)), targets: tgs, replayParts: a.parts, seed: 0.999 };   // 跟推薦、牌組頁的精算同一組種子（1000～1099）、100 次   // 背景作業：交給 Worker（每分鐘前 30 秒、算 35ms 休息 35ms）
                     const rr = await raidSimParallel(Pe, [{ kind: 'e', opt, runs: RAID_SIM_FINAL_RUNS }]); const r = rr && rr[0]; if (!r) { raidCsExpMem.delete(k); return; }   // Worker 不能用：這次跳過，不在主畫面算   // 存原始應打（不含牌組滾動校正），顯示時再乘
                     raidCsExpMem.set(k, r.total > 0 ? r.total : null);
                     if (r.total > 0) raidCsExpBy.set(k, { t: Math.round(r.tap), b: Object.fromEntries(Object.entries(r.by || {}).filter(([, x]) => x > 0).map(([c, x]) => [c, Math.round(x)])) });
@@ -8388,7 +8391,7 @@
                     //   這種刀在網頁照遊戲記錄的層別重算（不套錯的剩血）
                     const armMis = !!(sx && sx.ha && (a.parts || []).some(pp => pp && pp.layer === 'armor' && (Number(pp.damage) || 0) > (Number(sx.ha[RAID_LOCS8.indexOf(pp.part)]) || 0) * 1e6 * 1.05 + 1e6));
                     const latest = serverSessionsSummary?.[0];
-                    const needsUpdate = sx && (raidTargetMismatch(a, sx) || (sx.v < 15 && latest && sessionBuffFor(latest) === 'afflictionDuration')
+                    const needsUpdate = sx && (raidReplayStale(a, sx) || (sx.v < 15 && latest && sessionBuffFor(latest) === 'afflictionDuration')
                         || (sx.v < 17 && a.cards?.some(c => c.name === 'Fuse'))
                         || (sx.v < 16 && a.cards?.some(c => c.name === 'DecayingAttack')));
                     if ((armMis || needsUpdate) && sx.b && raidAttackTargets(a, sx).length && latest && a.raidStartedAt === latest.startedAt) { /* 網頁重算只做這一場（場次加成用這場的） */ const w = raidCsExp(a, sx); a.simExp = w ? raidExpAdjusted(a, w) : null; }
@@ -16739,7 +16742,7 @@
         const RAID_SIM_MEMO_ON = !window.RAID_SIM_MEMO_OFF, raidSimJobMemo = new Map(), raidSimMemoStat = { hit: 0, miss: 0 };
         /* 存在本機（IndexedDB）：重新整理、手機切回來也能沿用。結果只由 key（校正參數 P、玩家／盤面參數、牌組、打法、固定種子）和程式決定，
            所以模擬器、Worker、推薦版本、skills.json、瀏覽器（數學函式最後幾位可能不同）任何一個換了就整包清掉；6 小時沒用到的丟掉 */
-        const RAID_SIM_JS_V = 45, RAID_SIM_WORKER_V = 54;   // raid-sim/raidsim.js、simworker.js 的版本（改了模擬器一定要換，本機快取靠這個作廢）
+        const RAID_SIM_JS_V = 46, RAID_SIM_WORKER_V = 55;   // raid-sim/raidsim.js、simworker.js 的版本（改了模擬器一定要換，本機快取靠這個作廢）
         const RAID_SIM_MEMO_DB = 'tt2_simmemo', RAID_SIM_MEMO_TTL = 6 * 3600e3;
         function raidSimMemoTag() { return ['rs' + RAID_SIM_JS_V, 'w' + RAID_SIM_WORKER_V, 'r' + RAID_RECO_VER, 'sk1', (navigator && navigator.userAgent) || ''].join('|'); }
         const raidSimMemoIdb = { db: null, loadP: null, dirty: new Set(), timer: 0, at: new Map() };

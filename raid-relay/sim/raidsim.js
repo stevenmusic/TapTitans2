@@ -42,6 +42,27 @@ function simAttack(opt, P = P0, batch) {
   }
   return adjust(result);
 }
+// 紀錄沒有逐次觸控。每部位至少一次，其餘依傷害占比估計；占比只控制點擊順序。
+function replayPicker(targets, parts, board) {
+  if (!parts?.length || targets.length < 2) return null;
+  const weights = targets.map(l => parts.reduce((n,p) => n + (p?.part === l && p.damage > 0 ? Number(p.damage) : 0), 0));
+  const sum = weights.reduce((a,b) => a+b, 0);
+  if (!sum) return null;
+  const credit = weights.map(() => 0);
+  return i => {
+    if (i < targets.length && board[targets[i]]?.layer !== 'skeleton') return targets[i];
+    let best = -1, total = 0;
+    for (let j=0; j<targets.length; j++) {
+      if (board[targets[j]]?.layer === 'skeleton') continue;
+      total += weights[j];
+      credit[j] += weights[j];
+      if (best < 0 || credit[j] > credit[best]) best = j;
+    }
+    if (best < 0) return null;
+    credit[best] -= total;
+    return targets[best];
+  };
+}
 function simRawAttack(opt, P, batch) {
   // 效能：卡片數值表先存起來（跟外面的 A 完全一樣的查法，只是不用每次去大表找）；aLast：每張卡記上一次查的等級和數值，等級一樣就直接用（只在這一刀的模擬裡，等級不同就重查）
   const aTab = new Map(), aLast = new Map(); const A = (id, lv) => { let c = aLast.get(id); if (c !== undefined && c.lv === lv) return c.v; let a = aTab.get(id); if (a === undefined) { const s = SK[id]; a = s ? s.a : null; aTab.set(id, a); } const v = a ? a[Math.max(1, Math.min(150, Math.round(lv))) - 1] : 0; if (c === undefined) aLast.set(id, { lv, v }); else { c.lv = lv; c.v = v; } return v; };
@@ -253,7 +274,7 @@ function simRawAttack(opt, P, batch) {
       return m;
   };
   // 同一打法的整批種子共用固定傷害表。每次仍依點擊、牌序抽取亂數並依原順序累加。
-  if (batch && staticTap && !affDeck.length && !hasAstral && !has.has('TotemFairySkill') &&
+  if (!opt.replayParts && batch && staticTap && !affDeck.length && !hasAstral && !has.has('TotemFairySkill') &&
       burstDeck.every(b => ['MoonBeam','SkullBash','RazorWind','LimbBurst','Fragmentize','BarbedMorningstar','MirrorForce','Haymaker','CelestialStatic'].includes(b.id))) {
     const taps = targets.map(l => staticTap[l]);
     let tap = 0;
@@ -344,6 +365,7 @@ function simRawAttack(opt, P, batch) {
   // 無擴散時，未點擊的部位不會產生苦痛。保留原本結算順序。
   const tickLocs = !affDeck.length || hasPlague || has.has('Swarm') || has.has('CosmicBarb') ? LOCS : LOCS.filter(k => targets.includes(k));
   const hasFuse = has.has('Fuse');
+  const pickReplay = replayPicker(targets, opt.replayParts, board);
   for (let i = 0; i < opt.taps; i++) {
     const t = i * dt;
     // 同一刻先引爆再敲擊，避免 addStack 把剛到期的炸彈當成過期層丟掉。
@@ -355,7 +377,9 @@ function simRawAttack(opt, P, batch) {
       const other = P.fuseStack ? Object.keys(stacks[l]).filter(c => c !== 'Fuse').reduce((n, c) => n + liveCount(l, c, t), 0) : 0;
       out.by.Fuse += hit(l, P.aff * (P.k.Fuse || 1) * A('Fuse', effLv('Fuse', t, l)) * opt.tau * (1 + 0.5 * (x.end - x.start)) * (1 + (P.fuseStack || 0) * other) * mult('aff', l, t, 'Fuse'));
     }
-    doTap(i, targets[i % targets.length], false);
+    const target = pickReplay ? pickReplay(i) : targets[i % targets.length];
+    if (!target) break;
+    doTap(i, target, false);
     if (hasAstral && (i + 1) % 5 === 0 && hitHistory.length) doTap(i, hitHistory[Math.floor(R() * hitHistory.length)], true);
     // 苦痛持續傷害（這一小段時間）
     if (!affDeck.length) continue;   // 效能：沒有苦痛卡就不會有任何苦痛層（只有苦痛卡會加層）

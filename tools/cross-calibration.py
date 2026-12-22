@@ -46,7 +46,7 @@ def collect(guild):
             sx = sims.get(str(a.get('attackDatetime') or a['ts']) + '_' + a['player'])
             if not sx or not sx.get('by') or not sx.get('exp') or not a.get('totalDamage'):
                 continue
-            if sx.get('v',0) < (16 if 'DecayingAttack' in deck else 15):
+            if sx.get('v',0) < (17 if 'Fuse' in deck else 16 if 'DecayingAttack' in deck else 15):
                 continue
             if sx.get('cap') and sx['cap'] <= max(sx['exp'], a['totalDamage']):
                 continue

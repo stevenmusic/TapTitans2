@@ -7898,7 +7898,7 @@
                 if (!full && latest) for (const a of serverAttackLogCache || []) {
                     if (a?.raidStartedAt !== latest || a.placeholder) continue;
                     const prev = raidSimExpMap.get(raidSimExpKey(a));
-                    if (prev && prev.v < 15 && prev.ts > 0) since = Math.min(since, prev.ts);
+                    if (prev?.ts > 0 && (prev.v < 15 || (prev.v < 17 && a.cards?.some(c => c.name === 'Fuse')))) since = Math.min(since, prev.ts - 1);
                 }
                 const j = await (await fetch(`${relayUrl}/attack-sim` + (full ? '' : `?since=${since}`))).json();
                 if (full) { raidSimExpFullAt = Date.now(); raidSimExpNeedFull = false; }
@@ -8379,6 +8379,7 @@
                     const armMis = !!(sx && sx.ha && (a.parts || []).some(pp => pp && pp.layer === 'armor' && (Number(pp.damage) || 0) > (Number(sx.ha[RAID_LOCS8.indexOf(pp.part)]) || 0) * 1e6 * 1.05 + 1e6));
                     const latest = serverSessionsSummary?.[0];
                     const needsUpdate = sx && ((sx.v < 15 && latest && sessionBuffFor(latest) === 'afflictionDuration')
+                        || (sx.v < 17 && a.cards?.some(c => c.name === 'Fuse'))
                         || (sx.v < 16 && a.cards?.some(c => c.name === 'DecayingAttack')));
                     if ((armMis || needsUpdate) && sx.b && sx.tg?.length && latest && a.raidStartedAt === latest.startedAt) { /* 網頁重算只做這一場（場次加成用這場的） */ const w = raidCsExp(a, sx); a.simExp = w ? raidExpAdjusted(a, w) : null; }
                     else if (sx && sx.v >= 3 && sx.by && sx.exp) {   // 伺服器新版（v3）：模擬器跟網頁同一版，帶每張卡的傷害——直接套網頁最新的校正，跟推薦同一套算法，不用再背景重算
@@ -15962,8 +15963,8 @@
             const ebOf = (a) => { const k = raidSimExpKey(a), sx = raidSimExpMap.get(k); if (sx && sx.v >= 3 && sx.by) return { t: sx.t || 0, b: sx.by, v: sx.v }; const e = raidCsExpBy.get(k); return e ? { ...e, v: 0 } : null; };
             /* 伺服器升版只重算用到改動卡片的刀（跟 raid-relay/simexp.js 的 VER_CARDS 一樣），其他刀版本號不變但結果一樣：
                只排除「版本比較舊、而且用到之後改過的卡」的刀（還是舊模擬器的應打） */
-            const VER_CARDS = { 5: ['DecayingAttack'], 6: ['PlagueAttack'], 7: ['InnerTruth'], 8: ['TriangleSupport'], 10: ['WhipOfLightning'], 11: ['WhipOfLightning', 'PowerBubble'], 12: ['PowerBubble'], 13: ['PowerBubble'], 14: ['PowerBubble'], 16: ['DecayingAttack'] };
-            let vMax = 16; atks.forEach(a => { const e = ebOf(a); if (e && e.v > vMax) vMax = e.v; });
+            const VER_CARDS = { 5: ['DecayingAttack'], 6: ['PlagueAttack'], 7: ['InnerTruth'], 8: ['TriangleSupport'], 10: ['WhipOfLightning'], 11: ['WhipOfLightning', 'PowerBubble'], 12: ['PowerBubble'], 13: ['PowerBubble'], 14: ['PowerBubble'], 16: ['DecayingAttack'], 17: ['Fuse'] };
+            let vMax = 17; atks.forEach(a => { const e = ebOf(a); if (e && e.v > vMax) vMax = e.v; });
             const stale = (a, v) => { if (!(v >= 3)) return true; const cs = a.cards.map(c => c.name); for (let x = v + 1; x <= vMax; x++) if ((VER_CARDS[x] || []).some(c => cs.includes(c))) return true; return false; };
             const ebMap = new Map(); atks.forEach(a => { const e = ebOf(a); if (e && !(durationStarts.has(a.raidStartedAt) && e.v < 15) && (!vMax || !stale(a, e.v))) ebMap.set(raidSimExpKey(a), e); });
             /* 滾動校正：所有牌組用同一套規則，不設「幾刀以上才修」的門檻，刀數少就少修一點、刀數多就修足（收縮估計）：
@@ -16727,7 +16728,7 @@
         const RAID_SIM_MEMO_ON = !window.RAID_SIM_MEMO_OFF, raidSimJobMemo = new Map(), raidSimMemoStat = { hit: 0, miss: 0 };
         /* 存在本機（IndexedDB）：重新整理、手機切回來也能沿用。結果只由 key（校正參數 P、玩家／盤面參數、牌組、打法、固定種子）和程式決定，
            所以模擬器、Worker、推薦版本、skills.json、瀏覽器（數學函式最後幾位可能不同）任何一個換了就整包清掉；6 小時沒用到的丟掉 */
-        const RAID_SIM_JS_V = 44, RAID_SIM_WORKER_V = 53;   // raid-sim/raidsim.js、simworker.js 的版本（改了模擬器一定要換，本機快取靠這個作廢）
+        const RAID_SIM_JS_V = 45, RAID_SIM_WORKER_V = 54;   // raid-sim/raidsim.js、simworker.js 的版本（改了模擬器一定要換，本機快取靠這個作廢）
         const RAID_SIM_MEMO_DB = 'tt2_simmemo', RAID_SIM_MEMO_TTL = 6 * 3600e3;
         function raidSimMemoTag() { return ['rs' + RAID_SIM_JS_V, 'w' + RAID_SIM_WORKER_V, 'r' + RAID_RECO_VER, 'sk1', (navigator && navigator.userAgent) || ''].join('|'); }
         const raidSimMemoIdb = { db: null, loadP: null, dirty: new Set(), timer: 0, at: new Map() };

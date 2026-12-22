@@ -66,11 +66,12 @@ const assert = require('node:assert/strict');
           ['unlisted',['MoonBeam','MirrorForce','TeamTactics'],1e10],
           ['armor',['RazorWind','Fragmentize','BurstBoost'],21000000],
           ['aff',['PlagueAttack','CrushingVoid','SandsOfTime'],1e10],
+          ['fuse',['Fuse','BurningAttack','BattleDrums'],1e10],
           ['known',['MoonBeam','MirrorForce','TeamTactics'],1e10],
           ['burst',['MoonBeam','MirrorForce','ExecutionersAxe'],1e10]
         ]){
           const names=byPartOrderCards(cs);
-          const a={player:'Test',playerCode:'test',ts:id,cards:names.map(name=>({name,level:50}))};
+          const a={player:'Test',playerCode:'test',ts:id,cards:names.map(name=>({name,level:50+(raidSimSeasonBonus()[name]||0)}))};
           raw.cards=names.map(skill_name=>({skill_name,level:50}));
           raidState.parts.Head.armor=hp;raidState.parts.Head.body=1e10;
           raidBannedParts=Object.keys(raidState.parts).filter(k=>k!=='Head');

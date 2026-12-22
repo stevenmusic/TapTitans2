@@ -201,7 +201,8 @@ function simRawAttack(opt, P, batch) {
     const s = SK[id];
     let dur = s.dur;
     if (id === 'PowerBubble' && P.bubbleDur) dur = P.bubbleDur;   // 腐蝕性氣泡實際持續時間比卡片數值短（攻擊紀錄：打 1 個部位 實際÷模擬 1.11、5 個以上 0.82；改 2 秒後各部位數都在 ±2%；326 刀再細調成 1.85 秒，其他王打 4 個以上部位不再高估約 4%）
-    if (buff.affDuration) dur *= 1 + buff.affDuration;
+    // 核融炸彈用卡片的引信秒數。M-1 重播推定場次苦痛加成只延長持續效果。
+    if (id !== 'Fuse' && buff.affDuration) dur *= 1 + buff.affDuration;
     // 時間之沙（卡片說明：其他苦痛持續時間 +100%）：有時間之沙在的時候（P.sandsGlobal：任何部位），新套上的苦痛持續時間加倍，電擊也算；P.sandsNoExt：不回頭延長已經在的苦痛
     // （M-44、M-46 帶沙 169 刀：整體誤差 0.217→0.073，電擊單打／多部位都 1.0，原本電擊＋沙漏的補丁拿掉）
     const sandsOn = inherit || has.has('SandsOfTime') && (P.sandsGlobal ? LOCS.some(l => liveCount(l, 'SandsOfTime', t)) : liveCount(loc, 'SandsOfTime', t));
@@ -210,7 +211,7 @@ function simRawAttack(opt, P, batch) {
     if (id === 'SandsOfTime') { // 時間之沙：套上去時，這個部位其他苦痛延長
       if (!P.sandsNoExt) for (const l2 of (P.sandsGlobal ? LOCS : [loc])) for (const o in stacks[l2]) if (o !== 'SandsOfTime' && !(P.sandsExtSkip && o === 'CosmicBarb')) stacks[l2][o].forEach(x => { if (x.end > t) x.end += (x.end - t) * (P.sandsMul ? P.sandsMul - 1 : 1); });
     }
-    if (id === 'PoisonAttack' || id === 'PowerBubble' || id === 'Fuse') arr.forEach(x => { x.end = t + dur; x.start = id === 'Fuse' ? x.start : x.start; });
+    if (id === 'PoisonAttack' || id === 'PowerBubble') arr.forEach(x => { x.end = t + dur; });
     if (id === 'Fuse' && arr.length) { arr[0].end = t + dur; if (P.fuseReset) arr[0].start = t; stacks[loc][id] = arr; return; }
     if (arr.length >= s.stk) {
       if (id === 'Swarm') { const others = LOCS.filter(x => x !== loc && board[x] && board[x].layer !== 'banned' && board[x].layer !== 'skeleton' && liveCount(x, id, t) < s.stk); if (others.length) return addStack(others[Math.floor(R() * others.length)], id, t); }
@@ -342,8 +343,18 @@ function simRawAttack(opt, P, batch) {
   };
   // 無擴散時，未點擊的部位不會產生苦痛。保留原本結算順序。
   const tickLocs = !affDeck.length || hasPlague || has.has('Swarm') || has.has('CosmicBarb') ? LOCS : LOCS.filter(k => targets.includes(k));
+  const hasFuse = has.has('Fuse');
   for (let i = 0; i < opt.taps; i++) {
     const t = i * dt;
+    // 同一刻先引爆再敲擊，避免 addStack 把剛到期的炸彈當成過期層丟掉。
+    if (hasFuse) for (const l of tickLocs) {
+      const bombs = stacks[l].Fuse;
+      const x = bombs && bombs[0]; // 核融炸彈每個部位最多一枚
+      if (!x || x.end > t + 1e-9) continue;
+      bombs.length = 0;
+      const other = P.fuseStack ? Object.keys(stacks[l]).filter(c => c !== 'Fuse').reduce((n, c) => n + liveCount(l, c, t), 0) : 0;
+      out.by.Fuse += hit(l, P.aff * (P.k.Fuse || 1) * A('Fuse', effLv('Fuse', t, l)) * opt.tau * (1 + 0.5 * (x.end - x.start)) * (1 + (P.fuseStack || 0) * other) * mult('aff', l, t, 'Fuse'));
+    }
     doTap(i, targets[i % targets.length], false);
     if (hasAstral && (i + 1) % 5 === 0 && hitHistory.length) doTap(i, hitHistory[Math.floor(R() * hitHistory.length)], true);
     // 苦痛持續傷害（這一小段時間）
@@ -379,12 +390,7 @@ function simRawAttack(opt, P, batch) {
       const ks = sKeys[l], kn = ks.length;
       for (let ki = 0; ki < kn; ki++) { const id = ks[ki];
         const liveN = liveCount(l, id, t);
-        if (id === 'Fuse') { // 時間到才爆：已到期的爆開
-          const done = stacks[l][id].filter(x => x.end <= t && !x.boom);
-          done.forEach(x => { x.boom = true; const other = P.fuseStack ? Object.keys(stacks[l]).filter(c => c !== 'Fuse').reduce((n, c) => n + liveCount(l, c, t), 0) : 0; out.by.Fuse += hit(l, P.aff * (P.k.Fuse || 1) * A('Fuse', effLv('Fuse', t, l)) * opt.tau * (1 + 0.5 * (x.end - x.start)) * (1 + (P.fuseStack || 0) * other) * mult('aff', l, t, 'Fuse')); });
-          stacks[l][id] = stacks[l][id].filter(x => !x.boom);
-          continue;
-        }
+        if (id === 'Fuse') continue;
         if (!liveN || id === 'PowerBubble' && false) continue;
         const strength = hasPotion ? affPower(id, effLv(id, t, l)) : power[id];
         let m = 1;

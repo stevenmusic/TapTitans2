@@ -1805,9 +1805,9 @@ function watcherHandleAttack(payload) {
 }
 
 // 模擬用的場次環境：場次加成、門票
-function simEnvBuffs() {
+function simEnvBuffs(areaBuffs = watcherAreaBuffs, morale = watcherMorale) {
   const buff = {}; let extraSec = 0;
-  (watcherAreaBuffs || []).forEach(b => {
+  (areaBuffs || []).forEach(b => {
     const a = Number(b.bonus_amount) || 0;
     if (b.bonus_type === 'BurstChance') buff.burstChance = a - 1;
     else if (b.bonus_type === 'AfflictedChance') buff.affChance = a - 1;
@@ -1818,7 +1818,7 @@ function simEnvBuffs() {
     else if (b.bonus_type === 'SupportEffect') buff.supportEffect = a;
     else if (b.bonus_type === 'RaidAttackDuration') extraSec = a;
   });
-  return { buff, extraSec, morale: watcherMorale || 0.3 };
+  return { buff, extraSec, morale: morale || 0.3 };
 }
 // 這一刀打之前的部位狀態（attack context）＋禁打＋詛咒
 function simEnvLive(ctx) {
@@ -2798,19 +2798,44 @@ app.get('/attack-sim', safeRoute(async (req, res) => {
 }));
 app.get('/deck-list', async (req, res) => { try { res.json({ decks: await simExp.getDeckList() }); } catch (e) { res.status(500).json({ error: '讀取失敗' }); } });
 // 補算這一場：等開場快照（門票、加成、禁打）和官方帳號資料都到了，用 seed＋攻擊順序還原部位狀態
+let lastSnapshotBackfill = null;
 async function simExpBackfill() {
   try {
     await dbReady;
-    if (!watcherCurrentRaidStartedAt || !watcherCurrentRaidLevel || !clanDataLatest || !watcherMorale) { setTimeout(simExpBackfill, 60 * 1000); return; }
-    setTimeout(simExpBackfill, 10 * 60 * 1000);   /* 之後每 10 分鐘再補一次：新的一場開打後、或某刀進來當下帳號資料／盤面還沒到沒算到，都會補上（已經是新版的刀直接跳過） */
-    const at = watcherCurrentRaidStartedAt.replace('Z', '').slice(0, 19);
+    const live = !!watcherCurrentRaidStartedAt;
+    if (!clanDataLatest || (live && (!watcherCurrentRaidLevel || !watcherMorale))) {
+      setTimeout(simExpBackfill, 60 * 1000);
+      return;
+    }
+    setTimeout(simExpBackfill, 10 * 60 * 1000);
+    let start = watcherCurrentRaidStartedAt, level = watcherCurrentRaidLevel;
+    let titans = watcherRaidTitans, targets = watcherTitanTarget, env = simEnvBuffs();
+    // 休戰重啟後僅用最後一刀所屬的完整快照，不混用預告或修改監聽器狀態。
+    if (!live) {
+      const last = cacheAllAttacksSorted().at(-1);
+      start = last?.raidStartedAt;
+      if (!start || start === lastSnapshotBackfill) return;
+      const snap = await db.execute({sql:'SELECT data FROM raid_snapshots WHERE started_at = ?', args:[start]});
+      const payload = JSON.parse(snap.rows[0]?.data || 'null');
+      const saved = payload?.raid, morale = Number(payload?.morale?.bonus_amount);
+      if (payload?.raid_started_at !== start || !saved?.level || !(morale > 0) ||
+          !Array.isArray(saved.area_buffs) || !Array.isArray(saved.titans) ||
+          !Array.isArray(payload.titan_target) || Number(saved.level) !== Number(last.raidLevelTier)) return;
+      level = Number(saved.level);
+      titans = saved.titans;
+      targets = payload.titan_target;
+      env = simEnvBuffs(saved.area_buffs, morale);
+    }
+    const at = start.replace('Z', '').slice(0, 19);
     const r = await db.execute({ sql: 'SELECT data FROM raid_seed WHERE valid_from <= ? AND (expire_at IS NULL OR expire_at >= ?) ORDER BY id DESC LIMIT 1', args: [at, at] });
     const seed = r.rows.length ? JSON.parse(r.rows[0].data) : null;
-    const raid = seed && (seed.raids || []).find(x => x.t === 9999 && x.l === watcherCurrentRaidLevel);
-    const names = Object.fromEntries((watcherRaidTitans || []).map(t => [t.enemy_id, t.enemy_name]));
+    const raid = seed && (seed.raids || []).find(x => x.t === 9999 && x.l === level);
+    const names = Object.fromEntries((titans || []).map(t => [t.enemy_id, t.enemy_name]));
     const bansByName = {};
-    (watcherTitanTarget || []).forEach(t => { const n = names[t.enemy_id]; if (n && Array.isArray(t.state)) bansByName[n] = t.state.filter(x => String(x.state) === '1').map(x => x.id); });
-    const n = await simExp.backfill(watcherCurrentRaidStartedAt, raid, bansByName, simEnvBuffs());
+    (targets || []).forEach(t => { const n = names[t.enemy_id]; if (n && Array.isArray(t.state)) bansByName[n] = t.state.filter(x => String(x.state) === '1').map(x => x.id); });
+    if (!raid || (live ? watcherCurrentRaidStartedAt !== start : watcherCurrentRaidStartedAt)) return;
+    const n = await simExp.backfill(start, raid, bansByName, env);
+    if (!live) lastSnapshotBackfill = start;
     if (n) console.log(`[simexp] 補算這一場 ${n} 刀（背景排隊）`);
   } catch (e) { console.error('[simexp] 補算失敗:', e && e.message ? e.message : e); }
 }

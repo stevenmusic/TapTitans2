@@ -7317,7 +7317,7 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_VER = 146;
+        const RAID_RECO_VER = 147;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -12825,6 +12825,10 @@
             const got = Object.fromEntries(keys.map(k => [k, recoLocalGet(k)]));
             for (let i = 0; i < keys.length; i++) { const rem = got[keys[i]]; if (rem && Array.isArray(rem.rows) && rem.rows.length) {
                 const ent = { ...rem, used: new Set(rem.used || []), calcAt: rem.calcAt || rem.at };
+                if (rem.rows?.some(x => x.nextBoss)) {
+                    const band = raidSplitBand(raidState, raidBannedParts, rem.n);
+                    if (!raidNextOn() || band === 'off' || !String(rem.sig).startsWith('["next' + band)) continue;
+                }
                 const lk = r.player + raidRecoModeKey(); if (vers[i] === RAID_RECO_VER && !raidRecoLast.has(lk)) raidRecoLast.set(lk, ent);
                 /* 只在同一隻王、他沒再出刀時顯示（出刀後、換王後的舊推薦不對）；沿用與否照樣交給 raidRecoReuse 判斷 */
                 { const ci = raidPlayerCycleInfo(r.player, r.attacks), nr = raidNextRaidPending() || ci.remaining <= 0, usedNow = nr ? [] : [...(ci.used || [])], nNow = Math.min(nr ? RAID_ATTACKS_PER_CYCLE : ci.remaining, RAID_ATTACKS_MAX);
@@ -13015,13 +13019,30 @@
             if (Array.isArray(pv) && pv.length) return pv.slice();
             return ticketBestBansAuto(t, sr);
         }
+        // 分段用可打部位的盔甲及肉體。擊殺需求另按遊戲的斬殺線計算。
+        function raidSplitBand(state, banned, n) {
+            if (!(n >= 2) || !(state?.currentHp > 0) || !state.parts) return 'off';
+            const skip = new Set(banned || []);
+            let hp = 0, max = 0;
+            for (const [k, part] of Object.entries(state.parts)) {
+                if (skip.has(k)) continue;
+                for (const layer of ['armor','body']) {
+                    const remaining = Math.max(0, Number(part[layer]) || 0);
+                    hp += remaining;
+                    max += Math.max(remaining, Number(part[layer + 'Max']) || 0);
+                }
+            }
+            if (!(hp > 0 && max > 0) || hp >= max * 0.25) return 'off';
+            return hp <= max * 0.05 ? 'finish' : hp <= max * 0.15 ? 'joint' : 'watch';
+        }
         async function raidNextBossSplit(n, who) {
-            if (!raidState || !raidState.parts || n < 1) return null;
-            /* 下一場還沒開打（預估）：一樣照第一輪全公會打得到多少，算第一隻王會不會在第一輪就死、要留幾組給第二隻王
-               （不然會把整輪 6 組都排給第一隻，連 6 骨架才打的凱旋行軍都排進去，但第一隻王早就死了） */
+            const band = raidSplitBand(raidState, raidBannedParts, n);
+            if (band === 'off') {
+                if (who && raidSplitPlan.get(who)) raidSplitPlan.delete(who);
+                return null;
+            }
             const pending = raidNextRaidPending();
-            const killLeft = Number(raidState.currentHp) || 0; if (!(killLeft > 0)) return null;
-            // 要打死：能打的部位剩的盔甲（要先拆掉才打得到肉體）＋ 離斬殺線剩的血
+            const killLeft = Number(raidState.currentHp);
             const ban0 = new Set(raidBannedParts || []), armorLeft = Object.entries(raidState.parts).filter(([k]) => !ban0.has(k)).reduce((t, [, x]) => t + Math.max(0, Number(x.armor) || 0), 0);
             const left = killLeft + armorLeft;
             const sa = serverSessionsSummary && serverSessionsSummary[0] && serverSessionsSummary[0].startedAt;
@@ -13037,7 +13058,7 @@
             let eta = null;
             if (!pending) { const now = Date.now(), hr = (Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []).filter(a => a && !a.placeholder && a.raidStartedAt === sa && a.totalDamage > 0 && now - a.ts < 3600e3).reduce((t, a) => t + a.totalDamage, 0);
                 eta = hr > 0 ? left / hr * 60 : Infinity;
-                if (!planOn && !(eta <= (lastM ? 75 : RAID_SPLIT_ETA_MIN))) { if (who) { raidNextSplitLast.set(who, { boss: raidBossId(), n, m: 0 }); raidSplitPlan.delete(who); } return null; } }
+                if (band === 'watch' && !planOn && !(eta <= (lastM ? 75 : RAID_SPLIT_ETA_MIN))) { if (who) { raidNextSplitLast.set(who, { boss: raidBossId(), n, m: 0 }); raidSplitPlan.delete(who); } return null; } }
             const raw = n * left / roundDmg;
             let m, fixed = false;
             if (planOn) { m = Math.max(0, plan.m - (plan.n - n)); fixed = true; }   // 0：這隻王分配的都打完了，剩下全部留給下一隻王（等這隻王死）
@@ -13047,7 +13068,7 @@
                 m = Math.ceil(raw - 1e-9);
                 if (m >= n) { if (who) { raidNextSplitLast.set(who, { boss: raidBossId(), n, m: 0 }); raidSplitPlan.delete(who); } return null; }
                 m = Math.max(1, m);
-                if (lastM && lastM >= m && lastM - raw < 0.8) m = lastM; }   // 上次的組數還夠打死、差不到一組：維持上次的組數
+                if (band !== 'finish' && lastM && lastM >= m && lastM - raw < 0.8) m = lastM; }   // 上次的組數還夠打死、差不到一組：維持上次的組數
             if (who) raidNextSplitLast.set(who, { boss: raidBossId(), n, m });
             if (pending) await raidSimEnv();   // 預估的下一場：先載好涵蓋那天的 seed
             const sr = pending ? raidPreviewSeedRaid() : typeof bossHpSeedRaid === 'function' ? bossHpSeedRaid() : null, cur = raidState.bossOrdinal || 0;   // 預估的下一場：用下一場那一關的出王順序（bossHpSeedRaid 是上一場的）
@@ -13070,7 +13091,7 @@
             const c0 = t.c && t.c[0], curse = c0 ? { type: /^Burst/.test(c0[0]) ? 'Burst' : /^Afflict/.test(c0[0]) ? 'Afflicted' : 'Body', per: Math.abs(Number(c0[1]) || 0) } : null;
             const decayMax = Object.fromEntries(open.map(k => [k,[Math.max(+t.p[k][0] || 0,+t.p[k][1] || 0),+t.p[k][2] || 0]]));
             const envN = { ...env, board, open, plans, curse, hp, hpA, decayMax, miss:null, hpSim: undefined, strategy: undefined };
-            return { m, name, envN, fixed, E: raw, after: Math.max(0, roundDmg - left), eta: eta != null && isFinite(eta) ? Math.max(1, Math.round(eta)) : null };   // after：這隻王打死後，這輪公會還能打下一隻王多少（等不等得到晨星、瘋狂無效的時機）   // E：照全公會進度估，他這輪在這隻王死前大約還能打幾刀（小數）
+            return { band, m, name, envN, fixed, E: raw, after: Math.max(0, roundDmg - left), eta: eta != null && isFinite(eta) ? Math.max(1, Math.round(eta)) : null };   // after：這隻王打死後，這輪公會還能打下一隻王多少（等不等得到晨星、瘋狂無效的時機）   // E：照全公會進度估，他這輪在這隻王死前大約還能打幾刀（小數）
         }
         /* 下一隻王的 k 組也照「一組一組扣部位剩的血」算（跟這隻王一樣用 raidSimDeplete）：前面的組把某個部位（例如詛咒甲）打光了，
            後面打同一個部位的組改打別的部位、或照打光後的盤面重新模擬。原本每組都假設部位滿血，兩組都去打同一塊詛咒甲，其實詛咒甲不夠吃 */
@@ -13424,7 +13445,7 @@
         /* 這場的加成類型（加成數值＋延長秒數）：換場次時加成不同，上一場加成算的推薦不能先拿出來顯示（Steven：換場後第一次按推薦，先跳出上一場加成的牌組）；加成一樣才沿用 */
         let raidRecoBuffLast = null;
         async function raidRecoBuffReady() { if (raidRecoBuffLast == null) { try { await raidSimEnv(); } catch (e) {} } return raidRecoBuffLast; }
-        function raidRecoSameTurn(sigA, sigB) { const a = String(sigA || '').split('|'), b = String(sigB || '').split('|'); return a.length >= 9 && [3, 4, 5, 6, 8].every(i => a[i] === b[i]); }   // raidRecoStateSig：王、第幾輪、剩幾刀、用過的卡、加成類型
+        function raidRecoSameTurn(sigA, sigB) { const a = String(sigA || '').split('|'), b = String(sigB || '').split('|'); return a.length >= 9 && [0, 1, 3, 4, 5, 6, 8].every(i => a[i] === b[i]); }   // raidRecoStateSig：王、第幾輪、剩幾刀、用過的卡、加成類型
         function raidRecoStaleHtml(name, pct) {
             let h = raidLogRecoStale.get(name); if (!h) return null;
             { const r = (raidLogLastRanked || []).find(x => x && x.player === name), m = h.match(/^<!--([^>]*)-->/); if (r && !(m && raidRecoSameTurn(m[1], raidRecoStateSig(r)))) return null; }
@@ -13525,7 +13546,7 @@
                 raidLogRenderPlayerReco(r);
             });
         }
-        function raidRecoStateSig(r) { const ci = raidPlayerCycleInfo(r.player, r.attacks); return ['s1', raidNextOn() ? 'next' : '', raidNextRaidPending() ? 'next' : '', raidBossId(), ci.cycle, ci.remaining, [...(ci.used || [])].sort().join('+'), raidRecoFinPref.has(r.player) ? (raidRecoFinPref.get(r.player) ? 'F1' : 'F0') : 'Fa', raidRecoBuffLast || '?'].join('|'); }
+        function raidRecoStateSig(r) { const ci = raidPlayerCycleInfo(r.player, r.attacks); return ['s2', raidNextOn() ? raidSplitBand(raidState, raidBannedParts, ci.remaining) : 'off', raidNextRaidPending() ? 'next' : '', raidBossId(), ci.cycle, ci.remaining, [...(ci.used || [])].sort().join('+'), raidRecoFinPref.has(r.player) ? (raidRecoFinPref.get(r.player) ? 'F1' : 'F0') : 'Fa', raidRecoBuffLast || '?'].join('|'); }
         const raidRecoGen = new Map();   // 每次重畫推薦加 1：只有最新那一次算完才寫畫面
         // 正在算的時候，畫面因為別人出刀、血量變而重畫：這個人自己的狀態（輪次、剩幾刀、用過的卡、開關）沒變就不從頭重算，
         // 只把目前進度畫回新的框，記一個「待更新」；算完再補一次（血量變的部分沿用快取，很快）
@@ -13723,7 +13744,7 @@
                     //   （原本 n 組是卡片不重複、加總最高；拿掉打掉的那組，剩下 n−1 組在剩下的卡裡一定也是最高，否則加回那組會比原本更高）
                     if (!quick) await raidRecoCalWait(r);   /* 校正還沒算好（剛打開網頁，這兩場的應打還在載）就先等：不然先用沒校正的算一次，校正好了 2 分鐘後又整批重算 */
                     const split0 = raidNextOn() && (!nextRound || predicted) ? await raidNextBossSplit(Math.min(info.remaining || 0, RAID_ATTACKS_MAX), r.player).catch(() => null) : null;   // 要留幾組給下一隻王（王的血一直在掉，組數變了要重算）
-                    const reuseSig = JSON.stringify([raidNextOn() ? 'next' + (split0 ? split0.m : 0) : '', raidBossId(), (raidBannedParts || []).slice().sort(), Object.entries(raidState.parts).map(([k, x]) => k + ((Number(x.armor) || 0) > 0 ? (x.cursed ? 'a' : 'A') : (Number(x.body) || 0) > 0 ? 'B' : 'S')).sort(), (ph => ph ? ph.phase + ':' + (ph.order || []).join(',') : '')(raidPhaseInfo(await raidSimEnv())) , nextRound, voidLaterGo, sixNow, raidRecoFinPref.get(r.player), raidRecoVoidPref.get(r.player), !!(skel && skel.ok), raidRecoModeKey(), await (async () => { const e = await raidSimEnv(); return JSON.stringify([e.buff, e.extraSec, e.curse, e.morale]); })(), raidCalSig()]);   /* 凱旋行軍／瘋狂無效等不等得到變了也要重算；校正換了也重算（不然沿用舊校正算的推薦、伺服器共用的別台裝置舊結果，跟牌組頁、攻擊紀錄的應打對不上） */
+                    const reuseSig = JSON.stringify([raidNextOn() ? 'next' + (split0 ? split0.band + split0.m : 'off') : '', raidBossId(), (raidBannedParts || []).slice().sort(), Object.entries(raidState.parts).map(([k, x]) => k + ((Number(x.armor) || 0) > 0 ? (x.cursed ? 'a' : 'A') : (Number(x.body) || 0) > 0 ? 'B' : 'S')).sort(), (ph => ph ? ph.phase + ':' + (ph.order || []).join(',') : '')(raidPhaseInfo(await raidSimEnv())) , nextRound, voidLaterGo, sixNow, raidRecoFinPref.get(r.player), raidRecoVoidPref.get(r.player), !!(skel && skel.ok), raidRecoModeKey(), await (async () => { const e = await raidSimEnv(); return JSON.stringify([e.buff, e.extraSec, e.curse, e.morale]); })(), raidCalSig()]);   /* 凱旋行軍／瘋狂無效等不等得到變了也要重算；校正換了也重算（不然沿用舊校正算的推薦、伺服器共用的別台裝置舊結果，跟牌組頁、攻擊紀錄的應打對不上） */
                     const meNow0 = (() => { const v = raidAccountInfo(r.player); return v ? raidSimPlayerNow(v, { morale: 0, season: raidSimSeasonBonus() }) : null; })(), lvNow = meNow0 ? meNow0.lv : {};
                     const pwNow = raidRecoPower(meNow0);   // 帳號整體強度（突襲等級、忠誠度、死靈熊研究）：變了也要重算（以前只看卡片等級，mfchen 升級後沿用的推薦應打少算 1.9%）   // 卡片等級（換水晶、攻擊紀錄等級更新）：沿用的組用到的卡等級變了就重算
                     const force = raidRecoForce.has(r.player);   // 手動按的：這次不沿用。算完才清掉（排隊時被新的一次取代，新的那次也要照樣重算，不能變成沿用）
@@ -13787,6 +13808,13 @@
                           /* 換王時：這隻王挑一次、下一隻王的候選算一次，再一起窮舉（卡片不重複、加總最高）。
                              不再做「先排哪邊、輪流重排」好幾輪：推薦是建議，打法交給玩家臨場判斷，算太久反而沒用 */
                           const best = [], out = {};
+                          // 觀察期及收尾先排本王，剩餘卡才給下一隻，省去跨王聯合搜尋。
+                          if (split.band !== 'joint') {
+                              const current = await pk({ ...infoP, remaining: split.m }, seg(2, 75));
+                              if (!current || current.length !== split.m) return pk(infoP, seg(75, 99));
+                              const next = await raidSimNextBossPick(r, { ...infoP, used: usedPlus(current) }, data, split, n0 - split.m, seg(75, 99));
+                              return next?.length === n0 - split.m ? current.concat(next) : pk(infoP, seg(75, 99));
+                          }
                           await raidSimNextBossPick(r, infoP, data, split, n0 - split.m, seg(2, 30)); raidRecoProgSet(r.player, '計算中 30%');   // 下一隻王的候選表（全部卡）
                           const C0 = await pk({ ...infoP, remaining: split.m, poolOut: out }, seg(30, 85)); raidRecoProgSet(r.player, '計算中 88%');
                           const N0 = C0 ? await raidSimNextBossPick(r, { ...infoP, used: usedPlus(C0) }, data, split, n0 - split.m, seg(85, 98)) : null;

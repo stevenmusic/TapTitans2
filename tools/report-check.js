@@ -28,11 +28,18 @@ const path = require('node:path');
           if(cols.length!==2 || cols[0].rows.length!==26 || cols[1].rows.length!==n-23) throw Error('two-column split');
           for (const [i,col] of [...cols].entries()) {
             const cell = col.rows[1].cells[0];
-            if (getComputedStyle(cell).fontWeight !== '600') throw Error('report name weight');
-            if (getComputedStyle(col.rows[1].cells[1]).fontWeight !== '900') throw Error('report number weight');
+            if (getComputedStyle(cell).fontWeight !== '400') throw Error('report name weight');
+            if (getComputedStyle(col.rows[1].cells[1]).fontWeight !== '700') throw Error('report number weight');
             if (cell.offsetWidth !== [205,172][i] || cell.offsetHeight !== 33) throw Error('M-56 layout');
-            if (parseFloat(getComputedStyle(cell).fontSize) !== 16.5) throw Error('text shrank');
+            if (parseFloat(getComputedStyle(cell).fontSize) !== 17.5) throw Error('text shrank');
           }
+          const rates = [0, .3, 5, 5.01].map(rate => {
+            const w = buildRaidReportImageNode([{player:'a',count:1,rate,total:1e9,accident:0,net:1e9,avg:1e9}],summary,[]);
+            document.body.appendChild(w);
+            const c = getComputedStyle(w.querySelector('tbody td.rate')).color; w.remove(); return c;
+          });
+          if (rates.join('|') !== 'rgb(111, 125, 143)|rgb(26, 26, 26)|rgb(26, 26, 26)|rgb(211, 47, 47)') throw Error('rate colors ' + rates.join('|'));
+          if ([...wrap.querySelectorAll('.card')].some(c => c.scrollHeight > c.clientHeight)) throw Error('card overflow');
           if([...cols].some(table=>table.scrollWidth>table.parentNode.clientWidth+1)) throw Error('clipping');
           wrap.remove();
         }

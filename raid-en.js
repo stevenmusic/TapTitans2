@@ -19,6 +19,7 @@
 梭哈：全部打現在這隻王，傷害高的先=All-in: everything on the current boss, strongest first
 配卡：他用的牌 ÷ 推薦的牌（都打最好的部位）；部位：他打的部位 ÷ 同一副牌最好的部位；打法：實際傷害 ÷ 應打。灰色「參考」＝只有 1 輪，誤差約 5%=Deck: his deck ÷ recommended decks (both on their best parts); Parts: parts he hit ÷ best parts for the same deck; Play: actual ÷ expected. Grey "(ref)" = only 1 round, about ±5%
 （參考）= (ref)
+舊規則的數字，背景重算好會換掉=From the previous rules; updated once recalculated
 整輪都算好後顯示百分比=Shown once the whole round is calculated
 📱 iOS 上要先把此網頁「加入主畫面」，並從主畫面圖示打開，才能開啟通知（Safari／Chrome／Edge 都適用）=📱 On iOS, add this page to the Home Screen and open it from the icon first, then you can turn on notifications (Safari/Chrome/Edge)
 上要先把此網頁「加入主畫面」，並從主畫面圖示打開，才能開啟通知（Safari／Chrome／Edge 都適用）=, add this page to the Home Screen and open it from the icon first, then you can turn on notifications (Safari/Chrome/Edge)

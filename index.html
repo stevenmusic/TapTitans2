@@ -17243,6 +17243,11 @@
                每組現在最多只能打到「平均分到每個部位、不超過剩血」；剩血只會越來越少，所以這個值不會低估。
                只砍掉不可能更高的分支（留一點誤差空間），挑出來的組合跟全部試過一樣 */
             const parts = hp ? Object.keys(hp) : [], left = parts.map(k => hp[k]), nP = parts.length, SLACK = 1 + 1e-9;
+            /* 幾組加起來就快把王打光時，幾千萬種組合的合計都差不到 1%（比模擬誤差還小），硬找絕對最高會永遠算不完。
+               前 RAID_BEST_EXACT 步照舊找絕對最高；還沒完就慢慢放寬：合計多不到 0.1%、0.2%……的分支不再找，最多放寬到 3%。
+               照步數、不照時間，每台裝置挑出來的才會一樣 */
+            const RAID_BEST_EXACT = 300000;
+            const enough = () => ticks < RAID_BEST_EXACT ? high : high * (1 + Math.min(0.03, (ticks - RAID_BEST_EXACT) / RAID_BEST_EXACT * 0.002));
             const hits = hp && pool.map(o => { if (o.reserve || o.flakLater) return null; const tg = o.tg || []; return { per: (o.avg || 0) / Math.max(1, tg.length), at: tg.map(k => parts.indexOf(k)).filter(k => k >= 0) }; });
             const gainOf = i => { const h = hits[i]; if (!h) return pool[i].avg; let g = 0; for (const k of h.at) g += h.per < left[k] ? h.per : left[k] > 0 ? left[k] : 0; return g; };
             const pay = i => { const h = hits[i]; if (!h) return null; return h.at.map(k => { const old = left[k]; left[k] = Math.max(0, old - h.per); return old; }); };
@@ -17273,7 +17278,7 @@
                 if (!need) return;
                 if (hp && best.length === n) {
                     let ceiling = total + Object.values(hp).reduce((s,v) => s + v, 0);
-                    if (ceiling <= high) {
+                    if (ceiling <= enough()) {
                         const kinds = new Set();
                         for (const index of future) {
                             const o = pool[index];
@@ -17281,24 +17286,24 @@
                             if (kinds.has(kind) || !free(index)) continue;
                             kinds.add(kind);
                             ceiling += o.avg;
-                            if (kinds.size === need || ceiling > high) break;
+                            if (kinds.size === need || ceiling > enough()) break;
                         }
-                        if (ceiling <= high) return;
+                        if (ceiling <= enough()) return;
                     }
                 }
                 let gains = null, rest = 0;
                 if (hp && best.length === n && need > 1) {
                     gains = new Float64Array(pool.length); const m = limit(start, need, gains);
                     if ((ticks += pool.length >> 3) % 15000 < pool.length >> 3) yield;
-                    if ((total + Math.min(m.all, m.room)) * SLACK <= high) return;
+                    if ((total + Math.min(m.all, m.room)) * SLACK <= enough()) return;
                     for (let q = 0; q < need - 1 && q < m.top.length; q++) rest += m.top[q];
                 }
                 for (let i = start; i < pool.length; i++) {
-                    if (gains && (gains[i] < 0 || (total + gains[i] + rest) * SLACK <= high)) continue;
+                    if (gains && (gains[i] < 0 || (total + gains[i] + rest) * SLACK <= enough())) continue;
                     if (++ticks % 15000 === 0) yield;
                     const o = pool[i];
                     if (chosen.length + pool.length - i < best.length) break;
-                    if (best.length === n && total + need * o.avg <= high) break;
+                    if (best.length === n && total + need * o.avg <= enough()) break;
                     if (!free(i)) continue;
                     // 同類只取第一個可用候選。其餘撞卡或扣血只會讓合計更低。
                     if (best.length === n && need > 1) {
@@ -17311,7 +17316,7 @@
                             bound += pool[j].avg;
                             left--;
                         }
-                        if (left || bound <= high) break;
+                        if (left || bound <= enough()) break;
                     }
                     for (const c of cards[i]) occupied[c] = 1;
                     chosen.push(o);

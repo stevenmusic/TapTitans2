@@ -16930,7 +16930,7 @@
         const RAID_SIM_MEMO_ON = !window.RAID_SIM_MEMO_OFF, raidSimJobMemo = new Map(), raidSimMemoStat = { hit: 0, miss: 0 };
         /* 存在本機（IndexedDB）：重新整理、手機切回來也能沿用。結果只由 key（校正參數 P、玩家／盤面參數、牌組、打法、固定種子）和程式決定，
            所以模擬器、Worker、推薦版本、skills.json、瀏覽器（數學函式最後幾位可能不同）任何一個換了就整包清掉；6 小時沒用到的丟掉 */
-        const RAID_SIM_JS_V = 48, RAID_SIM_WORKER_V = 59;   // raid-sim/raidsim.js、simworker.js 的版本（改了模擬器一定要換，本機快取靠這個作廢）
+        const RAID_SIM_JS_V = 48, RAID_SIM_WORKER_V = 60;   // raid-sim/raidsim.js、simworker.js 的版本（改了模擬器一定要換，本機快取靠這個作廢）
         const RAID_SIM_MEMO_DB = 'tt2_simmemo', RAID_SIM_MEMO_TTL = 6 * 3600e3;
         function raidSimMemoTag() { return ['rs' + RAID_SIM_JS_V, 'w' + RAID_SIM_WORKER_V, 'r' + RAID_RECO_VER, 'sk1', (navigator && navigator.userAgent) || ''].join('|'); }
         const raidSimMemoIdb = { db: null, loadP: null, dirty: new Set(), timer: 0, at: new Map() };
@@ -16975,7 +16975,7 @@
         const raidSimMemoBHs = new WeakMap();
         function raidSimMemoBH(j) { let h = raidSimMemoBHs.get(j.base); if (h === undefined) { h = raidSimHash(raidSimStable(raidSimMemoBase(j))); raidSimMemoBHs.set(j.base, h); } return h; }
         function raidSimMemoKeyF(pk, j) { return pk + '|f|' + raidSimMemoBH(j) + '|' + raidSimStable([j.o && j.o.tg, j.runs || RAID_SIM_FINAL_RUNS]); }
-        function raidSimMemoKeyS(pk, j, tg, ch) { return pk + '|s' + RAID_SIM_SCREEN_RUNS + '|' + raidSimMemoBH(j) + '|' + (ch || JSON.stringify(j.cards)) + '|' + tg.join(); }
+        function raidSimMemoKeyS(pk, j, tg, ch) { return pk + '|s' + (j.runs || RAID_SIM_SCREEN_RUNS) + '|' + raidSimMemoBH(j) + '|' + (ch || JSON.stringify(j.cards)) + '|' + tg.join(); }
         function raidSimMemoKeyL(pk, j) { return pk + '|l|' + raidSimMemoBH(j) + '|' + raidSimHash(raidSimStable([j.cards, (j.plans || []).map(pl => [pl.label, pl.tg])])); }
         // 剩血換了還能不能用：每個部位剩血一樣，或新舊兩次這一層都比「上次單刀最多扣的血」多（mxp；沒有就用 3×單刀最高總傷）
         function raidSimMemoHpOk(e, j) {
@@ -17126,6 +17126,23 @@
         }
         // 第一段：所有候選牌組快速篩一次、前段的精算 200 次，回傳每組的傷害表（同一人同一個部位狀態可以重複用）
         const RAID_SIM_MID_ON = false, RAID_SIM_MID_RUNS = 30;   /* 關：30 次排名會讓挑出的組合跟 100 次不同（合計差約 1%） */   // 排名用：前幾十組先各跑 30 次排名，挑中的組再補跑 100 次（顯示的應打一樣是 100 次、種子 1000 起）
+        /* 初篩淘汰賽：每種打法先跑 RAID_SIM_RACE_RUNS 次，明顯落後的打法、排名離精算名額很遠的牌組就不再跑，剩下的才跑滿 RAID_SIM_SCREEN_RUNS 次。
+           牌組那條線不能太緊：0.92 有 2/8 人合計少 0.5%，0.8 跟全部跑滿挑的一樣（26 人次 25 個相同，另一個差 0.02%）。
+           同一組種子，前幾次一樣，互相比很準；出局的打法留著少次數的結果（alts，之後真的挑到會補精算） */
+        const RAID_SIM_RACE_RUNS = 4, RAID_SIM_RACE_PLAN = 0.9, RAID_SIM_RACE_DECK = 0.8;
+        async function raidSimScreenRace(P, jobs, onProgress, nTop) {
+            const r1 = await raidSimParallel(P, jobs.map(j => ({ ...j, runs: RAID_SIM_RACE_RUNS })), f => onProgress && onProgress(f * 0.6));
+            if (!Array.isArray(r1) || r1.some(x => !x || !Array.isArray(x.alts))) return r1 && raidSimParallel(P, jobs, onProgress);
+            const line = r1.map(x => x.avg).sort((a, b) => b - a)[Math.min(r1.length, nTop) - 1] * RAID_SIM_RACE_DECK;
+            const idx = [], j2 = [], val = (j, x) => { const p = j.plans.find(q => q.tg.join() === x.tg.join()); return Math.min(x.raw, p && p.cap > 0 ? p.cap : Infinity); };
+            jobs.forEach((j, i) => { const r = r1[i]; if (r.avg < line) return;
+                const ok = new Set(r.alts.filter(x => val(j, x) >= r.avg * RAID_SIM_RACE_PLAN).map(x => x.tg.join()));
+                idx.push(i); j2.push({ ...j, plans: j.plans.filter(p => ok.has(p.tg.join())) }); });
+            const r2 = await raidSimParallel(P, j2, f => onProgress && onProgress(0.6 + f * 0.4));
+            if (!Array.isArray(r2)) return r2;
+            r2.forEach((x, k) => { const i = idx[k]; if (!x || !Array.isArray(x.alts)) return; const by = new Map(x.alts.map(a => [a.tg.join(), a])); r1[i] = { ...x, alts: r1[i].alts.map(a => by.get(a.tg.join()) || a) }; });
+            return r1;
+        }
         async function raidSimEvalPool(P, env, me, all, n, progress, topN, lite, mid, screenOnly = false) { mid = mid && RAID_SIM_MID_ON;   // lite：配卡用的輕量版（模擬次數約減半，只是打分數不用那麼精準）
             // 晨星等特殊打法可略過 raidSimPlansFor，進入模擬前統一檢查。
             all = all.map(item => {
@@ -17142,7 +17159,8 @@
             const psig = (tg) => tg.map(pcls).join(',');
             const capV = (p) => p.cap > 0 ? p.cap : Infinity;
             const allS = all.map(a => { if (a.cards.includes('DecayingAttack') || window.RAID_NO_PDEDUP || !Array.isArray(a.plans) || a.plans.length < 2) return a; const rep = new Map(); a.plans.forEach(p => { const k = psig(p.tg), r = rep.get(k); if (!r || capV(p) > capV(r)) rep.set(k, p); }); return rep.size < a.plans.length ? { ...a, plans: [...rep.values()], plansFull: a.plans } : a; });
-            let quick = await raidSimParallel(P, allS.map(a => ({ kind: 's', base: raidSimBase(env, me, a.cards), cards: a.cards, plans: a.plans, lite })), (f) => progress ? progress(`計算中 ${Math.round(f * 60)}%`) : undefined);
+            const nTop = Math.min(all.length, topN || (window.RAID_NTOP_OLD ? Math.max(80, n * 12) : Math.max(30, n * 13)));   // 精算幾組照剩幾刀：6 刀 78 組、3 刀 39 組、1 刀 30 組（刀少時最佳組合都在前面）   // 精算前 40 組（24 組時粗算誤差偶爾會刷掉好牌，Steven 少 0.7%）   // topN：配卡只精算前幾組（挑中但沒精算的，挑的時候會再補算）
+            let quick = await (lite || screenOnly || window.RAID_RACE_OFF ? raidSimParallel : raidSimScreenRace)(P, allS.map(a => ({ kind: 's', base: raidSimBase(env, me, a.cards), cards: a.cards, plans: a.plans, lite })), (f) => progress ? progress(`計算中 ${Math.round(f * 60)}%`) : undefined, nTop);
             if (!quick) {
                 quick = [];
                 for (let i = 0; i < all.length; i++) {
@@ -17154,7 +17172,6 @@
             quick.forEach((q, i) => { const a = allS[i]; if (!q || !a || !a.plansFull || !Array.isArray(q.alts)) return; const by = new Map(q.alts.map(x => [psig(x.tg), x])); q.alts = a.plansFull.map(p => { const x = by.get(psig(p.tg)); return x ? { ...x, tg: p.tg, plan: p.label } : null; }).filter(Boolean); });   // 省掉的打法照類型補回 alts
             if (screenOnly) return quick;
             quick.sort((a, b) => b.avg - a.avg);
-            const nTop = Math.min(quick.length, topN || (window.RAID_NTOP_OLD ? Math.max(80, n * 12) : Math.max(30, n * 13)));   // 精算幾組照剩幾刀：6 刀 78 組、3 刀 39 組、1 刀 30 組（刀少時最佳組合都在前面）   // 精算前 40 組（24 組時粗算誤差偶爾會刷掉好牌，Steven 少 0.7%）   // topN：配卡只精算前幾組（挑中但沒精算的，挑的時候會再補算）
             const scr0 = quick.slice(0, nTop).map(o => o.avg);   // 粗篩（2 次）時最好的打法打多少
             const fin = await raidSimParallel(P, quick.slice(0, nTop).map(o => ({ kind: 'f', base: raidSimBase(env, me, o.cards), o, runs: lite ? 100 : mid ? RAID_SIM_MID_RUNS : undefined })), (f) => progress ? progress(`計算中 ${60 + Math.round(f * 40)}%`) : undefined);
             if (fin) fin.forEach((o, i) => { quick[i] = mid && !lite ? { ...o, final: false, mid: true } : o; });   // 30 次的只拿來排名：挑中時 raidSimPickPool 會補跑 100 次

@@ -190,6 +190,8 @@
 等不到 6 肉體（全公會=Won't reach 6 body parts (guild
 （下一場，照 seed）=(next raid, from seed)
 剩血最多（=Most HP left (
+先別集中打（留 6 肉體給瘋狂無效）=: don't focus yet (keep 6 body parts for Crushing Void)
+每人最多 1 組集中打（留 6 肉體給瘋狂無效）=: focus with at most 1 deck each (keep 6 body parts for Crushing Void)
 卡片總等級=Total card level
 官方資料，=Official data,
 我換水晶了=I swapped crystals

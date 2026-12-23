@@ -36,7 +36,8 @@ const srv = http.createServer((req, res) => {
         cs.forEach(c => { if (seen.has(c)) out.errors.push(r.player + ' 卡片重複：' + c); seen.add(c); });
         if (!(x.simDmg && x.simDmg.avg > 0)) out.errors.push(r.player + ' 應打是 0 或不是數字：' + cs.join('+'));
         const tg = (x.targets || []).map(t => t.part); if (!x.nextBoss && !raidPartsConnected(tg)) out.errors.push(r.player + ' 部位不連貫：' + cs.join('+') + ' @' + tg.join('/')); });
-      { const av = raidArmorFirstAvoid(await raidRecoEnv()); rows.forEach(x => { if (x.nextBoss || x.voidLater || x.finLater || x.msLater || x.flakLater) return; const tg = (x.targets || []).map(t => t.part); if (tg.length < RAID_ARMOR_FIRST_WIDE && tg.some(k => av.includes(k)) && !(x.rawCards || []).includes('CrushingVoid')) out.notes.push(`${r.player} 集中打該留著的肉體（剩的卡只能這樣排）：${tg.join('/')}`); }); }
+      { const E = await raidRecoEnv(), keep = raidBodyKeep(E), cnt = {}; rows.forEach(x => { if (x.nextBoss || x.voidLater || x.finLater || x.msLater || x.flakLater || x.noKeep) return; raidBodyFocus(E, x.rawCards || x.cards, (x.targets || []).map(t => t.part), keep).forEach(k => { cnt[k] = (cnt[k] || 0) + 1; }); });
+        Object.keys(cnt).filter(k => cnt[k] > keep[k]).forEach(k => out.errors.push(`${r.player} 集中打${raidPartLabel(k)}肉體 ${cnt[k]} 組，最多 ${keep[k]} 組（要留 6 肉體給瘋狂無效）`)); }
       const want = ci.remaining > 0 ? Math.min(ci.remaining, RAID_ATTACKS_MAX) : RAID_ATTACKS_PER_CYCLE, weak = Number((txt.match(/另外 (\d+) 刀剩下的卡太弱/) || [])[1] || 0);
       if (rows.length + weak < want && !/攻擊次數已經用完|打死了|湊不出/.test(txt)) out.errors.push(`${r.player} 組數不夠：剩 ${ci.remaining} 刀，推薦 ${rows.length} 組、太弱 ${weak}`);
     }

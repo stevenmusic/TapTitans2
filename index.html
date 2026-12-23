@@ -16561,13 +16561,13 @@
         /* 補打法：照剩血多到少取前 2、3…個部位一起打。原本關著（算比較久），只試單打、頭肚、四肢、全部位：
            追風 鏡子力＋冷酷之影＋萬花筒 打 2～3 部位 模擬 678M、實際 663M，只有單打肚 518M 的打法被試到，推薦改給 573M 的組合 */
         const RAID_KPLANS_ON = true, RAID_SIM_RUNNER_UP = 0.05;
-        function raidSimPlansFor(cards, a, b) {
+        function raidSimPlansFor(cards, a, b, hpOf) {   // hpOf：各部位的血（禁打試算用那隻王自己的；沒給就用現在這隻王的）
             let plans = Array.isArray(a) ? a : b;   // (cards, plans) 或 (cards, board, plans)
             plans = (plans || []).filter(p => raidPartsConnected(p.tg));
             if (cards.some(c => RAID_SIM_SINGLE.has(c))) return plans.filter(p => p.tg.length === 1);
             const out = plans.slice(), has = new Set(plans.map(p => p.tg.slice().sort().join()));
             const uni = [...new Set(plans.flatMap(p => p.tg))]; if (uni.length < 3 || !RAID_KPLANS_ON || window.RAID_KPLANS_OFF) return out;   // 補打法會增加計算時間：預設關閉（只給比對用）
-            const P = (raidState && raidState.parts) || {}, hp = (k) => Math.max(0, Number((P[k] || {}).armor) || 0) + Math.max(0, Number((P[k] || {}).body) || 0);
+            const P = (raidState && raidState.parts) || {}, hp = hpOf || ((k) => Math.max(0, Number((P[k] || {}).armor) || 0) + Math.max(0, Number((P[k] || {}).body) || 0));
             const withCap = plans.some(p => p.cap != null), capPer = {}; plans.forEach(p => { if (p.tg.length === 1 && p.cap != null) capPer[p.tg[0]] = p.cap; });
             // 碎顱等限定頭腳的牌，排除頭＋雙腳後，仍可單獨試雙腳。
             const legs = ['LegUpperLeft', 'LegUpperRight'];
@@ -17303,8 +17303,11 @@
             const out = new Array(jobs.length); let next = 0, done = 0, stopped = false;
             try {
                 const idleRun = () => P && P.idle && raidRecoIdleBox;   // 背景輪巡（自己按了同一個人就不算輪巡）
-                const want = Math.min(pool.n, bg ? 1 : idleRun() ? RAID_RECO_IDLE_WORKERS : P && P.fg ? pool.n : (raidSimWorkerLimit || pool.n), Math.max(1, chunks.length));   /* 輪巡只用 2 核 */ while (pool.ws.length < want) pool.add();
-                await Promise.all(pool.ws.slice(0, want).map(async (w) => {   /* 推薦（fg）一律用全部核心：不被背景配卡、水晶背景、輪巡的核心限制拖成單核 */   // 背景只用 1 個 Worker
+                /* 可以用幾核：輪巡只用 2 核、背景只用 1 個 Worker、推薦（fg）一律全部。只送 1 小份的工作（挑組合時補精算，同時會送幾十份）輪流派給不同核心，
+                   以前永遠派給第 1 個，等於單核（禁打一隻王 45 秒，其中 31 秒卡在這裡） */
+                const cap = Math.max(1, Math.min(pool.n, bg ? 1 : idleRun() ? RAID_RECO_IDLE_WORKERS : P && P.fg ? pool.n : (raidSimWorkerLimit || pool.n))), want = Math.min(cap, Math.max(1, chunks.length));
+                const off = want < cap ? (pool.rr = ((pool.rr || 0) + want) % cap) : 0, idx = Array.from({ length: want }, (_, i) => (off + i) % cap); while (pool.ws.length <= Math.max(...idx)) pool.add();
+                await Promise.all(idx.map(i => pool.ws[i]).map(async (w) => {
                     while (next < chunks.length && !stopped) {
                         while ((lo && raidSimHiBusy > 0) || (bg && raidRecoActive()) || document.hidden || (bg && RAID_BG_THROTTLE && !raidBgWindowOpen())) await new Promise(r => setTimeout(r, 300));   /* 背景作業：推薦整個算完（含模擬之間讀資料、整理的空檔）才繼續，不跟推薦搶核心 */   // 網頁在背景（切走、縮小）就暫停；背景作業只在每分鐘前 30 秒算、前景在算就讓
                         if (next >= chunks.length || stopped) break;
@@ -18382,7 +18385,7 @@
             const w = ticketCalc.seed && ticketCalc.seed.valid_from; if (!w || ticketCalc.week === w) return;
             ticketCalc.week = w; ticketCalc.bansByLv = {}; ticketCalc.manualBans = {}; ticketCalc.manualLv = null; ticketCalcSave();
         }
-        function ticketCalcSave() { try { const { seed, loading, cap, ...keep } = ticketCalc; localStorage.setItem(TC_KEY, JSON.stringify(keep)); } catch (e) {} }
+        function ticketCalcSave() { try { const { seed, loading, cap, seedErr, ...keep } = ticketCalc; localStorage.setItem(TC_KEY, JSON.stringify(keep)); } catch (e) {} }
         // 把 GameHive 的原始 seed（4～5MB）整理成精簡版：每關｛等級、出場順序、加成、王：斬殺線＋各部位［盔甲上限, 盔甲出場, 肉體, 詛咒甲］｝
         function seedSummarize(raw) {
             return {
@@ -18444,7 +18447,7 @@
         // 公會出刀能力：最近 7 場（900 刀以上才算）每場「總傷害÷刀數÷(1＋當場增傷)×1.3」＝換算成 30% 增傷時的均傷，去掉最高、最低取平均；
         // 每輪刀數用最新一場打完的輪次平均。資料來自戰報（每場約 50KB，不用下載整場攻擊紀錄）
         async function ticketCalcCapacity() {
-            let perAtk = 0.265e9, perRound = 270, src = '預設值';
+            let perAtk = 0.265e9, perRound = 270, src = '預設值', def = true;
             try {
                 if (!serverSessionsSummary || !serverSessionsSummary.length) await loadSharedSessionMenu();
                 const ss = (serverSessionsSummary || []).filter(x => (x.attackCount || 0) >= 900).slice(0, 7);   // 最近 7 場（900 刀以上）
@@ -18457,7 +18460,7 @@
                         if (bonus && total && rep.attackCount) per30.push({ lv: rep.levelTier, at: se.startedAt, buff: rep.buffType || se.buffType || null, v: total / rep.attackCount / (1 + bonus) * (1 + TICKET_BASE_BONUS) });
                     } catch (e) {}
                 }
-                if (per30.length) {
+                if (per30.length) { def = false;
                     // 每刀傷害：最近 3 場換算成 30% 增傷的平均（回測 6 場：比去頭尾 7 場更貼近，大家的卡會越練越強）
                     // 再把每一場還原成「沒有詛咒、沒有加成」的均傷：×(1＋那一場的詛咒負擔) ÷(1＋那一場加成的影響)
                     const used = per30.slice(0, 3);
@@ -18526,7 +18529,7 @@
                 try { const ev = await (await fetch(`${RAID_DEFAULT_RELAY_URL}/raid-players`)).json(); const keep = new Set((ev.players || []).map(x => x.playerCode).filter(Boolean)); lastLog.forEach(x => { if (x.playerCode && !keep.has(x.playerCode)) gone.add(x.playerCode); }); } catch (e) {}
                 ticketCalc.members = new Set(lastLog.map(x => x.playerCode || x.player).filter(c => !gone.has(c))).size;
             } catch (e) {}
-            ticketCalc.cap = { perAtk, perRound, src };
+            ticketCalc.cap = { perAtk, perRound, src, def, key: ticketCapKey() };
             renderTicketCalc();
         }
 
@@ -18655,14 +18658,15 @@
             }
             m.style.display = 'block';
             renderTicketCalc();
-            if (!ticketCalc.seed && !ticketCalc.loading) {
-                ticketCalc.loading = true;
-                try { ticketCalc.seed = await ticketSeedFetch(); } catch (e) {}
+            if ((!ticketCalc.seed || !raidSeedCovers(ticketCalc.seed, ticketSeedTarget())) && !ticketCalc.loading) {   // 網頁開著跨週：手上的 seed 過期了就重抓
+                ticketCalc.loading = true; ticketCalc.seedErr = false;
+                try { const sd = await ticketSeedFetch(); if (sd) ticketCalc.seed = sd; } catch (e) { ticketCalc.seedErr = !ticketCalc.seed; }
                 ticketCalc.loading = false;
                 renderTicketCalc();
             }
-            if (!ticketCalc.cap) ticketCalcCapacity();
+            if (!ticketCalc.cap || ticketCalc.cap.def || ticketCalc.cap.key !== ticketCapKey()) ticketCalcCapacity();   // 又打完一場：出刀能力重算
         }
+        const ticketCapKey = () => (serverSessionsSummary || []).filter(x => (x.attackCount || 0) >= 900).slice(0, 3).map(x => x.startedAt).join();
         // 王的加成（area_debuffs）、詛咒（cursed_debuffs）翻成中文，例如「+40% 手臂盔甲」「每個詛咒甲 爆裂傷害 -6%（詛咒甲 4 個）」
         function ticketTitanMods(t) {
             const part = { Head: '頭部', Torso: '軀幹', Arms: '手臂', Legs: '腿部', Limbs: '四肢' };
@@ -18731,31 +18735,32 @@
         let ticketBanEvalQBusy = false;
         async function ticketBanEvalQueue() {
             if (ticketBanEvalQBusy || !ticketCalc.seed) return;
-            const raid = ticketCalc.seed.raids.find(r => r.t === 9999 && r.l === ticketCalc.level); if (!raid) return;
+            const seed = ticketCalc.seed, raid = seed.raids.find(r => r.t === 9999 && r.l === ticketCalc.level); if (!raid) return;
             ticketBanEvalQBusy = true;
+            const shown = () => { const m = document.getElementById('ticket-calc-modal'); return !!m && m.style.display !== 'none'; }, stop = () => ticketCalc.level !== raid.l || ticketCalc.seed !== seed || !shown();
             try {
                 ticketWeekCheck();
-                const plan = null;   // 永遠預設依傷害效率：不再自動套公會共用的禁打（之前會把舊的、打不死的禁法當成手動改過）
-                if (plan && ticketCalc.level === raid.l) {
-                    const lb = ticketCalc.bansByLv[raid.l] || (ticketCalc.bansByLv[raid.l] = {}), mb = ticketCalc.manualBans || (ticketCalc.manualBans = {}), m = mb[raid.l] || (mb[raid.l] = {});
-                    let ch = false;
-                    Object.entries(plan).forEach(([n, b]) => { if ((lb[n] || []).slice().sort().join() !== b.slice().sort().join() || !m[n]) { lb[n] = b.slice(); m[n] = true; ch = true; } });
-                    if (ch) { ticketCalcSave(); renderTicketCalc(); }
+                // 這一關伺服器上已經算好的，一次全部拿回來
+                const names = [...new Set(raid.seq)], keyOf = (n) => `${seed.valid_from}|${raid.l}|${n}`, kvOf = (n) => `ban_eval_v3_${String(seed.valid_from).replace(/[^0-9]/g, '').slice(0, 8)}_${raid.l}_${n}`.slice(0, 64);
+                const miss = names.filter(n => !ticketBanEvalRes[keyOf(n)]);
+                if (miss.length) { const got = await kvGetMany(miss.map(kvOf)) || {}; miss.forEach(n => { const v = got[kvOf(n)]; if (v && Array.isArray(v.rows) && !ticketBanEvalRes[keyOf(n)]) ticketBanEvalRes[keyOf(n)] = v; }); renderTicketCalc(); }
+                for (const n of names) {
+                    if (stop()) break;
+                    if (!raid.titans.some(x => x.n === n)) continue;
+                    const r = ticketBanEvalRes[keyOf(n)]; if (!(r && (r.rows || r.err))) await ticketBanEval(n, raid.l, stop);
                 }
-                for (const n of [...new Set(raid.seq)]) {
-                    const t = raid.titans.find(x => x.n === n); if (!t) continue;
-                    const key = `${ticketCalc.seed.valid_from}|${raid.l}|${n}`;
-                    if (!(ticketBanEvalRes[key] && ticketBanEvalRes[key].rows)) await ticketBanEval(n);
-                    const r = ticketBanEvalRes[key];
-                    const manual = ((ticketCalc.manualBans || {})[raid.l] || {})[n];
-                    if (r && r.best && !manual && ticketCalc.level === raid.l) {
-                        const lb = ticketCalc.bansByLv[raid.l] || (ticketCalc.bansByLv[raid.l] = {});
-                        if ((lb[n] || []).slice().sort().join() !== r.best.slice().sort().join()) { lb[n] = r.best.slice(); ticketCalcSave(); renderTicketCalc(); }
-                    }
-                    const md = document.getElementById('ticket-calc-modal');
-                    if (ticketCalc.level !== raid.l || !md || md.style.display === 'none') break;   // 換關或關掉視窗就停（下次打開再接著算）
-                }
-            } finally { ticketBanEvalQBusy = false; }
+            } finally { ticketBanEvalQBusy = false; if (shown() && ticketCalc.level !== raid.l) setTimeout(renderTicketCalc, 0); }   // 中途換了關卡：接著算新的那一關
+        }
+        // 傷害效率算好了就套用（自己手動改過的那隻不動）；不管是誰算的（禁打頁、水晶頁、伺服器）
+        function ticketBanSync(raid) {
+            const lb = ticketCalc.bansByLv[raid.l], mb = (ticketCalc.manualBans || {})[raid.l] || {}; if (!lb) return; let ch = false;
+            [...new Set(raid.seq)].forEach(n => { const r = ticketBanEvalRes[`${ticketCalc.seed.valid_from}|${raid.l}|${n}`]; if (!r || !r.best || mb[n]) return; if ((lb[n] || []).slice().sort().join() !== r.best.slice().sort().join()) { lb[n] = r.best.slice(); ch = true; } });
+            if (ch) ticketCalcSave();
+        }
+        // 從公會實際禁打開始改：整張表都算自己設定的（以前只有點到的那隻算，其他隻會被換成最佳禁打）
+        function ticketFromActual() {
+            if (!ticketCalcActual) return; const lv = ticketCalc.level, mb = ticketCalc.manualBans || (ticketCalc.manualBans = {}), m = mb[lv] = {};
+            ticketCalc.bansByLv[lv] = JSON.parse(JSON.stringify(ticketCalcActual)); Object.keys(ticketCalcActual).forEach(n => { m[n] = true; }); ticketCalc.manualLv = lv;
         }
         function ticketCalcAutoBan() {
             const raid = ticketCalc.seed && ticketCalc.seed.raids.find(r => r.t === 9999 && r.l === ticketCalc.level);
@@ -18771,7 +18776,7 @@
         }
         let ticketCalcActual = null;   // 這一場用公會實際禁打時的禁打表（點部位會從這裡開始改）
         function ticketCalcSet(field, v) {
-            if (field === 'ban' && ticketCalcActual) { ticketCalc.bansByLv[ticketCalc.level] = JSON.parse(JSON.stringify(ticketCalcActual)); ticketCalc.manualLv = ticketCalc.level; }   // 從實際禁打開始改
+            if (field === 'ban') ticketFromActual();   // 從實際禁打開始改
             if (field === 'actual') { ticketCalc.manualLv = v ? null : ticketCalc.level; ticketCalcSave(); renderTicketCalc(); return; }
             if (field === 'ban') { const mb = ticketCalc.manualBans || (ticketCalc.manualBans = {}); (mb[ticketCalc.level] || (mb[ticketCalc.level] = {}))[v[0]] = true; }
             if (field === 'ban') { const [name, loc] = v; const lb = ticketCalc.bansByLv[ticketCalc.level] || (ticketCalc.bansByLv[ticketCalc.level] = {}); const l = new Set(lb[name] || []); l.has(loc) ? l.delete(loc) : l.add(loc); lb[name] = [...l]; }
@@ -18878,31 +18883,45 @@
             else out[out.length - 1].w = killAmt;
             return out;
         }
+        /* 沿用算過的：同一隻王、同樣盤面（層別、詛咒、禁哪些）、場次加成、詛咒種類就直接用；左右對稱的盤面（禁左手＝禁右手）也算同一種。
+           只記在這次打開的網頁（換關卡再換回來接著算）：每關加成不同，存伺服器只多省一成，還會混到舊的卡片等級 */
+        const ticketBanAvgMem = new Map();
+        const TICKET_LOCS = ['Head', 'ChestUpper', 'ArmUpperLeft', 'ArmUpperRight', 'HandLeft', 'HandRight', 'LegUpperLeft', 'LegUpperRight'];
+        // 左右對稱的盤面換成同一種寫法：回傳代號、換過來的盤面、原本的部位對到哪裡（肩＋手一起換邊，腳自己換邊）
+        function ticketBoardCanon(board) {
+            const sw = (k) => k.endsWith('Left') ? k.replace('Left', 'Right') : k.replace('Right', 'Left'), code = (b) => b ? ({ armor: 'A', body: 'B', skeleton: 'S', banned: 'X' })[b.layer] + (b.cursed ? '*' : '') : '-';
+            let best = null; for (const arm of [0, 1]) for (const leg of [0, 1]) { const from = (k) => (arm && /^(Arm|Hand)/.test(k)) || (leg && /^Leg/.test(k)) ? sw(k) : k, sig = TICKET_LOCS.map(k => code(board[from(k)])).join(''); if (!best || sig < best.sig) best = { sig, from }; }
+            return best;
+        }
         // 每個狀態：這段要打的血量 w、標準玩家最好 6 組的每刀平均 avg → 回傳 [[w, avg], ...]（刀數＝Σ w÷avg）
-        async function ticketBanSimAvg(t, bans, P, me, cands, raid) {
+        async function ticketBanSimAvg(t, bans, P, me, cands, raid, stop) {
             const out = [];
             const { buff, extraSec } = raid ? raidBuffsOfRaid(raid) : { buff: {}, extraSec: 0 };   // 場次加成也算（例如苦痛機率，苦痛牌組比較強）
             for (const st of raidPhaseStates(t, bans)) {
-                const { board, scene } = st;
+                const c0 = t.c && t.c[0], cn = ticketBoardCanon(st.board), mk = [t.n, cn.sig, JSON.stringify(buff), extraSec, c0 ? c0.join(':') : '', raidClanData && raidClanData.at].join('|');
+                if (ticketBanAvgMem.has(mk)) { out.push([st.w, ticketBanAvgMem.get(mk)]); continue; }
+                if (stop && stop()) throw new Error('stopped');
+                const board = {}, scene = {}; Object.keys(st.board).forEach(k => { board[k] = st.board[cn.from(k)]; scene[k] = st.scene[cn.from(k)]; });
+                const hpOf = (k) => { const e = t.p[cn.from(k)] || [], b = board[k] || {}; return b.layer === 'armor' ? (Number(e[1]) || 0) + (Number(e[2]) || 0) : b.layer === 'body' ? Number(e[2]) || 0 : 0; };
                 const open = Object.keys(board).filter(k => board[k].layer === 'armor' || board[k].layer === 'body');
                 const plans = []; const add = (tg) => { if (tg.length && !plans.some(p => p.tg.join() === tg.join())) plans.push({ tg, label: '' }); };
                 open.forEach(k => add([k])); add(open.filter(k => k === 'Head' || k === 'ChestUpper')); add(open.filter(k => k !== 'Head' && k !== 'ChestUpper')); add(open);
-                const c0 = t.c && t.c[0];
                 const env = { board, open, plans, curse: c0 ? { type: /^Burst/.test(c0[0]) ? 'Burst' : /^Afflict/.test(c0[0]) ? 'Afflicted' : 'Body', per: Math.abs(Number(c0[1]) || 0) } : null, mirror: CRYSTAL_MIRROR, buff, extraSec, morale: 0.3, season: {}, hp: null };   // 詛咒只在模擬裡算一次（有效血量不再另外換算）；鏡子力照一場平均
                 const { hitParts } = raidSimPartFns(scene);
                 const all = [];
-                cands.forEach(d => { if (raidSimDeckBanned(d.cards) || !d.cards.every(c => me.lv[c] > 0 && !RAID_SIM_EXCLUDE.has(c))) return; const hp = hitParts(d.cards); if (!hp.length) return; const pl = raidSimPlansFor(d.cards, board, plans.map(x => ({ tg: x.tg.filter(k => hp.includes(k)), label: '' })).filter((x, i, arr) => x.tg.length && arr.findIndex(q => q.tg.join() === x.tg.join()) === i)); if (pl.length) all.push({ cards: d.cards, plans: pl }); });
+                cands.forEach(d => { if (raidSimDeckBanned(d.cards) || !d.cards.every(c => me.lv[c] > 0 && !RAID_SIM_EXCLUDE.has(c))) return; const hp = hitParts(d.cards); if (!hp.length) return; const pl = raidSimPlansFor(d.cards, plans.map(x => ({ tg: x.tg.filter(k => hp.includes(k)), label: '' })).filter((x, i, arr) => x.tg.length && arr.findIndex(q => q.tg.join() === x.tg.join()) === i), null, hpOf); if (pl.length) all.push({ cards: d.cards, plans: pl }); });
                 const pool = await raidSimEvalPool(P, env, me, all, 6, null, 12, true);
                 const pick = await raidSimPickPool(P, env, me, pool, 6);
-                out.push([st.w, pick.length ? pick.reduce((x, o) => x + o.avg, 0) / pick.length : 0]);
+                const avg = pick.length ? pick.reduce((x, o) => x + o.avg, 0) / pick.length : 0; if (avg > 0) ticketBanAvgMem.set(mk, avg);
+                out.push([st.w, avg]);
             }
             return out;
         }
-        async function ticketBanEval(n, lv) {
+        async function ticketBanEval(n, lv, stop) {   // stop：換關卡、關掉視窗就停（算到一半的盤面都記著，回來接著算）
             const raid = ticketCalc.seed && ticketCalc.seed.raids.find(r => r.t === 9999 && r.l === (lv || ticketCalc.level));
             const t = raid && raid.titans.find(x => x.n === n); if (!t) return;
             const key = `${ticketCalc.seed.valid_from}|${raid.l}|${n}`;
-            if (ticketBanEvalRes[key] && (ticketBanEvalRes[key].busy || ticketBanEvalRes[key].rows)) return;
+            if (ticketBanEvalRes[key] && !ticketBanEvalRes[key].err && (ticketBanEvalRes[key].busy || ticketBanEvalRes[key].rows)) return;
             const kvKey = `ban_eval_v3_${String(ticketCalc.seed.valid_from).replace(/[^0-9]/g, '').slice(0, 8)}_${raid.l}_${n}`.slice(0, 64);
             ticketBanEvalRes[key] = { busy: '讀取中…' }; renderTicketCalc();
             const remote = await kvGet(kvKey);
@@ -18919,7 +18938,7 @@
                 for (let i = 0; i < list.length; i++) {
                     ticketBanEvalRes[key] = { busy: `計算中 ${i + 1}/${list.length}` }; renderTicketCalc();
                     // 刀數＝每個狀態「這段的血量 ÷ 這段每刀平均」加起來（原本用平均傷害去除總血量，打得慢的狀態會被低估）
-                    const segs = await ticketBanSimAvg(t, list[i].list, P, me, cands, raid);
+                    const segs = await ticketBanSimAvg(t, list[i].list, P, me, cands, raid, stop);
                     const hp = segs.reduce((x, [w]) => x + w, 0), atk = segs.reduce((x, [w, a]) => x + (a > 0 ? w / a : Infinity), 0);
                     rows.push({ bans: list[i].list, eff: hp, avg: atk > 0 && isFinite(atk) ? hp / atk : 0, atk });
                 }
@@ -18928,11 +18947,12 @@
                 const tie = rows.filter(x => rows[0] && x.atk <= rows[0].atk * 1.01).sort((a, b) => a.bans.length - b.bans.length || a.atk - b.atk);
                 const res = { rows, best: tie[0] ? tie[0].bans : rows[0] ? rows[0].bans : null };
                 ticketBanEvalRes[key] = res; kvSet(kvKey, res);
-            } catch (e) { ticketBanEvalRes[key] = { busy: '計算失敗：' + (e && e.message || e) }; }
+            } catch (e) { if (e && e.message === 'stopped') delete ticketBanEvalRes[key]; else ticketBanEvalRes[key] = { err: true, busy: '計算失敗：' + (e && e.message || e) }; }
             renderTicketCalc();
         }
+        function ticketBanRetry(n) { delete ticketBanEvalRes[`${ticketCalc.seed.valid_from}|${ticketCalc.level}|${n}`]; renderTicketCalc(); }
         function ticketBanApply(n, bans) {
-            if (ticketCalcActual) { ticketCalc.bansByLv[ticketCalc.level] = JSON.parse(JSON.stringify(ticketCalcActual)); ticketCalc.manualLv = ticketCalc.level; }
+            ticketFromActual();
             const lb = ticketCalc.bansByLv[ticketCalc.level] || (ticketCalc.bansByLv[ticketCalc.level] = {});
             lb[n] = bans.slice();
             const mb = ticketCalc.manualBans || (ticketCalc.manualBans = {}); (mb[ticketCalc.level] || (mb[ticketCalc.level] = {}))[n] = true;
@@ -18943,6 +18963,7 @@
             const key = `${ticketCalc.seed.valid_from}|${ticketCalc.level}|${n}`, r = ticketBanEvalRes[key];
             const nm = escapeHtml(JSON.stringify(n)).replace(/"/g, '&quot;');
             if (!r) { setTimeout(ticketBanEvalQueue, 0); return `<div style="text-align:center; margin-top:6px; font-size:12px; color:#8a7a6a;">依傷害效率確認禁打：排隊中</div>`; }
+            if (r.err) return `<div style="text-align:center; margin-top:6px; font-size:12px; color:#c0392b;">禁打計算失敗 <a onclick="ticketBanRetry(${nm})" style="color:#6a3d9a; text-decoration:underline; cursor:pointer;">再試一次</a></div>`;
             if (!r.rows) return `<div style="text-align:center; margin-top:6px; font-size:12px; color:#8a7a6a;">${escapeHtml(r.busy || '')}</div>`;
             const curKey = (curBans || []).slice().sort().join();
             const fmtB = (x) => (x / 1e9).toFixed(1) + 'B';
@@ -18951,20 +18972,21 @@
                 <table style="width:100%; border-collapse:collapse;"><tr style="color:#8a7a6a;"><td>禁打</td><td style="text-align:right;">要打的血</td><td style="text-align:right;">平均每刀</td><td style="text-align:right;">約幾刀</td><td></td></tr>
                 ${r.rows.map((x, i) => `<tr style="border-top:1px solid #f0e6d4; ${i === 0 ? 'font-weight:800; color:#2e7d32;' : 'color:#4a3728;'}"><td>${x.bans.length ? x.bans.map(zh).join('、') : '不禁'}${x.bans.slice().sort().join() === curKey ? '（目前）' : ''}</td><td style="text-align:right;">${fmtB(x.eff)}</td><td style="text-align:right;">${Math.round(x.avg / 1e6)}M</td><td style="text-align:right;">${Math.round(x.atk)}</td><td style="text-align:right;">${x.bans.slice().sort().join() === curKey ? '' : `<a onclick="ticketBanApply(${nm}, ${escapeHtml(JSON.stringify(x.bans)).replace(/"/g, '&quot;')})" style="color:#6a3d9a; text-decoration:underline; cursor:pointer;">套用</a>`}</td></tr>`).join('')}</table></div>`;
         }
+        function ticketCalcAutoNum() { ticketCalc.rounds = null; ticketCalc.perAtk = null; ticketCalcSave(); renderTicketCalc(); }
         function renderTicketCalc() {
             const m = document.getElementById('ticket-calc-modal');
             if (!m) return;
-            const keep = m.querySelector('.bosshp-modal-box') ? m.scrollTop : 0;
             ticketWeekCheck();
-            const seed = ticketCalc.seed;
+            const seed = ticketCalc.seed, S = { level: '', info: '', inputs: '', table: '', actual: '', titans: '' }, sub = {};
             const head = `<div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;"><div style="font-size:15px; font-weight:800; color:#5a3a2a;">🎟 門票試算</div><button class="ios-x" onclick="document.getElementById('ticket-calc-modal').remove()" aria-label="關閉"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>`;
             const upload = `<label style="display:block; text-align:center; padding:7px; border:1.5px dashed #c9b8e0; border-radius:10px; color:#6a3d9a; font-weight:800; font-size:13px; cursor:pointer;" for="tc-file">⬆️ 上傳本週 seed（GameHive Discord 的 raid_seed JSON）</label>
                 <input type="file" id="tc-file" accept=".json,application/json" style="display:none;" onchange="ticketSeedUpload(this.files[0]); this.value='';">
-                <div id="tc-msg" style="font-size:12px; color:#8a7a6a; margin:4px 0 8px;">${seed ? `目前的 seed：${seed.valid_from.slice(0, 10)}～${(seed.expire_at || '').slice(0, 10)}（${seed.raids.length} 關）` : ticketCalc.loading ? '讀取中…' : '伺服器上還沒有 seed，請先上傳。'}</div>`;
-            let body = '';
+                <div id="tc-msg" style="font-size:12px; color:#8a7a6a; margin:4px 0 8px;">${seed ? `目前的 seed：${seed.valid_from.slice(0, 10)}～${(seed.expire_at || '').slice(0, 10)}（${seed.raids.length} 關）` : ticketCalc.loading ? '讀取中…' : ticketCalc.seedErr ? '讀不到 seed（可能是網路問題），請關掉視窗再打開。' : '伺服器上還沒有 seed，請先上傳。'}</div>`;
             if (seed) {
                 const master = seed.raids.filter(r => r.t === 9999).sort((x, y) => x.l - y.l);
                 const curLv = serverSessionsSummary && serverSessionsSummary[0] && serverSessionsSummary[0].levelTier;
+                // 換了一場就不再停在上一場選的關卡，改回下一場（預告的關卡，沒有預告就是這一場 +1）
+                const saNow = serverSessionsSummary && serverSessionsSummary[0] && serverSessionsSummary[0].startedAt; if (saNow && ticketCalc.levelSa !== saNow) { if (ticketCalc.levelSa) ticketCalc.level = raidPreview && raidPreview.level || null; ticketCalc.levelSa = saNow; ticketCalcSave(); }
                 if (!ticketCalc.level || !master.some(r => r.l === ticketCalc.level)) ticketCalc.level = (curLv && master.some(r => r.l === curLv + 1)) ? curLv + 1 : (master[0] && master[0].l);
                 const raid = master.find(r => r.l === ticketCalc.level);
                 const fmt = formatNum;
@@ -18974,6 +18996,7 @@
                     const names = [...new Set(raid.seq)];
                     const cnt = (n) => raid.seq.filter(x => x === n).length;
                     if (!ticketCalc.bansByLv[ticketCalc.level]) { const b = {}; raid.titans.forEach(t => { if (raid.seq.includes(t.n)) b[t.n] = ticketBestBansAuto(t, raid); }); ticketCalc.bansByLv[ticketCalc.level] = b; ticketCalcSave(); }   // 第一次選這一關：先套最佳禁打
+                    ticketBanSync(raid);
                     // 這一場（正在打）：預設用公會實際標的禁打（官方 titan_target），可以切回自己試算
                     const actualBans = (() => {
                         if (raidPreview || raid.l !== curLv) return null;
@@ -18997,7 +19020,7 @@
                     const buffKey = ticketBuffKey(raid);
                     const buffAdj = TICKET_BUFF_ADJ[buffKey] || 0;
                     const buffLabel = { BurstChance: '爆裂機率', BurstDamage: '爆裂傷害', AfflictedChance: '苦痛機率', AfflictedDamage: '苦痛傷害', SupportDamage: '支援傷害', SupportEffect: '支援效果', RaidAttackDuration: '時間增益', AfflictedDuration: '苦痛持續時間', AllRaidDamage: '全突襲傷害' };
-                    const titanCards = names.map(n => {
+                    const titanCard = (n) => {
                         const t = T[n];
                         const cells = RAID_LOG_PART_LAYOUT.map(row => `<div class="raid-parts-row">${row.map(loc => { const e = t.p[loc] || [0, 0, 0, 0]; const ban = banOf(n).includes(loc);
                             return `<div class="raid-part-cell${ban ? ' is-banned' : ''}" onclick="ticketCalcSet('ban', ['${n}', '${loc}'])" style="cursor:pointer; padding:4px 2px; ${e[3] && !ban ? 'border-color:#8e5cc0; background:#f3ebfa;' : ''}"><div class="raid-part-name" style="font-size:12px;">${escapeHtml(raidPartLabel(loc))}${e[3] ? '<small style="color:#8e5cc0;">詛</small>' : ''}</div><div class="raid-part-hp${ban ? ' is-banned' : ''}" style="font-size:12px;">${fmt(e[1])}</div></div>`; }).join('')}</div>`).join('');
@@ -19008,8 +19031,9 @@
                             ${(() => { const e = ticketEffHp(t, banOf(n), sh); return e.carried ? `<div style="font-size:12px; font-weight:700; color:#6a3d9a; margin-bottom:2px;">禁了 ${e.carried} 個詛咒甲：整場扛詛咒，傷害變少，相當於多打 ${fmt(e.carryExtra)}（選禁法時已比較過，比不禁還划算）</div>` : ''; })()}
                             ${(() => { const md = ticketTitanMods(t); return md.area.length || md.curse.length ? `<div style="font-size:12px; margin-bottom:2px;">${md.area.map(x => `<span style="color:#a0522d; font-weight:800;">${x}</span>`).join('　')}${md.area.length && md.curse.length ? '　' : ''}${md.curse.map(x => `<span style="color:#6a3d9a; font-weight:800;">${x}</span>`).join('　')}</div>` : ''; })()}
                             <div style="font-size:12px; font-weight:700; margin-bottom:4px; color:${dead ? '#c0392b' : '#8a7a6a'};">能打部位的肉體 ${fmt(bodyLeft)}${dead ? `，比斬殺線少 ${fmt(t.k - bodyLeft)}：<b>這樣打不死</b>，請少禁一點` : `（比斬殺線多 ${fmt(bodyLeft - t.k)}）`}</div>
-                            <div class="raid-parts-grid">${cells}</div>${dead ? '' : ticketBanEvalHtml(n, banOf(n))}</div>`;
-                    }).join('');
+                            <div class="raid-parts-grid">${cells}</div><div data-tc="ev:${escapeHtml(n)}"></div></div>`;
+                    };
+                    names.forEach(n => { sub['t:' + n] = titanCard(n); sub['ev:' + n] = unkillable.includes(n) ? '' : ticketBanEvalHtml(n, banOf(n)); });
                     // 門票
                     const cap = ticketCalc.cap;
                     const perAtk = ticketCalc.perAtk || (cap ? cap.perAtk : 0.265e9), perRound = ticketCalc.rounds || (cap ? cap.perRound : 270), margin = Number(ticketCalc.margin) || 0;
@@ -19028,31 +19052,37 @@
                         return `<tr><td style="padding:6px 3px; border-top:1px solid #eadfcb;">${n} 輪</td><td style="padding:6px 3px; border-top:1px solid #eadfcb; text-align:right;">${fmt(perR)}</td><td style="padding:6px 3px; border-top:1px solid #eadfcb; text-align:right;">${(Math.max(bonus, TICKET_BASE_BONUS) * 100).toFixed(1)}%</td><td style="padding:6px 3px; border-top:1px solid #eadfcb; text-align:right; font-weight:800; color:${tickets ? '#8b263e' : spare < 0.05 ? '#d35400' : '#2e7d32'};">${tickets ? tickets.toLocaleString() + ' 張' : `<span style="white-space:nowrap;">不用 <small style="font-weight:700;">(+${(spare * 100).toFixed(1)}%)</small></span>`}<div style="font-size:12px; font-weight:700; color:#8a7a6a;">${ticketsC > TICKET_MAX ? `買滿 3 萬張多 ${(spareMax * 100).toFixed(1)}%` : `保守 ${ticketsC ? ticketsC.toLocaleString() + ' 張' : '不用'}`}</div></td></tr>`;
                     }).join('');
                     const inp = (field, val, step) => `<input type="number" inputmode="decimal" step="${step}" value="${val}" onchange="ticketCalcSet('${field}', Number(this.value) || null)" style="width:100%; box-sizing:border-box; font:inherit; font-size:15px; padding:5px; border:1px solid #ddd0bb; border-radius:8px; background:#fbf6ee; text-align:center;">`;
-                    body = `<div style="display:flex; gap:8px; align-items:center; margin-bottom:8px;"><span style="font-size:13px; font-weight:800; color:#5a3a2a;">關卡</span>
-                            <select onchange="ticketCalcSet('level', Number(this.value))" style="flex:1; font:inherit; font-size:15px; padding:5px; border:1px solid #ddd0bb; border-radius:8px; background:#fbf6ee;">${master.map(r => `<option value="${r.l}" ${r.l === ticketCalc.level ? 'selected' : ''}>M-${r.l}${r.l === curLv ? '（這一場）' : ''}</option>`).join('')}</select></div>
-                        <div style="font-size:12px; color:#6b4a2a; margin-bottom:6px;">${raid.buffs.map(b => buffLabel[b[0]] || b[0]).join('、') || '—'}<br>${raid.seq.map(escapeHtml).join(' → ')}</div>
+                    S.level = `<div style="display:flex; gap:8px; align-items:center; margin-bottom:8px;"><span style="font-size:13px; font-weight:800; color:#5a3a2a;">關卡</span>
+                            <select id="tc-level" aria-label="關卡" onchange="ticketCalcSet('level', Number(this.value))" style="flex:1; font:inherit; font-size:15px; padding:5px; border:1px solid #ddd0bb; border-radius:8px; background:#fbf6ee;">${master.map(r => `<option value="${r.l}">M-${r.l}${r.l === curLv ? '（這一場）' : ''}</option>`).join('')}</select></div>`;
+                    S.info = `<div style="font-size:12px; color:#6b4a2a; margin-bottom:6px;">${raid.buffs.map(b => buffLabel[b[0]] || b[0]).join('、') || '—'}<br>${raid.seq.map(escapeHtml).join(' → ')}</div>
                         <div style="display:flex; gap:6px; margin-bottom:8px;">
                             <div style="flex:1; background:#f0e6d2; border-radius:8px; padding:6px; text-align:center;"><div style="font-size:12px; color:#8a7a6a; font-weight:700;">斬殺線</div><div style="font-size:14px; font-weight:800;">${fmt(killSum)}</div></div>
                             <div style="flex:1; background:#f0e6d2; border-radius:8px; padding:6px; text-align:center;"><div style="font-size:12px; color:#8a7a6a; font-weight:700;">盔甲（扣禁打）</div><div style="font-size:14px; font-weight:800;">${fmt(armorSum)}</div></div>
                             <div style="flex:1; background:#f3ebfa; border-radius:8px; padding:6px; text-align:center;"><div style="font-size:12px; color:#6a3d9a; font-weight:700;">整場合計</div><div style="font-size:14px; font-weight:800;">${fmt(killSum + armorSum)}</div></div>
                         </div>
                         <div style="font-size:12px; font-weight:700; color:#6a3d9a; margin:-2px 0 8px;">詛咒換算：有效血量 ${fmt(effSum)}（多 ${(burdenNow * 100).toFixed(1)}%）${buffAdj ? `｜${TICKET_BUFF_ZH[buffKey]}加成：每刀 ${buffAdj > 0 ? '+' : ''}${(buffAdj * 100).toFixed(1)}%` : ''}</div>
-                        ${unkillable.length ? `<div style="font-size:12px; font-weight:800; color:#c0392b; background:#fdecea; border-radius:8px; padding:6px 8px; margin-bottom:6px;">⚠ ${unkillable.map(escapeHtml).join('、')} 禁太多部位，剩下的肉體不夠斬殺線，打不死。下面的門票不準，請少禁一點或按「改回最佳禁打」。</div>` : ''}
-                        <div style="font-size:13px; font-weight:800; color:#5a3a2a; margin:4px 0;">需要多少門票</div>
+                        ${unkillable.length ? `<div style="font-size:12px; font-weight:800; color:#c0392b; background:#fdecea; border-radius:8px; padding:6px 8px; margin-bottom:6px;">⚠ ${unkillable.map(escapeHtml).join('、')} 禁太多部位，剩下的肉體不夠斬殺線，打不死。下面的門票不準，請少禁一點或按「改回最佳禁打」。</div>` : ''}`;
+                    S.inputs = `<div style="font-size:13px; font-weight:800; color:#5a3a2a; margin:4px 0;">需要多少門票</div>
                         <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; margin-bottom:4px; font-size:12px; color:#8a7a6a; font-weight:700;">
                             <label>每輪刀數${inp('rounds', perRound, 1)}</label><label>30%均傷(M)${inp('perAtk', Math.round(perAtk * (1 + TICKET_BASE_BONUS) / 1e6), 1).replace("Number(this.value) || null", "Number(this.value) * 1e6 / (1 + TICKET_BASE_BONUS) || null")}</label><label>保險 %${inp('margin', margin, 1)}</label>
-                        </div>
-                        ${cap ? "" : `<div style="font-size:12px; color:#8a7a6a; margin-bottom:4px;">計算中…</div>`}
-                        <table style="width:100%; border-collapse:collapse; font-size:13px; color:#4a3728; margin-bottom:10px;"><tr style="font-weight:800; color:#8a7a6a;"><td style="padding:4px 3px;">目標</td><td style="padding:4px 3px; text-align:right;">每輪要打</td><td style="padding:4px 3px; text-align:right;">需要增傷</td><td style="padding:4px 3px; text-align:right;">門票</td></tr>${rows}</table>
-                        ${actualBans ? `<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12px; font-weight:700; margin:4px 0; padding:6px 8px; border-radius:8px; background:${useActual ? '#eef6ee' : '#fff4e5'}; color:${useActual ? '#2e7d32' : '#a0522d'};">${useActual ? '✔ 這一場：照公會實際標的禁打' : '這一場：目前是自己試算的禁打'}<button class="tt-btn2" onclick="ticketCalcSet('actual', ${useActual ? 'false' : 'true'})" style="font-size:12px; padding:3px 9px; white-space:nowrap;">${useActual ? '改成自己試算' : '改回實際禁打'}</button></div>` : ''}
+                        </div>${ticketCalc.rounds || ticketCalc.perAtk ? `<div style="font-size:12px; color:#a0522d; font-weight:700; margin-bottom:4px;">刀數／均傷用的是你手動填的數字 <a onclick="ticketCalcAutoNum()" style="color:#6a3d9a; text-decoration:underline; cursor:pointer;">改回自動</a></div>` : ''}`;
+                    S.table = `${cap ? "" : `<div style="font-size:12px; color:#8a7a6a; margin-bottom:4px;">計算中…</div>`}${cap && cap.def ? `<div style="font-size:12px; color:#c0392b; font-weight:700; margin-bottom:4px;">讀不到最近場次的紀錄，先用預設的出刀能力，門票不準</div>` : ''}
+                        <table style="width:100%; border-collapse:collapse; font-size:13px; color:#4a3728; margin-bottom:10px;"><tr style="font-weight:800; color:#8a7a6a;"><td style="padding:4px 3px;">目標</td><td style="padding:4px 3px; text-align:right;">每輪要打</td><td style="padding:4px 3px; text-align:right;">需要增傷</td><td style="padding:4px 3px; text-align:right;">門票</td></tr>${rows}</table>`;
+                    S.actual = `${actualBans ? `<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12px; font-weight:700; margin:4px 0; padding:6px 8px; border-radius:8px; background:${useActual ? '#eef6ee' : '#fff4e5'}; color:${useActual ? '#2e7d32' : '#a0522d'};">${useActual ? '✔ 這一場：照公會實際標的禁打' : '這一場：目前是自己試算的禁打'}<button class="tt-btn2" onclick="ticketCalcSet('actual', ${useActual ? 'false' : 'true'})" style="font-size:12px; padding:3px 9px; white-space:nowrap;">${useActual ? '改成自己試算' : '改回實際禁打'}</button></div>` : ''}
                         <div style="font-size:13px; font-weight:800; color:#5a3a2a; margin:4px 0;">每隻王（點部位設定禁打，<span style="color:#8e5cc0;">紫框</span>＝詛咒甲；數字是出場盔甲，已扣掉開場傷害）</div>
-                        ${names.some(n => { const best = ticketBestBansAuto(T[n], raid).slice().sort().join(); return banOf(n).slice().sort().join() !== best; }) ? '<button onclick="ticketCalcAutoBan()" style="width:100%; font:inherit; font-size:14px; font-weight:800; padding:8px; margin-bottom:8px; border-radius:10px; border:none; background:#6a3d9a; color:#fff;">↺ 改回最佳禁打</button>' : ''}
-                        ${titanCards}
-                        ${ticketAllBansHtml(master)}`;
-                } else body = '<div style="font-size:12px; color:#8a7a6a;">seed 裡沒有 Master 關卡。</div>';
+                        ${names.some(n => { const best = ticketBestBansAuto(T[n], raid).slice().sort().join(); return banOf(n).slice().sort().join() !== best; }) ? '<button onclick="ticketCalcAutoBan()" style="width:100%; font:inherit; font-size:14px; font-weight:800; padding:8px; margin-bottom:8px; border-radius:10px; border:none; background:#6a3d9a; color:#fff;">↺ 改回最佳禁打</button>' : ''}`;
+                    S.titans = names.map(n => `<div data-tc="t:${escapeHtml(n)}"></div>`).join('') + '<div data-tc="all"></div>'; sub.all = ticketAllBansHtml(master);
+                } else S.info = '<div style="font-size:12px; color:#8a7a6a;">seed 裡沒有 Master 關卡。</div>';
             }
-            m.innerHTML = `<div class="bosshp-modal-box">${head}${upload}${body}</div>`;
-            m.scrollTop = keep;
+            /* 分區更新：只換內容有變的那一區。以前每算一步禁打就整個視窗重畫，正在選的關卡選單、正在打的數字都會跳掉 */
+            let box = m.querySelector('.bosshp-modal-box');
+            if (!box) { m.innerHTML = `<div class="bosshp-modal-box">${['head', 'level', 'info', 'inputs', 'table', 'actual', 'titans'].map(k => `<div data-tc="${k}"></div>`).join('')}</div>`; box = m.firstElementChild; }
+            const at = {}; const scan = () => box.querySelectorAll('[data-tc]').forEach(e => { at[e.dataset.tc] = e; });
+            const put = (k, html) => { const e = at[k]; if (!e || e._raw === html) { if (e) e._wait = null; return; }
+                const f = document.activeElement; if (f && e.contains(f) && /^(SELECT|INPUT)$/.test(f.tagName) && f.type !== 'file') { e._wait = html; if (!e._bound) { e._bound = true; e.addEventListener('focusout', (ev) => { if (e._wait != null && !e.contains(ev.relatedTarget)) setTimeout(() => { if (!e.contains(document.activeElement)) renderTicketCalc(); }, 0); }); } return; }   // 正在選、正在打字：等離開那一格再換
+                e._raw = html; e._wait = null; e.innerHTML = html; };
+            scan(); put('head', head + upload); Object.keys(S).forEach(k => put(k, S[k])); scan(); Object.keys(sub).filter(k => k.startsWith('t:') || k === 'all').forEach(k => put(k, sub[k])); scan(); Object.keys(sub).filter(k => k.startsWith('ev:')).forEach(k => put(k, sub[k]));
+            const sel = document.getElementById('tc-level'); if (sel && ticketCalc.level && sel.value !== String(ticketCalc.level)) sel.value = String(ticketCalc.level);
         }
         // 這一場對應的 seed（場次開始時間在 seed 的有效期間內）：抓一次，記在 bossHpSeed（null＝沒有）
         let bossHpSeed;
@@ -22553,7 +22583,7 @@ setInterval(function(){ try { var o = window.opener; if (o && !o.closed && o.rai
         });
     </script>
 
-    <script src="raid-en.js?v=22"></script>
+    <script src="raid-en.js?v=23"></script>
     <script src="dark-theme.js?v=2"></script>
 </body>
 </html>

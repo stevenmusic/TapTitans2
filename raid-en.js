@@ -348,6 +348,12 @@
 深色模式=Dark mode
 淺色模式=Light mode
 門票試算=Ticket Calculator
+禁打計算失敗=Ban calculation failed
+再試一次=Try again
+改回自動=Back to auto
+刀數／均傷用的是你手動填的數字=Attacks / avg damage use your own numbers
+讀不到最近場次的紀錄，先用預設的出刀能力，門票不準=Could not read recent raids; using default attack power, tickets may be off
+讀不到 seed（可能是網路問題），請關掉視窗再打開。=Could not load the seed (maybe a network problem). Close and reopen this window.
 昨天=Yesterday
 前天=2 days ago
 已複製到剪貼簿=Copied to clipboard
@@ -682,6 +688,9 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
 `;
     const TEMPLATES = [
         [/^第\s*(\d+)\s*組$/, 'Set $1'],
+        [/(\d+)\s*輪打完要\s*([\d,]+)\s*張門票/g, 'Finish in $1 rounds: $2 tickets'],
+        [/（增傷\s*([\d.]+)%）/g, ' (+$1% damage)'],
+        [/(?:預計|預估)\s*第\s*(\d+)\s*輪\s*打完/g, 'Estimated finish: round $1'],
         [/^第\s*(\d+)\s*輪$/, 'Round $1'],
         [/第\s*(\d+)\s*輪/g, 'round $1'],
         [/第\s*(\d+)\s*組/g, 'set $1'],

@@ -16038,7 +16038,7 @@
         /* 哪 n 張放水晶：跟水晶頁同一套分數（自己 7 成＋公會 3 成的常用程度 × 整組多幾 %，2% 以上算滿分；現在就放著的加 3 分），兩頁才不會一個叫你放水晶、一個叫你升。
            等級已經不比水晶低的卡放了沒用，不算；水晶頁改算法時這裡要一起改（tools/card-up-check.js 會比對） */
         const cardUpCntMem = { v: -1 };
-        function cardUpCrystal(p, own, slots, on, lv6) {
+        function cardUpCrystal(p, own, slots, on) {
             if (cardUpCntMem.v !== attackCacheVersion) { const rec = attackCacheRecords.filter(r => r.attacks.length >= 300).sort((a, b) => a.startedAt < b.startedAt ? 1 : -1).slice(0, CRYSTAL_COUNT_N), g = {}, by = new Map(), near = new Set();
                 rec.forEach((r, i) => r.attacks.forEach(a => { if (!a[4] || a[4].length !== 3) return; let m = by.get(a[1]); if (!m) by.set(a[1], m = {}); a[4].forEach(c => { g[c] = (g[c] || 0) + 1; m[c] = (m[c] || 0) + 1; if (i < CRYSTAL_RECENT_N) near.add(c); }); })); Object.assign(cardUpCntMem, { v: attackCacheVersion, g, by, near }); }
             const M = cardUpCntMem, pc = { ...(M.by.get(p.player_code) || {}) }, sea = raidSimSeasonBonus() || {}; if (p.name && M.by.has(p.name)) Object.entries(M.by.get(p.name)).forEach(([c, x]) => { pc[c] = (pc[c] || 0) + x; });
@@ -16048,14 +16048,27 @@
                 out[cat] = new Set(Object.keys(crystalSkills).filter(id => crystalSkills[id].cat === cat && own[id] > 0 && own[id] < L && !RAID_SIM_EXCLUDE.has(id) && !CRYSTAL_SKIP.has(id) && (M.near.has(id) || CRYSTAL_ALWAYS.has(id) || on.has(id))).map(id => [id, sc(id)]).sort((a, b) => b[1] - a[1]).slice(0, n).map(x => x[0])); });
             return out;
         }
+        /* 很可能要放水晶的卡也不建議升：公會裡「這張卡等級比水晶低、放了有感（整組多 2% 以上）」的人，過半都放水晶（實際放著的、或水晶頁建議放的，取高的），
+           就算他這次沒排進 n 格，換場次也多半會放。樣本不到 3 人不判斷 */
+        const CARD_UP_ODDS = 0.5, CARD_UP_ODDS_MIN = 3, cardUpOddsMem = { k: '' };
+        const cardUpGap = (id, l, L, sea) => { const a = crystalSkills[id].a, A = (x) => a[Math.min(a.length, Math.max(1, x)) - 1], b = sea[id] || 0; return l < L && (A(L + b) / A(l + b) - 1) * (CRYSTAL_ALPHA[id] || 0.45) * 100 >= CRYSTAL_GAIN_FULL; };
+        function cardUpLikely() {
+            const k = raidClanData.at + '|' + attackCacheVersion; if (cardUpOddsMem.k === k) return cardUpOddsMem.v;
+            const n = {}, real = {}, pick = {}, sea = raidSimSeasonBonus() || {}, inc = (o, id) => { o[id] = (o[id] || 0) + 1; };
+            [...raidClanData.byCode.values()].map(v => v.raw).filter(p => p && p.cards && p.cards.length).forEach(p => {
+                const own = {}; p.cards.forEach(c => { if (Number(c.level) > 0) own[c.skill_name] = Number(c.level); });
+                const slots = crystalSlotsOf(p), on = new Set((p.boosted_cards || []).map(b => b.skill_name)), X = cardUpCrystal(p, own, slots, on);
+                Object.keys(own).forEach(id => { const c = crystalSkills[id] && crystalSkills[id].cat; if (!c || !slots[c] || !slots[c].n || !cardUpGap(id, own[id], slots[c].L, sea)) return; inc(n, id); if (on.has(id)) inc(real, id); if (X[c] && X[c].has(id)) inc(pick, id); }); });
+            Object.assign(cardUpOddsMem, { k, v: new Set(Object.keys(n).filter(id => n[id] >= CARD_UP_ODDS_MIN && Math.max(real[id] || 0, pick[id] || 0) / n[id] >= CARD_UP_ODDS)) }); return cardUpOddsMem.v;
+        }
         function cardUpFor(p, sel) {
             const W = cardUpWeights(sel), mk = sel + '|' + p.player_code + '|' + raidClanData.at; if (cardUpMem.has(mk)) return cardUpMem.get(mk);
             const own = {}, have = {}; (p.cards || []).forEach(c => { if (Number(c.level) > 0) { own[c.skill_name] = Number(c.level); have[c.skill_name] = Math.max(0, (Number(c.quantity_received) || 0) - (Number(c.quantity_spent) || 0)); } });
             const slots = crystalSlotsOf(p), A = (id, l) => { const a = crystalSkills[id].a; return a[Math.min(a.length, Math.max(1, l)) - 1]; }, ln = (id, a, b) => Math.log(A(id, b) / A(id, a)), on = new Set((p.boosted_cards || []).map(b => b.skill_name)), cats = Object.keys(CRYSTAL_CAT);
             const lv6 = (cat, up, T) => Object.keys(own).filter(id => crystalSkills[id] && crystalSkills[id].cat === cat).map(id => id === up ? T : own[id]).sort((a, b) => b - a)[5] || 0, k = (use, id) => (use[id] || 0) * (CARD_UP_ALPHA[id] || 0.45);
-            const X = cardUpCrystal(p, own, slots, on, lv6);   // 放水晶的卡不用自己升，不列入建議
+            const X = cardUpCrystal(p, own, slots, on), likely = cardUpLikely(), sea = raidSimSeasonBonus() || {};   // 放水晶的卡不用自己升，不列入建議
             const lists = W.map(([u, w]) => ({ w, use: u.use, cat: Object.fromEntries(cats.map(cat => [cat, { ids: cardUpList(u.use, own, cat, slots[cat] ? slots[cat].n : 0), x: X[cat] }])) }));
-            const cand = new Set(lists.flatMap(g => cats.flatMap(c => g.cat[c].ids.filter(id => !X[c].has(id)))));
+            const cand = new Set(lists.flatMap(g => cats.flatMap(c => g.cat[c].ids.filter(id => !X[c].has(id) && !(slots[c] && own[id] < slots[c].L && on.has(id)) && !(slots[c] && likely.has(id) && cardUpGap(id, own[id], slots[c].L, sea))))));
             const out = [...cand].map(id => { const cat = crystalSkills[id].cat, L = own[id], T = Math.floor(L / 10) * 10 + 10, x0 = lv6(cat), x1 = lv6(cat, id, T); let gain = 0, use = 0;
                 lists.forEach(g => { const c = g.cat[cat]; if (c.x.has(id) || !c.ids.includes(id)) return; use += g.w * g.use[id];
                     gain += g.w * k(g.use, id) * ln(id, L, T);   // 這張自己變強

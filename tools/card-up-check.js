@@ -31,6 +31,11 @@ const { chromium } = require('playwright'), path = require('path');
       // 要放水晶的卡完全不列入建議；等級已經不比水晶低的卡，放了沒用，不能算放水晶
       for (const sel of ['burst', 'torment', 'all']) for (let q = 0; q < 40; q++) { const lv = Object.fromEntries(Object.keys(crystalSkills).map((id, i) => [id, 25 + (i * 37 + q * 13) % 40])), r = run(lv, sel); ok(sel + ' 放水晶的卡還是被建議', !r.some(x => r.crystal.includes(x.id)), r.crystal);
         for (const c of Object.keys(CRYSTAL_CAT)) { const x = r.crystal.filter(id => crystalSkills[id].cat === c); ok('放水晶超過格數', x.length <= 3, x); ok('放水晶的卡等級不比水晶低', x.every(id => lv[id] < L6(lv, c)), x); } }
+      // 大機率要放水晶的卡（公會過半的人放）：等級比水晶低的人就算沒排進 n 格也不建議升；等級夠高的人照樣可以建議
+      { const lv = (o) => ({ ...Object.fromEntries(B.slice(0, 7).map(id => [id, 60])), ...o }), Z = B[5], P = [0, 1, 2, 3, 4, 5].map(i => { const q = mk('Z' + i, lv({ [Z]: i === 5 ? 60 : 35 })); q.boosted_cards.filter(x => x.skill_name.startsWith('xBurst')).forEach((x, j) => { if (i < 4) x.skill_name = j ? 'y' + j : Z; }); return q; });
+        const set = (ps, at) => { cardUpMem.clear(); raidClanData = { at, byCode: new Map(ps.map(q => [q.player_code, { raw: q }])) }; };
+        set(P, 'z1'); ok('過半的人放水晶要判成大機率', cardUpLikely().has(Z), [...cardUpLikely()]); ok('大機率放水晶的卡不建議', P.slice(0, 5).every(q => !cardUpFor(q, 'burst').some(x => x.id === Z))); ok('等級已經跟水晶一樣高的人照樣建議', cardUpFor(P[5], 'burst').some(x => x.id === Z));
+        set(P.slice(4), 'z2'); ok('樣本太少不判斷', !cardUpLikely().has(Z)); }
       // 手上已有的卡要扣掉：同一張卡手上越多 C/P 越高，夠了就是還差 0 張
       { const q = mk('H', { [B[0]]: 35 }); raidClanData = { at: 2, byCode: new Map([[q.player_code, { raw: q }]]) }; const get = (h) => { cardUpMem.clear(); Object.assign(q.cards.find(c => c.skill_name === B[0]), { quantity_received: 5000 + h, quantity_spent: 5000 }); return cardUpFor(q, 'burst').find(x => x.id === B[0]); }; const a0 = get(0), a1 = get(1000), a2 = get(9999); ok('扣掉手上的卡', a0.need === a0.cost && a1.need === a0.cost - 1000 && a2.need === 0 && a0.cp < a1.cp && a1.cp < a2.cp, [a0, a1, a2]); }
       ok('推估費用跟官方資料差 5% 以內', [[20, 28, 2168], [20, 33, 3908], [16, 20, 858]].every(([a, b, t]) => Math.abs(cardUpCost(a, b) / t - 1) < 0.05), [cardUpCost(20, 28), cardUpCost(20, 33), cardUpCost(16, 20)]);

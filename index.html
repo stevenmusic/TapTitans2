@@ -484,6 +484,14 @@
             white-space: nowrap;
         }
         /* 突襲頁英文模式：英文比中文長，小標籤字縮小一點、可以換行，不會被截掉 */
+        /* 推薦牌組：中英文、每種手機寬度都是 3 組一排（寬螢幕多排幾組） */
+        .rl-reco-grid { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:5px; clear:both; }
+        /* 窄手機：卡片圖跟著格子縮小，三張剛好放得下 */
+        .rl-reco-grid .bp-card { width:auto !important; height:auto !important; flex:0 1 38px !important; min-width:0; aspect-ratio:1; }
+        .rl-reco-grid .bp-card img { width:100% !important; height:100% !important; }
+        .rl-reco-grid .rl-reco-dmg span { letter-spacing:-0.02em; }
+        @media (max-width: 400px) { .rl-reco-grid .rl-reco-dmg span { font-size:11px !important; } }
+        @media (min-width: 560px) { .rl-reco-grid { grid-template-columns:repeat(auto-fill, minmax(122px, 1fr)); gap:6px; } }
         html.raid-en #view-raidstatus { overflow-wrap: break-word; }
         /* 攻擊紀錄每一列右邊（推薦、打法／配卡、總傷害／次數）：英文比較長，固定寬度放大，推薦按鈕才會每列對齊 */
         html.raid-en .rl-right [style*="min-width:7.1em"] { font-size: 13.5px !important; }
@@ -12962,7 +12970,7 @@
             return null;
         }
         function raidRecoReloadBtnHtml(r) { return `<button data-p="${escapeHtml(r.player)}" onclick="event.stopPropagation(); raidRecoReload(this.dataset.p)" title="重新計算這個帳號的推薦" style="flex-shrink:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px; padding:2px 4px; border:none; border-radius:7px; background:none; cursor:pointer; font-family:inherit; color:#8a5a2a;"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg><span style="font-size:10px; font-weight:800;">重算</span></button>`; }
-        function raidRecoWrap(r, html) { const sw = raidRecoSpecialBtnHtml(r) + raidRecoReloadBtnHtml(r); const i = html.indexOf('<div style="display:grid;'), top = i >= 0 ? html.slice(0, i) : html, rest = i >= 0 ? html.slice(i) : ''; return `<div style="display:flex; gap:6px; align-items:flex-start; margin-bottom:2px;"><div style="flex:1; min-width:0;">${top}</div>${sw}</div>${rest}${rest ? raidSimCoresHtml() : ''}`; }
+        function raidRecoWrap(r, html) { const sw = raidRecoSpecialBtnHtml(r) + raidRecoReloadBtnHtml(r); const i = html.search(/<div (class="rl-reco-grid"|style="display:grid;)/), top = i >= 0 ? html.slice(0, i) : html, rest = i >= 0 ? html.slice(i) : ''; return `<div style="display:flex; gap:6px; align-items:flex-start; margin-bottom:2px;"><div style="flex:1; min-width:0;">${top}</div>${sw}</div>${rest}${rest ? raidSimCoresHtml() : ''}`; }
         function raidRecoVoidSwitchHtml(r) {
             return '';   // 瘋狂無效按鈕拿掉：推薦裡固定排一組瘋狂無效
             if (!raidRecoVoidOwned(r)) return '';
@@ -13801,7 +13809,7 @@
             const head = predicted ? `<div style="font-size:12px; font-weight:700; color:#8a7a6a; margin:2px 0 4px;">下一場 M-${raidPreview.level} 第一隻 ${escapeHtml(raidState.bossName || '')} 的推薦牌組（開打前預估）</div>`
                 : nextRound ? '<div style="font-size:12px; font-weight:700; color:#8a7a6a; margin:2px 0 4px;">這輪次數已用完，以下是照目前狀態推薦的下一輪牌組</div>' : '';   // 按「推薦」打開的，平常上面不寫字
             const deckGrid = (rows) => { byPartBadgeBanned = raidBannedParts || []; try { return deckGridInner(rows); } finally { byPartBadgeBanned = null; } };
-            const deckGridInner = (rows) => `<div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(122px, 1fr)); gap:6px;">
+            const deckGridInner = (rows) => `<div class="rl-reco-grid">
                 ${rows.map((x, i) => {
                     // 超過一輪刀數（6 刀）的組：打到那時王的狀態已經不一樣了，只列牌組、標「之後」，不標部位
                     const later = i >= Math.max(RAID_ATTACKS_PER_CYCLE, Math.min(info.remaining || 0, RAID_ATTACKS_MAX)) && !x.voidLater && !x.finLater && !x.flakLater && !x.msLater && !x.msNow && !x.nextBoss;
@@ -15939,28 +15947,6 @@
         // 每位玩家的卡片等級（所有攻擊紀錄裡最後一次出現的等級）：只放卡片圖示＋等級；
         // 比這個人自己的平均等級低 RAID_LOG_LV_LOW 級以上的卡加紅框（該升級了）
         const RAID_LOG_LV_LOW = 8;
-        // 卡片等級：爆裂／苦痛／支援分開列，只放圖示＋等級；比這個人自己的平均等級低 RAID_LOG_LV_LOW 級以上加紅框
-        function cardLevelsHtml(lv, med) {
-            med = med || {};
-            const all = myAllCardIds().filter(id => lv[id] > 0);
-            if (!all.length) return '<div style="font-size:12px; color:#8a7a6a;">攻擊紀錄裡找不到這位玩家的卡片。</div>';
-            const avg = all.reduce((x, id) => x + lv[id], 0) / all.length;
-            const cell = (id) => {
-                const low = lv[id] <= avg - RAID_LOG_LV_LOW;
-                const img = raidCardImage(id);
-                return `<div title="${escapeHtml(raidCardLabel(id))} Lv.${lv[id]}" style="text-align:center;">
-                    ${img ? `<img loading="lazy" src="${img}" alt="" style="width:100%; max-width:38px; aspect-ratio:1; border-radius:6px; display:block; margin:0 auto; box-sizing:border-box; ${low ? 'border:2.5px solid #e53935;' : ''}">` : ''}
-                    <div style="font-size:12px; font-weight:800; line-height:1.2; color:${low ? '#e53935' : '#4a3728'};">${lv[id]}</div>
-                    ${med[id] ? (() => { const d = lv[id] - med[id]; return `<div style="font-size:12px; font-weight:700; line-height:1.1; color:${d > 0 ? '#2e7d32' : d < 0 ? '#c0392b' : '#857a6b'};">${d > 0 ? '+' : ''}${d === 0 ? '＝' : d}</div>`; })() : ''}</div>`;
-            };
-            return `<div style="font-size:12px; color:#8a7a6a; margin-bottom:2px;">平均 ${avg.toFixed(0)} 級｜紅框＝低於自己平均 ${RAID_LOG_LV_LOW} 級以上｜小字＝比公會中位數高／低幾級</div>`
-                + BY_PART_POOL.map(([label, rgb, ids]) => {
-                    const own = ids.filter(id => lv[id] > 0).sort((a, b) => lv[b] - lv[a]);   // 等級高到低
-                    if (!own.length) return '';
-                    return `<div style="margin-top:8px; font-size:12.5px; font-weight:800; color:rgb(${rgb});">${label}</div>
-                        <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(38px, 1fr)); gap:4px; margin-top:3px;">${own.map(cell).join('')}</div>`;
-                }).join('');
-        }
         // 玩家卡片等級（選單打開）：打名字的任一個字，下面列出符合的名字，點一下顯示那個人的卡片等級
         async function openCardLevels() {
             let m = document.getElementById('cardlv-modal');
@@ -16016,12 +16002,94 @@
             Object.keys(use).forEach(k => { use[k] /= (total || 1); });
             return { use, top: decks.slice(0, 5) };
         }
-        // CSV：這張卡從 L 升到 L+1，效果多幾 %
-        function cardUpgradeGain(id, L) {
-            const c = cardCsvA && cardCsvA[id];
-            if (!c || L < 1 || L >= 150) return 0.01;
-            const a0 = c.a[L - 1], a1 = c.a[L];
-            return c.cat === 'Support' ? (1 + a1) / (1 + a0) - 1 : (a0 > 0 ? a1 / a0 - 1 : 0);
+        /* 建議先升級（每個人）：
+           1. 依場次加成分類（爆裂／苦痛／支援／時間），每類最近 CARD_UP_SESS 場的攻擊紀錄，算每張卡有幾成的刀會帶
+           2. 爆裂／苦痛／支援卡各取他有的卡裡最常用的 6＋n 張（n＝這個人那一類的水晶格數）：一輪 6 刀，每類要 6 張靠自己升，另外 n 張放水晶補
+           3. 水晶等級＝那一類第 6 高的等級（官方資料全部吻合），n 格給提升最多的卡；自己升的卡升到會影響第 6 高時，水晶等級也一起變高
+           4. 每張卡看「升到下一個整數等級」（30、40、50…那一級多跳約 1 倍）：全部的刀平均多打幾 % ÷ 大約要幾張卡，C/P 高的排前面
+           要放水晶的 n 張不用自己升，不列入建議 */
+        // 這張卡的數值多 1%，整組多打幾 %：拿最近 6 場的真實攻擊（當時的盤面、部位、等級）把這張卡加 10 級重新模擬，每張 24 刀平均（2026-12 算的，沒列的用 0.45）
+        const CARD_UP_ALPHA = {AstralEcho: 0.45, BattleDrums: 0.87, BurstBoost: 0.46, ChainLightning: 0.47, CrushingVoid: 0.8, Disease: 0.59, FinisherAttack: 0.62, Fragmentize: 0.45, Haymaker: 0.64, InnerTruth: 0.52, LimbSupport: 0.68, MentalFocus: 0.52, MoonBeam: 0.54, PoisonAttack: 0.03, Purify: 0.81, RuinousRust: 0.61, SandsOfTime: 0.15, SkullBash: 0.46, Swarm: 0.4, TriangleSupport: 0.77, WhipOfLightning: 0.47, BarbedMorningstar: 0.48, BurningAttack: 0.38, BurstCount: 0.56, CosmicBarb: 0.83, DecayingAttack: 0.57, ExecutionersAxe: 0.46, FlakShot: 0.62, Fuse: 0.47, ImpactAttack: 0.55, LimbBurst: 0.47, MagicPotion: 0.36, MirrorForce: 0.81, PlagueAttack: 0.73, PowerBubble: 0.71, RazorWind: 0.51, RuneAttack: 0.48, Shadow: 0.64, SuperheatMetal: 0.58, TotemFairySkill: 0.77, Weaken: 0.6};
+        const CARD_UP_SESS = 4, CARD_UP_GROUPS = [['burst', '爆裂場'], ['torment', '苦痛場'], ['support', '支援場'], ['time', '時間場']];
+        const cardUpGroupOf = (b) => /^burst/.test(b || '') ? 'burst' : /^affliction/.test(b || '') ? 'torment' : b === 'support' ? 'support' : b === 'timeBoost' ? 'time' : null;
+        /* 升到 L 級要幾張卡（大約）：官方資料每個人花掉的張數回推，17 級約 204 張、每高 1 級多約 9.5 張（15～39 級誤差 2% 內；40 級以上很多人用萬用卡，只能照同一條線推） */
+        const cardUpCost = (from, to) => { let t = 0; for (let l = from + 1; l <= to; l++) t += Math.max(60, 204 + 9.5 * (l - 17)); return Math.round(t); };
+        let cardUpSel = 'all', cardUpAllRows = false, cardUpWait = null, cardUpUseMem = null; const cardUpMem = new Map();
+        // 每類場次：最近幾場、每張卡有幾成的刀會帶；w＝最近 12 場裡這類場次佔幾成（綜合用）
+        function cardUpUse() {
+            if (cardUpUseMem && cardUpUseMem.v === attackCacheVersion) return cardUpUseMem.use;
+            const recs = (attackCacheRecords || []).filter(r => r.attacks.length >= 300 && cardUpGroupOf(r.buffType)).sort((a, b) => a.startedAt < b.startedAt ? 1 : -1), out = {}, near = recs.slice(0, 12);
+            CARD_UP_GROUPS.forEach(([g]) => { const L = recs.filter(r => cardUpGroupOf(r.buffType) === g).slice(0, CARD_UP_SESS); if (!L.length) return;
+                const cnt = {}; let n = 0; L.forEach(r => r.attacks.forEach(a => { if (!a[4] || a[4].length !== 3) return; n++; a[4].forEach(c => { cnt[c] = (cnt[c] || 0) + 1; }); }));
+                out[g] = { n: L.length, w: near.filter(r => cardUpGroupOf(r.buffType) === g).length / near.length, use: Object.fromEntries(Object.entries(cnt).map(([c, x]) => [c, x / Math.max(1, n)])) }; });
+            cardUpUseMem = { v: attackCacheVersion, use: out }; cardUpMem.clear(); return out;
+        }
+        const cardUpWeights = (sel) => { const U = cardUpUse(); return sel !== 'all' && U[sel] ? [[U[sel], 1]] : Object.values(U).filter(x => x.w > 0).map(x => [x, x.w]); };
+        // 這個人某一類卡裡最常用的 6＋n 張
+        const cardUpList = (use, own, cat, n) => Object.keys(own).filter(id => crystalSkills[id] && crystalSkills[id].cat === cat && use[id] > 0 && !CARD_UPGRADE_EXCLUDE.has(id)).sort((a, b) => use[b] - use[a]).slice(0, 6 + n);
+        function cardUpFor(p, sel) {
+            const W = cardUpWeights(sel), mk = sel + '|' + p.player_code + '|' + raidClanData.at; if (cardUpMem.has(mk)) return cardUpMem.get(mk);
+            const own = {}; (p.cards || []).forEach(c => { if (Number(c.level) > 0) own[c.skill_name] = Number(c.level); });
+            const slots = crystalSlotsOf(p), A = (id, l) => { const a = crystalSkills[id].a; return a[Math.min(a.length, Math.max(1, l)) - 1]; }, ln = (id, a, b) => Math.log(A(id, b) / A(id, a)), on = new Set((p.boosted_cards || []).map(b => b.skill_name)), cats = Object.keys(CRYSTAL_CAT);
+            const lv6 = (cat, up, T) => Object.keys(own).filter(id => crystalSkills[id] && crystalSkills[id].cat === cat).map(id => id === up ? T : own[id]).sort((a, b) => b - a)[5] || 0, k = (use, id) => use[id] * (CARD_UP_ALPHA[id] || 0.45);
+            /* 6＋n 張裡先決定哪 n 張放水晶：跟水晶頁同一套分數（常用程度 × 整組多幾 %，2% 以上算滿分；現在就放著的加 3 分），還有空格就放等級最低的。
+               放水晶的卡不用自己升，不列入建議 */
+            const lists = W.map(([u, w]) => ({ w, use: u.use, cat: Object.fromEntries(cats.map(cat => { const n = slots[cat] ? slots[cat].n : 0, ids = cardUpList(u.use, own, cat, n), L = lv6(cat), mx = Math.max(...ids.map(id => u.use[id]), 1e-9);
+                const sc = (id) => own[id] < L ? Math.sqrt(u.use[id] / mx) * 10 * Math.min(1, (A(id, L) / A(id, own[id]) - 1) * (CARD_UP_ALPHA[id] || 0.45) * 100 / CRYSTAL_GAIN_FULL) + (on.has(id) ? 3 : 0) : 0;
+                return [cat, { ids, x: new Set(ids.slice().sort((a, b) => sc(b) - sc(a) || own[a] - own[b]).slice(0, n)) }]; })) }));
+            const cand = new Set(lists.flatMap(g => cats.flatMap(c => g.cat[c].ids.filter(id => !g.cat[c].x.has(id)))));
+            const out = [...cand].map(id => { const cat = crystalSkills[id].cat, L = own[id], T = Math.floor(L / 10) * 10 + 10, x0 = lv6(cat), x1 = lv6(cat, id, T); let gain = 0, use = 0;
+                lists.forEach(g => { const c = g.cat[cat]; if (c.x.has(id) || !c.ids.includes(id)) return; use += g.w * g.use[id];
+                    gain += g.w * k(g.use, id) * ln(id, L, T);   // 這張自己變強
+                    c.x.forEach(q => { gain += g.w * k(g.use, q) * ln(q, Math.max(own[q], x0), Math.max(own[q], x1)); }); });   // 水晶等級一起變高
+                const cost = cardUpCost(L, T); return { id, L, T, cost, gain: gain * 100, cp: gain * 100 / cost * 1000, use }; }).filter(x => x.gain > 0.0005 && x.L < 150).sort((a, b) => b.cp - a.cp);
+            const xw = {}; lists.forEach(g => cats.forEach(c => g.cat[c].x.forEach(id => { xw[id] = (xw[id] || 0) + g.w; }))); out.crystal = Object.keys(xw).filter(id => !cand.has(id) || xw[id] > 0.5 * W.reduce((t, x) => t + x[1], 0)).sort((a, b) => cats.indexOf(crystalSkills[a].cat) - cats.indexOf(crystalSkills[b].cat));
+            // 多數場次都放水晶的卡，綜合也不建議升
+            const xs = new Set(out.crystal); { const keep = out.filter(x => !xs.has(x.id)); out.length = 0; keep.forEach(x => out.push(x)); }
+            cardUpMem.set(mk, out); return out;
+        }
+        // 要用的資料：官方帳號資料、卡片數值、攻擊紀錄（這台裝置的快取，沒有才載入）
+        function cardUpPrep() {
+            if (!cardUpWait) cardUpWait = (async () => {
+                if (!raidClanData) await raidLoadClanData();
+                if (!crystalSkills) crystalSkills = await (await fetch('raid-sim/skills.json?v=1')).json();
+                if (!attackCacheState.ready && attackCacheCanStart()) attackCacheEnsure();
+                for (let i = 0; i < 240 && !attackCacheState.ready && !(attackCacheState.error && !attackCacheState.loading); i++) await new Promise(r => setTimeout(r, 500));
+            })().catch(() => {}).finally(() => { cardUpWait = null; });
+            return cardUpWait;
+        }
+        const cardUpReady = () => !!(raidClanData && crystalSkills && Object.keys(crystalSkills).length && attackCacheState.ready && attackCacheRecords);
+        function cardUpPick(sel) { cardUpSel = sel; cardUpDraw(); }
+        const cardUpIcon = (id, sz) => raidCardImage(id) ? `<img loading="lazy" src="${raidCardImage(id)}" alt="" title="${escapeHtml(raidCardLabel(id))}" style="width:${sz}px; height:${sz}px; border-radius:6px; display:block; flex-shrink:0;">` : `<span style="font-size:12px;">${escapeHtml(raidCardLabel(id))}</span>`;
+        // 公會總覽、個人頁最上面的「建議先升級」（兩邊同一套算法、同一個場次選擇）
+        function cardUpDraw() {
+            const g = document.getElementById('cardup-guild'), m = document.getElementById('cardup-me'); if (!g && !m) return;
+            const box = (inner) => `<div style="margin-top:2px; padding:9px; border-radius:12px; background:#fbf6ee; border:1px solid #eadfcc;"><div style="font-size:15px; font-weight:800; color:#5a3a2a; margin-bottom:6px;">建議先升級</div>${inner}</div>`;
+            if (!cardUpReady()) { const bad = attackCacheState.error && !attackCacheState.loading; [g, m].forEach(e => { if (e) e.innerHTML = box(`<div style="font-size:12.5px; color:#8a7a6a;">${bad ? '讀不到攻擊紀錄，請稍後再試。' : '計算中…'}</div>`); });
+                if (!cardUpWait && !bad) cardUpPrep().then(cardUpDraw); return; }
+            const U = cardUpUse(), tabs = [['all', '綜合'], ...CARD_UP_GROUPS.filter(([k]) => U[k])]; if (!tabs.some(x => x[0] === cardUpSel)) cardUpSel = 'all';
+            const chips = `<div style="display:grid; grid-template-columns:repeat(${tabs.length}, 1fr); gap:2px; padding:2px; background:rgba(118,118,128,0.12); border-radius:9px; margin-bottom:7px;">${tabs.map(([k, l]) => `<button onclick="cardUpPick('${k}')" style="border:none; border-radius:7px; padding:6px 0; font:inherit; font-size:12.5px; white-space:nowrap; font-weight:${k === cardUpSel ? 800 : 600}; background:${k === cardUpSel ? '#fff' : 'transparent'}; color:${k === cardUpSel ? '#8b263e' : '#4a3728'}; box-shadow:${k === cardUpSel ? '0 1px 3px rgba(0,0,0,0.12)' : 'none'};">${l}</button>`).join('')}</div>`;
+            const P = [...raidClanData.byCode.values()].map(v => v.raw).filter(p => p && p.cards && p.cards.length);
+            if (g) {
+                const rows = P.map(p => ({ p, up: cardUpFor(p, cardUpSel).slice(0, 3) })).filter(r => r.up.length).sort((a, b) => b.up[0].cp - a.up[0].cp);
+                let me = null; try { me = localStorage.getItem(CARDLV_ME_KEY); } catch (e) {}
+                const mi = rows.findIndex(r => r.p.name === me); if (mi > 0) rows.unshift(rows.splice(mi, 1)[0]);   // 上次看的人（通常是自己）放第一個
+                const line = (r) => `<div onclick="cardLevelsTab('me'); cardLevelsShow(${escapeHtml(JSON.stringify(r.p.name)).replace(/"/g, '&quot;')})" style="display:grid; grid-template-columns:minmax(0, 1fr) repeat(3, 82px); align-items:center; gap:4px; padding:4px 0; border-top:1px solid #eadfcc; cursor:pointer;"><span title="${escapeHtml(r.p.name)}" style="font-size:14px; color:#4a3728; font-weight:${r.p.name === me ? 800 : 500}; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(raidShortName(r.p.name))}</span>${r.up.map(x => `<span style="display:flex; align-items:center; gap:4px; font-size:12.5px; font-weight:700; color:#4a3728; white-space:nowrap; font-variant-numeric:tabular-nums;">${cardUpIcon(x.id, 28)}${x.L}→${x.T}</span>`).join('')}</div>`;
+                // 這類場次最常用的卡：每類 6＋n 張，n 用公會最多人的水晶格數
+                const use = {}; cardUpWeights(cardUpSel).forEach(([u, w]) => Object.entries(u.use).forEach(([c, x]) => { use[c] = (use[c] || 0) + x * w; }));
+                const mode = (cat) => { const c = {}; P.forEach(p => { const n = (crystalSlotsOf(p)[cat] || { n: 0 }).n; c[n] = (c[n] || 0) + 1; }); return Number(Object.keys(c).sort((a, b) => c[b] - c[a])[0]) || 0; };
+                const every = Object.fromEntries(Object.keys(crystalSkills).map(id => [id, 1]));
+                const common = Object.keys(CRYSTAL_CAT).map((cat, i) => { const n = mode(cat); return `<div style="margin-top:6px; font-size:12.5px; font-weight:800; color:rgb(${BY_PART_POOL[i][1]});">${CRYSTAL_CAT[cat]}（6＋${n}）</div><div style="display:grid; grid-template-columns:repeat(${6 + n}, 1fr); gap:3px; margin-top:3px;">${cardUpList(use, every, cat, n).map(id => `<div style="display:flex; flex-direction:column; align-items:center; font-size:12px; color:#4a3728;">${cardUpIcon(id, 28)}${Math.round(use[id] * 100)}%</div>`).join('')}</div>`; }).join('');
+                const open = g.querySelector('details') && g.querySelector('details').open;
+                g.innerHTML = box(chips + rows.slice(0, cardUpAllRows ? rows.length : 8).map(line).join('')
+                    + (rows.length > 8 ? `<button class="tt-btn2" onclick="cardUpAllRows = !cardUpAllRows; cardUpDraw()" style="width:100%; margin-top:5px; font-size:13px; padding:7px;">${cardUpAllRows ? '收合' : `顯示全部 ${rows.length} 人`}</button>` : '')
+                    + `<details${open ? ' open' : ''} style="margin-top:7px;"><summary style="font-size:12.5px; font-weight:700; color:#5a3a2a; cursor:pointer;">最常用的卡</summary>${common}<div style="font-size:12px; color:#8a7a6a; margin-top:6px; line-height:1.45;">% ＝幾成的刀會帶。每類 6 張靠自己升，另外幾張放水晶。</div></details>`
+                    + `<div style="font-size:12px; color:#8a7a6a; margin-top:6px; line-height:1.45;">升到整數等級會多跳一次傷害，照 C/P 排（多打的傷害 ÷ 要用的卡）。</div>`);
+            }
+            if (m) { const nm = document.getElementById('cardlv-name').textContent, a = raidAccountInfo(nm), p = a && (a.raw || a.p), all = p && p.cards ? cardUpFor(p, cardUpSel) : [], up = all.slice(0, 5), cry = all.crystal || [];
+                m.innerHTML = box(chips + (up.length ? up.map((x, i) => `<div style="display:flex; align-items:center; gap:8px; padding:5px 0; ${i ? 'border-top:1px solid #eadfcc;' : ''}"><b style="color:#8b263e; width:12px;">${i + 1}</b>${cardUpIcon(x.id, 36)}<div style="flex:1; min-width:0; font-size:12px; color:#8a7a6a; line-height:1.4;"><b style="font-size:14px; color:#4a3728;">Lv.${x.L} → ${x.T}</b><br>${Math.round(x.use * 100)}% 的刀會帶</div><div style="text-align:right; font-size:12px; color:#8a7a6a; line-height:1.4; white-space:nowrap;"><b style="font-size:14px; color:#2e7d32;">整體 +${x.gain.toFixed(2)}%</b><br>約 ${x.cost.toLocaleString()} 張</div></div>`).join('') : '<div style="font-size:12.5px; color:#8a7a6a;">找不到這位玩家的官方卡片資料。</div>')
+                    + (cry.length ? `<div style="margin-top:5px; padding-top:6px; border-top:1px solid #eadfcc; font-size:12.5px; font-weight:700; color:#5a3a2a;">放水晶就好，不用升</div><div style="display:flex; flex-wrap:wrap; gap:5px; margin-top:4px;">${cry.map(id => cardUpIcon(id, 28)).join('')}</div>` : '')
+                    + '<div style="font-size:12px; color:#8a7a6a; margin-top:5px; line-height:1.45;">照 C/P 排。整體＝全部的刀平均多打幾 %（含水晶等級一起變高），張數是推估。</div>'); }
         }
         const CARDLV_ME_KEY = 'tt2_cardlv_me';
         async function cardLevelsShow(name) {
@@ -16036,7 +16104,7 @@
             const med = guildCardMedians();
             document.getElementById('cardlv-name').textContent = name;
             const body = document.getElementById('cardlv-body');
-            body.innerHTML = cardLevelsHtml(lv, med);
+            body.innerHTML = '<div id="cardup-me"></div>'; cardUpDraw();
             document.getElementById('cardlv-sug').innerHTML = '';
             const q = document.getElementById('cardlv-q'); if (q) { q.value = ''; q.blur(); }
             const sel = document.getElementById('cardlv-sel'); if (sel) sel.value = name;
@@ -16048,11 +16116,7 @@
             const acct = raidAccountInfo(name);
             if (acct) body.insertAdjacentHTML('beforeend', sec('帳號資料', raidAccountHtml(acct, icon)));
             if (acct) body.insertAdjacentHTML('beforeend', sec('推薦牌組（模擬）', `<div id="cardlv-simreco"><div style="font-size:12px; color:#8a7a6a; margin-bottom:6px;">用這個人的突襲等級、卡片等級、死靈熊研究，在目前王的部位狀態跑模擬，列出最好的 6 組（卡片不重複）和應打出的傷害（平均；括號是 P25～P75：10 刀裡約 5 刀落在這個範圍）。</div><button class="tt-btn2" onclick="raidSimRecoRun(${escapeHtml(JSON.stringify(name)).replace(/"/g, '&quot;')})" style="font-size:13px; padding:7px 12px;">計算推薦牌組</button></div>`));
-            // ① 建議先升級：常用（公會使用比例）× 升 1 級多的效果 × 比公會中位數低越多越優先
-            const cand = myAllCardIds().filter(id => lv[id] > 0 && lv[id] < 150 && !CARD_UPGRADE_EXCLUDE.has(id) && (use[id] || 0) > 0.01)
-                .map(id => ({ id, score: (use[id] || 0) * cardUpgradeGain(id, lv[id]) * (1 + Math.max(0, (med[id] || lv[id]) - lv[id]) / 10) }))
-                .sort((a, b) => b.score - a.score).slice(0, 3);
-            let html = sec('建議先升級', cand.length ? cand.map((x, i) => `<div style="display:flex; align-items:center; gap:8px; padding:3px 0;"><b style="color:#8b263e;">${i + 1}</b>${icon(x.id, 32)}<div style="font-size:12px; color:#4a3728; line-height:1.35;">Lv.${lv[x.id]}（公會中位數 ${med[x.id] || '—'}）<br><small style="color:#8a7a6a;">公會 ${Math.round((use[x.id] || 0) * 100)}% 的刀會用到，升 1 級效果 +${(cardUpgradeGain(x.id, lv[x.id]) * 100).toFixed(1)}%</small></div></div>`).join('') : '<div style="font-size:12px; color:#8a7a6a;">沒有特別需要升級的常用卡。</div>');
+            let html = '';
             // ⑤ 常用牌組的關鍵卡：公會最常用的 5 組，這個人哪一張比公會中位數低 8 級以上
             const warn = [];
             const warned = new Set();   // 同一張卡只提醒一次（列它出現的第一組常用牌組）
@@ -16087,13 +16151,13 @@
             } catch (e) { const el = document.getElementById('cardlv-hist'); if (el) el.textContent = '讀不到等級紀錄。'; }
         }
         function cardLevelsTab(t) {
-            const me = t === 'me';
+            const me = t === 'me', box = document.querySelector('#cardlv-modal .bosshp-modal-box'); [box, box && box.parentElement].forEach(e => { if (e) e.scrollTop = 0; });   // 換頁從最上面看
             document.getElementById('cardlv-me').style.display = me ? '' : 'none';
             document.getElementById('cardlv-guild').style.display = me ? 'none' : '';
             [['cardlv-tab-me', me], ['cardlv-tab-guild', !me]].forEach(([id, on]) => { const b = document.getElementById(id); b.style.background = on ? '#fff' : 'transparent'; b.style.color = on ? '#8b263e' : '#4a3728'; b.style.fontWeight = on ? '800' : '600'; b.style.boxShadow = on ? '0 1px 3px rgba(0,0,0,0.12)' : 'none'; });
             if (!me) cardLevelsGuild();
         }
-        // ④ 公會總覽：每張卡的中位數、最低～最高、低於中位數 8 級以上的人數（依中位數低到高排，先看大家普遍偏低的卡）
+        // ④ 公會總覽：最上面「建議先升級」，下面帳號資料
         /* 帳號資料：官方 clan_data（伺服器每 12 小時查一次）——突襲等級、卡片總等級、忠誠度、死靈熊研究、突襲研究、寶石研究、加成卡、未使用的研究點數 */
         // 每人每天的死靈熊等級紀錄（伺服器 /clan-data/history，每 12 小時抓官方資料時記一筆，同一天只留最後一筆）
         let raidClanHistory = null, raidClanHistoryLoading = null;
@@ -17700,34 +17764,25 @@
             };
             const sk = sortVal[raidAccountSort] ? raidAccountSort : 'necro';
             const list = [...raidClanData.byCode.values()].map(v => raidAccountSummary(v)).sort((x, y) => sortVal[sk](y) - sortVal[sk](x));
-            const th = (t2, key) => `<th onclick="raidAccountSortBy('${key}')" style="padding:4px 3px; font-size:12px; color:${key === sk ? '#5a3a2a' : '#8a7a6a'}; font-weight:${key === sk ? 800 : 700}; text-align:right; white-space:nowrap; cursor:pointer; user-select:none;">${t2}${key === sk ? '▼' : ''}</th>`;
-            const td = (t2, st) => `<td style="padding:3px 3px; font-size:14px; line-height:1.15; text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; ${st || ''}">${t2}</td>`;
+            const th = (t2, key) => `<th onclick="raidAccountSortBy('${key}')" style="padding:4px 2px; font-size:12px; color:${key === sk ? '#5a3a2a' : '#8a7a6a'}; font-weight:${key === sk ? 800 : 700}; text-align:right; white-space:nowrap; cursor:pointer; user-select:none;">${t2}${key === sk ? '▼' : ''}</th>`;
+            const td = (t2, st) => `<td style="padding:3px 2px; font-size:13.5px; line-height:1.15; text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; ${st || ''}">${t2}</td>`;
             // 死靈熊升級欄：最近 7 天升了幾級；紀錄還不到 7 天時從開始記錄那天算（欄名寫起算日）
             const g7 = list.map(a => raidNecroGrowth7(a.p.player_code)).find(Boolean);
             const g7Head = !g7 || g7.days >= 7 ? '7天' : `${g7.from.slice(5).replace('-', '/')}起`;
             return `<div style="margin-top:4px; font-size:12.5px; font-weight:800; color:#5a3a2a;">帳號資料（官方，每 12 小時更新）${raidClanData.at ? `<span style="font-weight:700; color:#8a7a6a; font-size:12px;">　最後更新 ${(() => { const d = new Date(raidClanData.at); const z = (n) => String(n).padStart(2, '0'); return `${d.getMonth() + 1}/${d.getDate()} ${z(d.getHours())}:${z(d.getMinutes())}`; })()}</span>` : ''}</div>
-                <div style="overflow-x:auto;"><table style="width:100%; border-collapse:collapse;"><tr><th style="padding:4px 3px; font-size:12px; color:#8a7a6a; text-align:left;">玩家</th>${th('死靈熊', 'necro')}${th(g7Head, 'grow')}${RAID_NECRO_NEXT_SHOW ? th('下一階', 'nx') : ''}${th('突襲', 'raid')}${th('卡片', 'card')}${th('靈魂', 'soul')}${RAID_GUILD_EXP_SHOW ? th('期望均傷', 'exp') : ''}${th('均傷成長', 'dmg')}</tr>
-                ${list.map((a, i) => `<tr style="border-top:${i > 0 && i % 10 === 0 ? '2px solid #c9a876' : '1px solid #f0e6d4'}; cursor:pointer;" onclick="cardLevelsTab('me'); cardLevelsShow(${escapeHtml(JSON.stringify(a.p.name)).replace(/"/g, '&quot;')})"><td style="padding:3px 3px; font-size:14px; white-space:nowrap;" title="${escapeHtml(a.p.name)}">${escapeHtml(raidShortName(a.p.name))}</td>${td(a.necroLv, a.necroLv < med / 2 ? 'color:#c0392b; font-weight:800;' : 'font-weight:700;')}${(() => { const g = raidNecroGrowth7(a.p.player_code); return g ? td(g.gain > 0 ? '+' + g.gain : '0', g.gain > 0 ? 'color:#2e7d32; font-weight:700;' : 'color:#c0392b; font-weight:800;') : td('—', 'color:#857a6b;'); })()}${!RAID_NECRO_NEXT_SHOW ? '' : (() => { const x = nx.get(a.p.player_code); if (!x) return td('最高', 'color:#857a6b;'); return td(x.gap > 0 ? `差 ${x.gap} 等` : '可點', x.gap > 0 ? 'font-weight:700;' : 'color:#d35400; font-weight:800;') .replace('</td>', `<div style="font-size:12px; color:#2e7d32;">+${(x.gain * 100).toFixed(1)}%</div></td>`); })()}${td(a.p.player_raid_level)}${td(a.p.total_card_level)}${(() => { const n = Number(a.p.titan_souls) || 0; return td(n >= 10000 ? Math.round(n / 1000) + 'k' : (n / 1000).toFixed(1) + 'k', 'color:#6a5a4a;'); })()}${!RAID_GUILD_EXP_SHOW ? '' : (() => { const e = exp.get(a.p.player_code); if (!e) return td('—'); const low = e.actual && e.actual < e.expected * RAID_LOG_OVERALL_LOW; return td(escapeHtml(formatNumAlwaysM(e.expected)) + (e.actual ? `<div style="font-size:12px; color:${low ? '#d35400' : '#857a6b'}; font-weight:${low ? 800 : 400};">實際 ${Math.round(e.actual / e.expected * 100)}%</div>` : '')); })()}${(() => { const x = gr.map.get(a.p.player_code); if (!x) return td(gr.guild == null ? '…' : '—', 'color:#857a6b;'); const d = x.g - gr.guild; return td(`${x.g >= 0 ? '+' : ''}${Math.round(x.g * 100)}%`, d >= 0.05 ? 'color:#2e7d32; font-weight:800;' : d <= -0.1 ? 'color:#c0392b; font-weight:800;' : 'font-weight:700;').replace('</td>', `<div style="font-size:12px; color:#857a6b;">${escapeHtml(formatNumAlwaysM(x.last))}</div></td>`); })()}</tr>`).join('')}</table></div>`
-                + (gr.guild != null ? `<div style="font-size:12px; color:#8a7a6a; margin-top:4px;">成長＝近 3 場比最早 3 場｜公會 ${gr.guild >= 0 ? '+' : ''}${Math.round(gr.guild * 100)}%｜綠＝超前　紅＝落後</div>` : '');
+                <div style="overflow-x:auto;"><table style="width:100%; border-collapse:collapse;"><tr><th style="padding:4px 3px; font-size:12px; color:#8a7a6a; text-align:left;">玩家</th>${th('死靈熊', 'necro')}${th(g7Head, 'grow')}${RAID_NECRO_NEXT_SHOW ? th('下一階', 'nx') : ''}${th('突襲', 'raid')}${th('卡片', 'card')}${th('靈魂', 'soul')}${RAID_GUILD_EXP_SHOW ? th('期望均傷', 'exp') : ''}${th('均傷', 'dmg')}</tr>
+                ${list.map((a, i) => `<tr style="border-top:${i > 0 && i % 10 === 0 ? '2px solid #c9a876' : '1px solid #f0e6d4'}; cursor:pointer;" onclick="cardLevelsTab('me'); cardLevelsShow(${escapeHtml(JSON.stringify(a.p.name)).replace(/"/g, '&quot;')})"><td style="padding:3px 2px; font-size:13.5px; white-space:nowrap; max-width:84px; overflow:hidden; text-overflow:ellipsis;" title="${escapeHtml(a.p.name)}">${escapeHtml(raidShortName(a.p.name))}</td>${td(a.necroLv, a.necroLv < med / 2 ? 'color:#c0392b; font-weight:800;' : 'font-weight:700;')}${(() => { const g = raidNecroGrowth7(a.p.player_code); return g ? td(g.gain > 0 ? '+' + g.gain : '0', g.gain > 0 ? 'color:#2e7d32; font-weight:700;' : 'color:#c0392b; font-weight:800;') : td('—', 'color:#857a6b;'); })()}${!RAID_NECRO_NEXT_SHOW ? '' : (() => { const x = nx.get(a.p.player_code); if (!x) return td('最高', 'color:#857a6b;'); return td(x.gap > 0 ? `差 ${x.gap} 等` : '可點', x.gap > 0 ? 'font-weight:700;' : 'color:#d35400; font-weight:800;') .replace('</td>', `<div style="font-size:12px; color:#2e7d32;">+${(x.gain * 100).toFixed(1)}%</div></td>`); })()}${td(a.p.player_raid_level)}${td(a.p.total_card_level)}${(() => { const n = Number(a.p.titan_souls) || 0; return td(n >= 10000 ? Math.round(n / 1000) + 'k' : (n / 1000).toFixed(1) + 'k', 'color:#6a5a4a;'); })()}${!RAID_GUILD_EXP_SHOW ? '' : (() => { const e = exp.get(a.p.player_code); if (!e) return td('—'); const low = e.actual && e.actual < e.expected * RAID_LOG_OVERALL_LOW; return td(escapeHtml(formatNumAlwaysM(e.expected)) + (e.actual ? `<div style="font-size:12px; color:${low ? '#d35400' : '#857a6b'}; font-weight:${low ? 800 : 400};">實際 ${Math.round(e.actual / e.expected * 100)}%</div>` : '')); })()}${(() => { const x = gr.map.get(a.p.player_code); if (!x) return td(gr.guild == null ? '…' : '—', 'color:#857a6b;'); const d = x.g - gr.guild; return td(`${x.g >= 0 ? '+' : ''}${Math.round(x.g * 100)}%`, d >= 0.05 ? 'color:#2e7d32; font-weight:800;' : d <= -0.1 ? 'color:#c0392b; font-weight:800;' : 'font-weight:700;').replace('</td>', `<div style="font-size:12px; color:#857a6b;">${escapeHtml(formatNumAlwaysM(x.last))}</div></td>`); })()}</tr>`).join('')}</table></div>`
+                + (gr.guild != null ? `<div style="font-size:12px; color:#8a7a6a; margin-top:4px;">均傷＝近 3 場比最早 3 場｜公會 ${gr.guild >= 0 ? '+' : ''}${Math.round(gr.guild * 100)}%｜綠＝超前　紅＝落後</div>` : '');
         }
         function cardLevelsGuild() {
             const box = document.getElementById('cardlv-guild');
-            const by = {};
-            Object.values(allCardLevels || {}).forEach(m => Object.entries(m).forEach(([k, v]) => (by[k] = by[k] || []).push(v)));
-            const n = Object.keys(allCardLevels || {}).length;
             if (!raidClanData || !raidClanHistory) Promise.all([raidLoadClanData(), raidLoadClanHistory()]).then(() => { if (raidClanData && raidClanHistory && document.getElementById('cardlv-guild')) cardLevelsGuild(); });
             const ss1 = (serverSessionsSummary || [])[1];
             if (ss1 && !sessionAttacksCache.has(ss1.startedAt) && !raidExpectedByCode().size) raidExpectedPrep().then(() => { if (sessionAttacksCache.has(ss1.startedAt) && document.getElementById('cardlv-guild')) cardLevelsGuild(); });
             if (raidGrowthDone().some(s => !raidGrowthSess[s])) raidGrowthPrep().then(ch => { if (ch && document.getElementById('cardlv-guild')) cardLevelsGuild(); });
-            box.innerHTML = raidAccountGuildHtml() + `<div style="font-size:12px; color:#8a7a6a; margin:10px 0 4px;">${n} 人｜大字中位數　小字最低～最高｜紅字＝落後 ${RAID_LOG_LV_LOW} 級以上的人數</div>` + BY_PART_POOL.map(([label, rgb, ids]) => {
-                const rows = ids.filter(id => by[id] && by[id].length).map(id => { const v = by[id].slice().sort((a, b) => a - b); const md = v[Math.floor(v.length / 2)]; return { id, md, mn: v[0], mx: v[v.length - 1], n: v.length, low: v.filter(x => x <= md - RAID_LOG_LV_LOW).length }; }).sort((a, b) => a.md - b.md);
-                return `<div style="margin-top:8px; font-size:12.5px; font-weight:800; color:rgb(${rgb});">${label}</div>
-                    <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(58px, 1fr)); gap:5px; margin-top:3px;">${rows.map(r => `<div title="${escapeHtml(raidCardLabel(r.id))}｜${r.n} 人有用過" style="text-align:center; background:#fbf6ee; border-radius:7px; padding:3px 1px;">
-                        ${raidCardImage(r.id) ? `<img loading="lazy" src="${raidCardImage(r.id)}" alt="" style="width:34px; height:34px; border-radius:6px; display:block; margin:0 auto;">` : ''}
-                        <div style="font-size:13px; font-weight:800; color:#4a3728; line-height:1.15;">${r.md}</div>
-                        <div style="font-size:12px; color:#8a7a6a; line-height:1.1;">${r.mn}～${r.mx}</div>
-                        ${r.low ? `<div style="font-size:12px; font-weight:800; color:#c0392b; line-height:1.1;">${r.low} 人偏低</div>` : ''}</div>`).join('')}</div>`;
-            }).join('');
+            // 每人的卡片等級牌組頁就看得到，這裡不重複列
+            if (!document.getElementById('cardup-guild')) box.innerHTML = '<div id="cardup-guild"></div><div id="guild-acct" style="margin-top:12px;"></div>';
+            document.getElementById('guild-acct').innerHTML = raidAccountGuildHtml(); cardUpDraw();
         }
         function toggleRaidLogPlayerGroup(rIdx) {
             const group = document.getElementById(`raidlog-player-group-${rIdx}`);
@@ -22435,7 +22490,7 @@ setInterval(function(){ try { var o = window.opener; if (o && !o.closed && o.rai
         });
     </script>
 
-    <script src="raid-en.js?v=14"></script>
+    <script src="raid-en.js?v=15"></script>
     <script src="dark-theme.js?v=2"></script>
 </body>
 </html>

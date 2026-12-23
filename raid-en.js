@@ -190,6 +190,32 @@
 等不到 6 肉體（全公會=Won't reach 6 body parts (guild
 （下一場，照 seed）=(next raid, from seed)
 剩血最多（=Most HP left (
+苦痛持續時間=Aff. Duration
+持續時間=Duration
+待算=…
+打掉的血=HP dealt
+玩家卡片等級=Player card levels
+公會總覽=Guild overview
+帳號資料=Account data
+推薦牌組（模擬）=Recommended decks (simulation)
+計算推薦牌組=Calculate
+選擇玩家=Choose a player
+或輸入名稱搜尋（打一個字就會列出）=Or type a name to search
+找不到這個名字=No player with this name
+常用牌組的關鍵卡=Key cards in common decks
+公會最常用的 5 組牌，沒有特別低的卡。=No low cards in the guild's 5 most used decks.
+等級成長紀錄=Level history
+紀錄期間內卡片等級沒有變化。=No level changes on record.
+讀不到等級紀錄。=Can't load level history.
+用這個人的突襲等級、卡片等級、死靈熊研究，在目前王的部位狀態跑模擬，列出最好的 6 組（卡片不重複）和應打出的傷害（平均；括號是 P25～P75：10 刀裡約 5 刀落在這個範圍）。=Simulates this player's raid level, cards and Necrobear research on the current boss and lists the best 6 decks (no repeated cards) with expected damage (average; brackets = the middle half of attacks).
+建議先升級=Upgrade first
+放水晶就好，不用升=Put in crystals, no need to upgrade
+計算中…=Calculating…
+讀不到攻擊紀錄，請稍後再試。=Can't load attack records, try again later.
+找不到這位玩家的官方卡片資料。=No official card data for this player.
+升到整數等級會多跳一次傷害，照 C/P 排（多打的傷害 ÷ 要用的卡）。=Every 10th level gives an extra jump. Sorted by value (extra damage ÷ cards needed).
+% ＝幾成的刀會帶。每類 6 張靠自己升，另外幾張放水晶。=% = share of attacks using it. Level 6 per type yourself; put the rest in crystals.
+照 C/P 排。整體＝全部的刀平均多打幾 %（含水晶等級一起變高），張數是推估。=Sorted by value. Total = average extra damage over all attacks (including higher crystal level). Card counts are estimates.
 先別集中打（留 6 肉體給瘋狂無效）=: don't focus yet (keep 6 body parts for Crushing Void)
 每人最多 1 組集中打（留 6 肉體給瘋狂無效）=: focus with at most 1 deck each (keep 6 body parts for Crushing Void)
 卡片總等級=Total card level
@@ -289,7 +315,7 @@
 沒有上次的推薦=No previous reco
 的 seed（= seed (
 目前還沒有場次=No raids yet
-總計 / 平均=Total / Average
+總計 / 平均=Total / Avg
 複製這段文字：=Copy this text:
 要用這個檔案的=Use this file's
 請選加成類型。=Choose the buff type.
@@ -717,6 +743,14 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
         [/^進行中$/, 'Live'], [/^目前$/, 'Now'], [/^禁打\s*(\d+)$/, 'Ban $1'],
         [/^帶刺的晨星\s*[丨｜・]\s*現在打$/, 'Morningstar · now'], [/^瘋狂無效\s*[丨｜・]\s*現在打$/, 'Void · now'],
         [/^(.+?)剩血最多（([^，]+)，其他部位平均\s*([^）]+)）：集中用單體牌組打(.*)$/, (m, a, b, c) => tr(a) + ' has the most HP (' + b + '; other parts avg ' + c + '): focus it with single-part decks'],
+        [/^顯示全部\s*(\d+)\s*人$/, 'Show all $1'], [/^(\d+)%\s*的刀會帶$/, 'in $1% of attacks'], [/^整體\s*(\+[\d.]+%)$/, 'Total $1'], [/^約\s*([\d,]+)\s*張$/, '~$1 cards'], [/^(爆裂|苦痛|支援)（6＋(\d)）$/, (m, c, n) => ({ '爆裂': 'Burst', '苦痛': 'Affliction', '支援': 'Support' })[c] + ' (6+' + n + ')'],
+        [/^7天(▼?)$/, '7d$1'], [/^綜合$/, 'Overall'], [/^爆裂場$/, 'Burst'], [/^苦痛場$/, 'Affl.'], [/^支援場$/, 'Support'], [/^時間場$/, 'Time'], [/^最常用的卡$/, 'Most used cards'], [/^收合$/, 'Collapse'], [/^個人$/, 'Player'], [/^靈魂(▼?)$/, 'Souls$1'], [/^死靈熊(▼?)$/, 'Necro$1'],
+        [/^(\d+)\s*點$/, '$1 pts'], [/^(\d+)\s*點沒點$/, '$1 unspent'], [/^（公會 (\d+)）$/, ' (guild $1)'], [/^近 30 天共升了 (\d+) 級$/, '+$1 levels in the last 30 days'],
+        [/^均傷＝近 3 場比最早 3 場｜公會 (\S+)｜綠＝超前　紅＝落後$/, 'Avg = last 3 raids vs first 3 | guild $1 | green = ahead, red = behind'],
+        [/^官方資料，(.*) 更新（每 12 小時）$/, 'Official data, updated $1 (every 12 h)'], [/^用\s*(\d+)\s*核（裝置回報\s*(\S+)\s*核）$/, 'Using $1 cores (device reports $2)'],
+        [/^另外 (\d+) 刀剩下的卡太弱（不到平常每刀 (\S+) 的 (\d+%)），已保留完整推薦，請留意低傷害組$/, '$1 more hits only have weak cards left (under $3 of your usual $2 per hit); watch for the low-damage decks'],
+        [/^攻擊紀錄合計 (\S+)，其中 (\S+) 打超過（破甲那刀打超過盔甲、最後一刀打超過斬殺線），王沒有扣到，不算進進度$/, 'Attack log total $1; $2 was overkill (past armor or the kill line) and is not counted as progress'],
+        [/^下一隻\s*(.+?)丨約\s*(\d+)\s*分後換王(?:・(.+))?$/, (m, n, t, w) => 'Next: ' + n + ' · ~' + t + ' min' + (w ? ' · ' + tr(w) : '')], [/^下一隻\s*(.+?)丨換王再打(?:・(.+))?$/, (m, n, w) => 'Next: ' + n + (w ? ' · ' + tr(w) : '')],
         [/^💧\s*盔甲全破，建議集火：?$/, '💧 Armor all broken, focus on:'],
         [/^帶刺的晨星\s*[丨｜・]\s*(.+)破甲再打$/, (m, p) => 'Morningstar · after ' + tr(p) + ' breaks']
     ];
@@ -792,6 +826,7 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
     const LAYER_FIX = { '盔甲': 'AP', '肉體': 'HP', '甲肉': 'AP+HP', '詛咒甲': 'Curse', '詛咒盔甲': 'Curse', '骨架': 'Skel' };
     function ctxTr(n, o) {
         const el = n.parentElement; if (!el) return null; const x = o.trim(); let m;
+        if (x === '總計 / 平均') return 'Total / Avg';   // 在名字那一欄，但不是玩家
         // 玩家名字的位置一律不翻（排行榜、最近攻擊、表格第一欄的名字）
         if (el.closest('.rl-name, .raid-recent-name, [data-player-name], td[style*="position:sticky"]') || (el.closest('.raid-report-table') && el.closest('td') && !el.closest('td').previousElementSibling)) return o;
         if (playerNames().includes(x) || playerNames().includes(x.replace(/^\d+\.\s*/, ''))) return o;

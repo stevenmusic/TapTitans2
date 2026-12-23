@@ -8,6 +8,7 @@ const { chromium } = require('playwright'), path = require('path');
     await p.goto(origin + '/index.html');
     const bad = await p.evaluate(async () => {
       const K = RAID_LOCS8, bad = [], mk = (spec, F) => { const board = {}, hp = {}, hpA = {}; K.forEach((k, i) => { const [l, a, h] = spec[i]; board[k] = { layer: l }; hpA[k] = a * 1e9; hp[k] = (a + h) * 1e9; }); return { board, hp, hpA, armorFirst: F === undefined ? { voidLeft: 10, voidDmg: 6e8, bossHp: 1e12 } : F }; };
+      window.RAID_CORE_OFF = true;   // 先單測「留 6 肉體」，頭肚那條在下面另外測
       const A = ['armor', 3, 6], X = ['banned', 2, 3], S = ['skeleton', 0, 0], B = h => ['body', 0, h];
       const t = (name, env, want) => { const got = JSON.stringify(raidBodyKeep(env)); if (got !== JSON.stringify(want)) bad.push(`${name}：應該是 ${JSON.stringify(want)}，得到 ${got}`); };
       // 要拆 5 塊甲＝15B，瘋狂無效留 1B
@@ -29,6 +30,17 @@ const { chromium } = require('playwright'), path = require('path');
       if (!n(E0, K.slice(0, 5)) || !n(E0, ['ChestUpper'])) bad.push('範圍打法、打盔甲不該擋');
       if (!n(E1, ['Head']) || n(raidHoldEnv(E1, []), ['Head']) || !n(raidHoldEnv(E1, ['Head']), ['Head'])) bad.push('1 組的頭：只有拿到名額的那組能打');
       const E6 = mk([B(1), B(9), B(5), B(5), B(5), B(5), X, X]); if (!n(E6, ['Head'], ['CrushingVoid'])) bad.push('6 肉體時瘋狂無效不該擋');
+      // 頭、肚要比四肢晚破（跟瘋狂無效無關；平均每刀 1B）
+      window.RAID_CORE_OFF = false; const F1 = { voidLeft: 0, voidDmg: 6e8, avgDmg: 1e9, bossHp: 1e12 };
+      t('頭比最厚的四肢薄：0 組', mk([B(3), A, A, A, A, X, X, A], F1), { Head: 0 });
+      t('頭比四肢多 3 刀：每人 1 組', mk([B(12), A, A, A, A, X, X, A], F1), { Head: 1 });
+      t('頭比四肢多很多：不限', mk([B(16), A, A, A, A, X, X, A], F1), {});
+      t('頭還有甲：不限（打甲不會破）', mk([A, A, A, A, A, X, X, A], F1), {});
+      t('四肢都破了：不限', mk([B(3), B(9), S, S, S, X, X, S], F1), {});
+      t('能打的部位少也一樣要擋', mk([B(1), B(9), B(2), S, S, X, X, S], F1), { Head: 0 });
+      t('王會先死，頭破不了：不限', mk([B(3), B(9), B(4), A, A, X, X, A], { ...F1, bossHp: 2.5e9 }), {});
+      t('四肢都要留給瘋狂無效時，頭肚照瘋狂無效那條', mk([B(5.5), B(5.5), B(4.9), B(4.9), B(4.9), B(4.9), X, X], { ...F1, voidLeft: 25 }), { Head: 1, ChestUpper: 1, ArmUpperLeft: 0, ArmUpperRight: 0, HandLeft: 0, HandRight: 0 });
+      t('只放寬留 6 肉體時頭還是擋著', mk([B(3), A, A, A, A, X, X, A], { voidLeft: 10, voidDmg: 6e8, avgDmg: 1e9, bossHp: 1e12, coreOnly: true }), { Head: 0 });
       // 挑組合：同一個名額最多一組，結果跟全部試過一樣
       let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
       for (let q = 0; q < 300; q++) {

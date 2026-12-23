@@ -213,6 +213,8 @@
 找不到這位玩家的官方卡片資料。=No official card data for this player.
 % ＝幾成的刀會帶。每類 6 張靠自己升，另外幾張放水晶。=% = share of attacks using it. Level 6 per type yourself; put the rest in crystals.
 卡應該夠了=enough cards
+先別集中打（要比四肢晚破）=: don't focus yet (should break after the limbs)
+每人最多 1 組集中打（要比四肢晚破）=: focus with at most 1 deck each (should break after the limbs)
 先別集中打（留 6 肉體給瘋狂無效）=: don't focus yet (keep 6 body parts for Crushing Void)
 每人最多 1 組集中打（留 6 肉體給瘋狂無效）=: focus with at most 1 deck each (keep 6 body parts for Crushing Void)
 卡片總等級=Total card level

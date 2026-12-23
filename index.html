@@ -16117,7 +16117,6 @@
             // ⓪ 帳號資料（官方 clan_data，每 12 小時更新）
             const acct = raidAccountInfo(name);
             if (acct) body.insertAdjacentHTML('beforeend', sec('帳號資料', raidAccountHtml(acct, icon)));
-            if (acct) body.insertAdjacentHTML('beforeend', sec('推薦牌組（模擬）', `<div id="cardlv-simreco"><div style="font-size:12px; color:#8a7a6a; margin-bottom:6px;">用這個人的突襲等級、卡片等級、死靈熊研究，在目前王的部位狀態跑模擬，列出最好的 6 組（卡片不重複）和應打出的傷害（平均；括號是 P25～P75：10 刀裡約 5 刀落在這個範圍）。</div><button class="tt-btn2" onclick="raidSimRecoRun(${escapeHtml(JSON.stringify(name)).replace(/"/g, '&quot;')})" style="font-size:13px; padding:7px 12px;">計算推薦牌組</button></div>`));
             let html = '';
             // ⑤ 常用牌組的關鍵卡：公會最常用的 5 組，這個人哪一張比公會中位數低 8 級以上
             const warn = [];
@@ -17601,31 +17600,6 @@
             const pick = best.map(o => { const f = raidSimDeckFactor(o.cards); return { ...o, rare: f < 1, score: o.avg * f }; });
             pick.sort((a, b) => b.avg - a.avg);
             return pick;
-        }
-        async function raidSimRecoRun(name) {
-            const box = document.getElementById('cardlv-simreco');
-            if (!box) return;
-            const v = raidAccountInfo(name);
-            if (!v) { box.innerHTML = '<div style="font-size:12px; color:#c0392b;">找不到這個人的官方帳號資料。</div>'; return; }
-            if (!raidState || !raidState.parts) { box.innerHTML = '<div style="font-size:12px; color:#c0392b;">還沒有目前王的部位狀態（突襲頁連上即時資料後再算）。</div>'; return; }
-            box.innerHTML = '<div style="font-size:12px; color:#8a7a6a;">載入模擬器…</div>';
-            let P;
-            try { P = raidPlayerP(await raidSimLoad(), name); } catch (e) { box.innerHTML = '<div style="font-size:12px; color:#c0392b;">模擬器載入失敗，請重新整理再試。</div>'; return; }
-            const env = await raidSimEnv();
-            const { board, curse, buff, extraSec, morale, season, plans } = env;
-            const me = raidSimPlayerNow(v, env);
-            // 候配卡組：公會實際打過的牌組（前 15 名的統計），這個人三張卡都有、不含不推薦的卡
-            const data = await loadByPartStats(byPartTop, byPartStatsGroup(currentSessionBuff()));
-            const cands = (await raidSimCandidateDecks(data)).filter(d => !raidSimDeckBanned(d.cards) && d.cards.every(c => me.lv[c] > 0 && !RAID_SIM_EXCLUDE.has(c)));
-            if (!cands.length) { box.innerHTML = '<div style="font-size:12px; color:#8a7a6a;">沒有可以模擬的牌組。</div>'; return; }
-            // 最好的 6 組，卡片不重複（全部快速篩一次，前 12 組各跑 200 次）
-            const pick = await raidSimRank(P, env, me, cands.slice(0, 40).map(d => ({ cards: d.cards, plans: raidSimPlansFor(d.cards, env.board, plans) })), 6, (t) => { box.innerHTML = `<div style="font-size:12px; color:#8a7a6a;">${t}</div>`; }, cands.slice(40).map(d => ({ cards: d.cards, plans: raidSimPlansFor(d.cards, env.board, plans) })));
-            const ic = (id) => raidCardImage(id) ? `<img loading="lazy" src="${raidCardImage(id)}" alt="" title="${escapeHtml(raidCardLabel(id))}" style="width:30px; height:30px; border-radius:6px; vertical-align:middle;">` : '';
-            box.innerHTML = `<div style="font-size:12px; color:#8a7a6a; margin-bottom:4px;">${escapeHtml(raidState.bossName || '')}｜門票 ${Math.round(morale * 100)}%｜突襲等級 ${me.rl}${Object.keys(season).length ? `｜賽季加成 ${Object.entries(season).map(([c, n]) => `${escapeHtml(raidCardLabel(c))} +${n}`).join('、')}` : ''}</div>` + pick.map((o, i) => `<div style="display:flex; align-items:center; gap:6px; padding:5px 0; border-top:1px solid #eadfcc;">
-                    <b style="width:16px; color:#8a7a6a;">${i + 1}</b>${o.cards.map(ic).join('')}
-                    <div style="flex:1; min-width:0; font-size:12px; color:#4a3728;">${o.cards.map(c => `${escapeHtml(raidCardLabel(c))} ${me.lv[c]}`).join('＋')}<div style="color:#8a7a6a;">${escapeHtml(o.plan)}${RAID_SIM_LOW_DATA.has(o.cards.slice().sort().join('+')) ? '<span style="color:#d35400;">｜資料不足</span>' : ''}</div></div>
-                    <div style="text-align:right; white-space:nowrap;"><b style="font-size:13px;">${formatNumAlwaysM(o.avg)}</b><div style="font-size:12px; color:#8a7a6a;">${formatNumAlwaysM(o.lo)}～${formatNumAlwaysM(o.hi)}</div></div></div>`).join('')
-                + `<button class="tt-btn2" onclick="raidSimRecoRun(${escapeHtml(JSON.stringify(name)).replace(/"/g, '&quot;')})" style="font-size:12px; padding:5px 10px; margin-top:6px;">重新計算</button>` + raidSimCoresHtml();
         }
         // 帳號資料：先用名字找；改過名字（帳號資料 12 小時才更新一次）就用攻擊紀錄裡的玩家編號找，再不行用去掉前後符號的名字比
         const raidAccountMemo = new Map(); let raidAccountMemoOf = null;
@@ -22492,7 +22466,7 @@ setInterval(function(){ try { var o = window.opener; if (o && !o.closed && o.rai
         });
     </script>
 
-    <script src="raid-en.js?v=16"></script>
+    <script src="raid-en.js?v=17"></script>
     <script src="dark-theme.js?v=2"></script>
 </body>
 </html>

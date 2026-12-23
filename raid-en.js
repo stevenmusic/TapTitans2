@@ -197,8 +197,6 @@
 玩家卡片等級=Player card levels
 公會總覽=Guild overview
 帳號資料=Account data
-推薦牌組（模擬）=Recommended decks (simulation)
-計算推薦牌組=Calculate
 選擇玩家=Choose a player
 或輸入名稱搜尋（打一個字就會列出）=Or type a name to search
 找不到這個名字=No player with this name
@@ -207,7 +205,6 @@
 等級成長紀錄=Level history
 紀錄期間內卡片等級沒有變化。=No level changes on record.
 讀不到等級紀錄。=Can't load level history.
-用這個人的突襲等級、卡片等級、死靈熊研究，在目前王的部位狀態跑模擬，列出最好的 6 組（卡片不重複）和應打出的傷害（平均；括號是 P25～P75：10 刀裡約 5 刀落在這個範圍）。=Simulates this player's raid level, cards and Necrobear research on the current boss and lists the best 6 decks (no repeated cards) with expected damage (average; brackets = the middle half of attacks).
 建議先升級=Upgrade first
 搜尋名字=Search name
 放水晶就好，不用升=Put in crystals, no need to upgrade

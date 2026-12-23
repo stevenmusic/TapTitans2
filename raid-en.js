@@ -733,6 +733,7 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
     ];
     const SHORT = [
         [/^甲肉$/, 'Arm+Body'], [/^詛咒甲$/, 'Cursed'], [/^全部位$/, 'All'], [/^肚手肩$/, 'Chest/Arms'], [/^頭肚$/, 'Head+Chest'],
+        [/^(瘋狂無效|防空高砲|帶刺的晨星)\s*[丨｜・]\s*(\d+)\s*肉體（(.+)破甲）$/, (m, c, n, p) => ({ '瘋狂無效': 'Void', '防空高砲': 'Flak', '帶刺的晨星': 'Morningstar' })[c] + ' · ' + n + ' body (' + tr(p) + ' breaks)'],
         [/^瘋狂無效\s*[丨｜・]\s*(\d+)\s*肉體再打$/, 'Void · at $1 body'], [/^凱旋行軍\s*[丨｜・]\s*(\d+)\s*骨架再打$/, 'March · at $1 skel.'],
         [/^防空高砲\s*[丨｜・]\s*(\d+)\s*(個)?肉體再打$/, 'Flak · at $1 body'], [/^帶刺的晨星\s*[丨｜・]\s*(\d+)\s*肉體再打盔甲$/, 'Morningstar · armor at $1 body'],
         // 詛咒那一條（王卡片下方紫色橫條）：跟中文一樣一行
@@ -740,7 +741,7 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
         [/^進行中$/, 'Live'], [/^目前$/, 'Now'], [/^禁打\s*(\d+)$/, 'Ban $1'],
         [/^帶刺的晨星\s*[丨｜・]\s*現在打$/, 'Morningstar · now'], [/^瘋狂無效\s*[丨｜・]\s*現在打$/, 'Void · now'],
         [/^(.+?)剩血最多（([^，]+)，其他部位平均\s*([^）]+)）：集中用單體牌組打(.*)$/, (m, a, b, c) => tr(a) + ' has the most HP (' + b + '; other parts avg ' + c + '): focus it with single-part decks'],
-        [/^顯示全部\s*(\d+)\s*人$/, 'Show all $1'], [/^(\d+)%\s*的刀會帶$/, 'in $1% of attacks'], [/^整體\s*(\+[\d.]+%)$/, 'Total $1'], [/^約差\s*([\d,]+)\s*張$/, '~$1 more cards'], [/^(爆裂|苦痛|支援)（6＋(\d)）$/, (m, c, n) => ({ '爆裂': 'Burst', '苦痛': 'Affliction', '支援': 'Support' })[c] + ' (6+' + n + ')'],
+        [/^顯示全部\s*(\d+)\s*人$/, 'Show all $1'], [/^(\d+)%\s*的刀會帶$/, 'in $1% of attacks'], [/^水晶\s*(\d+)→(\d+)$/, 'Crystal $1→$2'], [/^水晶\s*(\d+)→(\d+)（(\d) 張一起升）$/, 'Crystal $1→$2 ($3 cards together)'], [/^整體\s*(\+[\d.]+%)$/, 'Total $1'], [/^約差\s*([\d,]+)\s*張$/, '~$1 more cards'], [/^(爆裂|苦痛|支援)（6＋(\d)）$/, (m, c, n) => ({ '爆裂': 'Burst', '苦痛': 'Affliction', '支援': 'Support' })[c] + ' (6+' + n + ')'],
         [/^7天(▼?)$/, '7d$1'], [/^綜合$/, 'Overall'], [/^爆裂場$/, 'Burst'], [/^苦痛場$/, 'Affl.'], [/^支援場$/, 'Support'], [/^時間場$/, 'Time'], [/^最常用的卡$/, 'Most used cards'], [/^收合$/, 'Collapse'], [/^個人$/, 'Player'], [/^靈魂(▼?)$/, 'Souls$1'], [/^死靈熊(▼?)$/, 'Necro$1'],
         [/^(\d+)\s*點$/, '$1 pts'], [/^(\d+)\s*點沒點$/, '$1 unspent'], [/^（公會 (\d+)）$/, ' (guild $1)'], [/^近 30 天共升了 (\d+) 級$/, '+$1 levels in the last 30 days'],
         [/^均傷＝近 3 場比最早 3 場｜公會 (\S+)｜綠＝超前　紅＝落後$/, 'Avg = last 3 raids vs first 3 | guild $1 | green = ahead, red = behind'],

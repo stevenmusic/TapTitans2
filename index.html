@@ -16013,7 +16013,7 @@
         /* 建議先升級（每個人）：
            1. 依場次加成分類（爆裂／苦痛／支援／時間），每類最近 CARD_UP_SESS 場的攻擊紀錄，算每張卡有幾成的刀會帶
            2. 爆裂／苦痛／支援卡各取他有的卡裡最常用的 6＋n 張（n＝這個人那一類的水晶格數）：一輪 6 刀，每類要 6 張靠自己升，另外 n 張放水晶補
-           3. 水晶等級＝那一類第 6 高的等級（官方資料全部吻合），n 格跟水晶頁放一樣的卡；自己升的卡升到會影響第 6 高時，水晶等級也一起變高
+           3. 水晶等級＝那一類第 6 高的等級（官方資料全部吻合），n 格跟水晶頁放一樣的卡；自己升的卡升到會影響第 6 高時，水晶等級也一起變高（每種場次的 n 張都算）；要好幾張一起升水晶才到整數的，好處照還差的張數分給那幾張
            4. 每張卡看「升到下一個整數等級」（30、40、50…那一級多跳約 1 倍）：全部的刀平均多打幾 % ÷ 大約還差幾張卡（扣掉手上有的），C/P 高的排前面
            要放水晶的 n 張不用自己升，不列入建議 */
         // 這張卡的數值多 1%，整組多打幾 %：拿最近 6 場的真實攻擊（當時的盤面、部位、等級）把這張卡加 10 級重新模擬，每張 24 刀平均（2026-12 算的，沒列的用 0.45）
@@ -16069,11 +16069,18 @@
             const X = cardUpCrystal(p, own, slots, on), likely = cardUpLikely(), sea = raidSimSeasonBonus() || {};   // 放水晶的卡不用自己升，不列入建議
             const lists = W.map(([u, w]) => ({ w, use: u.use, cat: Object.fromEntries(cats.map(cat => [cat, { ids: cardUpList(u.use, own, cat, slots[cat] ? slots[cat].n : 0), x: X[cat] }])) }));
             const cand = new Set(lists.flatMap(g => cats.flatMap(c => g.cat[c].ids.filter(id => !X[c].has(id) && !(slots[c] && own[id] < slots[c].L && on.has(id)) && !(slots[c] && likely.has(id) && cardUpGap(id, own[id], slots[c].L, sea))))));
-            const out = [...cand].map(id => { const cat = crystalSkills[id].cat, L = own[id], T = Math.floor(L / 10) * 10 + 10, x0 = lv6(cat), x1 = lv6(cat, id, T); let gain = 0, use = 0;
-                lists.forEach(g => { const c = g.cat[cat]; if (c.x.has(id) || !c.ids.includes(id)) return; use += g.w * g.use[id];
-                    gain += g.w * k(g.use, id) * ln(id, L, T);   // 這張自己變強
-                    c.x.forEach(q => { gain += g.w * k(g.use, q) * ln(q, Math.max(own[q], x0), Math.max(own[q], x1)); }); });   // 水晶等級一起變高
-                const cost = cardUpCost(L, T), need = Math.max(0, cost - (have[id] || 0)); return { id, L, T, cost, need, gain: gain * 100, cp: gain * 100 / Math.max(need, 50) * 1000, use };   // need：扣掉手上還沒用的卡，還差幾張（最少當 50 張，免得幾乎沒用的卡因為不用錢就排第一）
+            const TT = (l) => Math.floor(l / 10) * 10 + 10, needOf = (id) => Math.max(0, cardUpCost(own[id], TT(own[id])) - (have[id] || 0));   // 扣掉手上還沒用的卡，還差幾張
+            // 水晶從 x0 變 x1：放水晶的 n 張每一種場次都一起變強（跟升的這張在不在那種場次的名單無關）
+            const cryGain = (cat, x0, x1) => x1 <= x0 ? 0 : lists.reduce((t, g) => t + [...g.cat[cat].x].reduce((u, q) => u + g.w * k(g.use, q) * ln(q, Math.max(own[q], x0), Math.max(own[q], x1)), 0), 0);
+            /* 水晶到整數常常要好幾張一起升到（第 6 高才會到），單看一張都是「水晶沒變」：挑還差最少的那幾張當一組，水晶多的傷害照各自還差的張數分 */
+            const team = {}; cats.forEach(cat => { if (!X[cat] || !X[cat].size) return; const x0 = lv6(cat), T = TT(x0), m = 6 - Object.keys(own).filter(id => crystalSkills[id] && crystalSkills[id].cat === cat && own[id] >= T).length; if (m < 2) return;
+                const ids = [...cand].filter(id => crystalSkills[id].cat === cat && TT(own[id]) === T).sort((a, b) => needOf(a) - needOf(b)).slice(0, m); if (ids.length < m) return;
+                team[cat] = { ids: new Set(ids), m, x0, T, sum: ids.reduce((t, id) => t + Math.max(50, needOf(id)), 0), gain: cryGain(cat, x0, T) }; });
+            const out = [...cand].map(id => { const cat = crystalSkills[id].cat, L = own[id], T = TT(L), x0 = lv6(cat), x1 = lv6(cat, id, T), tm = team[cat]; let gain = 0, use = 0;
+                lists.forEach(g => { if (!g.cat[cat].ids.includes(id)) return; use += g.w * g.use[id]; gain += g.w * k(g.use, id) * ln(id, L, T); });   // 這張自己變強
+                const cost = cardUpCost(L, T), need = needOf(id), one = cryGain(cat, x0, x1), part = tm && tm.ids.has(id) ? tm.gain * Math.max(50, need) / tm.sum : 0, useTeam = part > one; gain += Math.max(one, part);
+                const cry = useTeam ? { from: x0, to: tm.T, m: tm.m } : one > 0 ? { from: x0, to: x1, m: 1 } : null;
+                return { id, L, T, cost, need, cry, gain: gain * 100, cp: gain * 100 / Math.max(need, 50) * 1000, use };   // 最少當 50 張，免得幾乎沒用的卡因為不用錢就排第一
                 }).filter(x => x.gain > 0.0005 && x.L < 150).sort((a, b) => b.cp - a.cp);
             out.crystal = cats.flatMap(c => [...X[c]]);
             cardUpMem.set(mk, out); return out;
@@ -16119,7 +16126,7 @@
                     + `<details${open ? ' open' : ''} style="margin-top:7px;"><summary style="font-size:12.5px; font-weight:700; color:#5a3a2a; cursor:pointer;">最常用的卡</summary>${common}<div style="font-size:12px; color:#8a7a6a; margin-top:6px; line-height:1.45;">% ＝幾成的刀會帶。每類 6 張靠自己升，另外幾張放水晶。</div></details>`);
             }
             if (m) { const nm = document.getElementById('cardlv-name').textContent, a = raidAccountInfo(nm), p = a && (a.raw || a.p), all = p && p.cards ? cardUpFor(p, cardUpSel) : [], up = all.slice(0, 5), cry = all.crystal || [];
-                m.innerHTML = box(chips + (up.length ? up.map((x, i) => `<div style="display:flex; align-items:center; gap:8px; padding:5px 0; ${i ? 'border-top:1px solid #eadfcc;' : ''}"><b style="color:#8b263e; width:12px;">${i + 1}</b>${cardUpIcon(x.id, 36)}<div style="flex:1; min-width:0; font-size:12px; color:#8a7a6a; line-height:1.4;"><b style="font-size:14px; color:#4a3728;">Lv.${x.L} → ${x.T}</b><br>${Math.round(x.use * 100)}% 的刀會帶</div><div style="text-align:right; font-size:12px; color:#8a7a6a; line-height:1.4; white-space:nowrap;"><b style="font-size:14px; color:#2e7d32;">整體 +${x.gain.toFixed(2)}%</b><br>${x.need ? `約差 ${x.need.toLocaleString()} 張` : '<b style="color:#2e7d32;">卡應該夠了</b>'}</div></div>`).join('') : '<div style="font-size:12.5px; color:#8a7a6a;">找不到這位玩家的官方卡片資料。</div>')
+                m.innerHTML = box(chips + (up.length ? up.map((x, i) => `<div style="display:flex; align-items:center; gap:8px; padding:5px 0; ${i ? 'border-top:1px solid #eadfcc;' : ''}"><b style="color:#8b263e; width:12px;">${i + 1}</b>${cardUpIcon(x.id, 36)}<div style="flex:1; min-width:0; font-size:12px; color:#8a7a6a; line-height:1.4;"><b style="font-size:14px; color:#4a3728;">Lv.${x.L} → ${x.T}</b><br>${Math.round(x.use * 100)}% 的刀會帶${x.cry ? `<br><span style="color:#6b4a9a;">水晶 ${x.cry.from}→${x.cry.to}${x.cry.m > 1 ? `（${x.cry.m} 張一起升）` : ''}</span>` : ''}</div><div style="text-align:right; font-size:12px; color:#8a7a6a; line-height:1.4; white-space:nowrap;"><b style="font-size:14px; color:#2e7d32;">整體 +${x.gain.toFixed(2)}%</b><br>${x.need ? `約差 ${x.need.toLocaleString()} 張` : '<b style="color:#2e7d32;">卡應該夠了</b>'}</div></div>`).join('') : '<div style="font-size:12.5px; color:#8a7a6a;">找不到這位玩家的官方卡片資料。</div>')
                     + (cry.length ? `<div style="margin-top:5px; padding-top:6px; border-top:1px solid #eadfcc; font-size:12.5px; font-weight:700; color:#5a3a2a;">放水晶就好，不用升</div><div style="display:flex; flex-wrap:wrap; gap:5px; margin-top:4px;">${cry.map(id => cardUpIcon(id, 28)).join('')}</div>` : '')); }
         }
         const CARDLV_ME_KEY = 'tt2_cardlv_me';
@@ -22495,7 +22502,7 @@ setInterval(function(){ try { var o = window.opener; if (o && !o.closed && o.rai
         });
     </script>
 
-    <script src="raid-en.js?v=19"></script>
+    <script src="raid-en.js?v=20"></script>
     <script src="dark-theme.js?v=2"></script>
 </body>
 </html>

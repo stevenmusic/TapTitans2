@@ -36,6 +36,14 @@ const { chromium } = require('playwright'), path = require('path');
         const set = (ps, at) => { cardUpMem.clear(); raidClanData = { at, byCode: new Map(ps.map(q => [q.player_code, { raw: q }])) }; };
         set(P, 'z1'); ok('過半的人放水晶要判成大機率', cardUpLikely().has(Z), [...cardUpLikely()]); ok('大機率放水晶的卡不建議', P.slice(0, 5).every(q => !cardUpFor(q, 'burst').some(x => x.id === Z))); ok('等級已經跟水晶一樣高的人照樣建議', cardUpFor(P[5], 'burst').some(x => x.id === Z));
         set(P.slice(4), 'z2'); ok('樣本太少不判斷', !cardUpLikely().has(Z)); }
+      // 水晶到整數：第 6 高 49 級，5 張已經 50 → 升一張就到；只有 4 張 50 → 要兩張一起升，好處分給那兩張，加起來等於水晶真正多的
+      { const lv = (n50, l) => ({ ...Object.fromEntries(B.map((id, i) => [id, i < n50 ? 50 : i < 7 ? l : 30])) }), get = (r, id) => r.find(x => x.id === id);
+        const one = run(lv(5, 49), 'burst'), a = get(one, B[5]) || get(one, B[6]); ok('升一張水晶就到 50', a && a.cry && a.cry.from === 49 && a.cry.to === 50 && a.cry.m === 1, a);
+        const two = run(lv(4, 49), 'burst'), t2 = two.filter(x => x.cry && x.cry.m === 2 && x.cry.to === 50); ok('要兩張一起升', t2.length === 2, two.map(x => [x.id, x.L, x.cry]));
+        // 每張分到的水晶好處加起來 ＝ 放水晶的 n 張 49→50 真正多的
+        const U1 = U.burst.use, ln = (id, x, y) => Math.log(crystalSkills[id].a[y - 1] / crystalSkills[id].a[x - 1]), kk = (id) => (U1[id] || 0) * (CARD_UP_ALPHA[id] || 0.45), self = (x) => kk(x.id) * ln(x.id, x.L, x.T) * 100, want = two.crystal.filter(id => B.includes(id)).reduce((t, q) => t + kk(q) * ln(q, 49, 50) * 100, 0), got = t2.reduce((t, x) => t + x.gain - self(x), 0);
+        ok('兩張分到的水晶好處加起來要對', want > 0 && Math.abs(got / want - 1) < 0.01, [got, want]);
+        ok('不會動到水晶的卡不標水晶', one.filter(x => S.includes(x.id) && x.L < 30).every(x => !x.cry)); }
       // 手上已有的卡要扣掉：同一張卡手上越多 C/P 越高，夠了就是還差 0 張
       { const q = mk('H', { [B[0]]: 35 }); raidClanData = { at: 2, byCode: new Map([[q.player_code, { raw: q }]]) }; const get = (h) => { cardUpMem.clear(); Object.assign(q.cards.find(c => c.skill_name === B[0]), { quantity_received: 5000 + h, quantity_spent: 5000 }); return cardUpFor(q, 'burst').find(x => x.id === B[0]); }; const a0 = get(0), a1 = get(1000), a2 = get(9999); ok('扣掉手上的卡', a0.need === a0.cost && a1.need === a0.cost - 1000 && a2.need === 0 && a0.cp < a1.cp && a1.cp < a2.cp, [a0, a1, a2]); }
       ok('推估費用跟官方資料差 5% 以內', [[20, 28, 2168], [20, 33, 3908], [16, 20, 858]].every(([a, b, t]) => Math.abs(cardUpCost(a, b) / t - 1) < 0.05), [cardUpCost(20, 28), cardUpCost(20, 33), cardUpCost(16, 20)]);

@@ -1,4 +1,4 @@
-// node tools/flicker-check.js — 牌組頁、最近攻擊、攻擊紀錄、推薦重畫時，卡片圖要沿用同一個元素（重建會閃一下空白）
+// node tools/flicker-check.js — 牌組頁、最近攻擊、攻擊紀錄、推薦重畫時，卡片圖要沿用同一個元素，而且不能重新載入（重建、重載都會閃一下空白）
 const { chromium } = require('playwright');
 const path = require('node:path');
 const assert = require('node:assert/strict');
@@ -23,7 +23,10 @@ const assert = require('node:assert/strict');
         // 重畫前後同一張圖要是同一個 <img>；深色模式在下一次畫面更新前就要換好顏色
         const kept = async (box, draw) => {
           const old = new Set(box.querySelectorAll('img')); if (!old.size) throw Error('沒有卡片圖');
-          await draw(); const now = [...box.querySelectorAll('img')];
+          await wait(300); let reload = 0; const on = e => { if (old.has(e.target)) reload++; };   // 先等圖都載好
+          box.addEventListener('load', on, true); await draw(); await wait(150); box.removeEventListener('load', on, true);
+          if (reload) throw Error(`沿用的圖有 ${reload} 張重新載入`);
+          const now = [...box.querySelectorAll('img')];
           return [now.filter(x => old.has(x)).length, old.size];
         };
         // 牌組頁：選卡、取消都不重建
@@ -34,6 +37,19 @@ const assert = require('node:assert/strict');
         const deck = document.getElementById('decksim-box');
         const pick = Object.keys(crystalSkills).find(id => cards.includes(id));
         out.deck = await kept(deck, async () => { deckSimToggle(pick); await wait(50); });
+        // 點到的那張：下方列表的圖不能換掉
+        const cellImg = id => [...deck.querySelectorAll('.decksim-cell')].find(x => x.getAttribute('onclick').includes('"' + id + '"')).querySelector('img');
+        const ids = Object.keys(crystalSkills).filter(id => cards.includes(id)), grid0 = [...deck.querySelectorAll('.decksim-cell img')];
+        // 只改有變的地方，畫面要跟整個重畫一樣（深色模式的顏色是另外上的，只比淺色）
+        const sameAsFull = async step => {
+          await renderDeckSim(true); const got = deck.innerHTML; if (dark) return;
+          ttPatchTrees.delete(deck); const keep = [...deck.childNodes]; deck.replaceChildren(); await renderDeckSim(true); const want = deck.innerHTML;
+          if (got !== want) throw Error('局部更新跟整個重畫不一樣：' + step);
+          deck.replaceChildren(...keep);
+        };
+        for (const id of [ids[1], ids[2], ids[3], ids[1], ids[4], ids[2], ids[0]]) { const im = cellImg(id); deckSimToggle(id); await wait(30); if (cellImg(id) !== im) throw Error('點到的圖被換掉 ' + id); await sameAsFull('點 ' + id); }
+        for (const res of [{ busy:true }, { err:'測試' }, { none:true }, null]) { deckSimRes = res; await sameAsFull(JSON.stringify(res)); }
+        const grid1 = [...deck.querySelectorAll('.decksim-cell img')]; if (grid1.some((x, i) => x !== grid0[i])) throw Error('列表的圖被重建');
         // 最近攻擊：進來一刀，舊的都沿用
         showView('raidStatus'); startNewRaidBoss(-1); renderRaidStatus();
         const atk = i => ({ dedupKey:'k'+i, ts:1.79e12+i, player:'P'+i, dmg:1e8, cards:cards.slice(i, i+3), parts:[{part:'Head',layer:'armor',damage:1e8}] });

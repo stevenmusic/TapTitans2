@@ -17,7 +17,9 @@
 最佳打法：瘋狂無效、凱旋行軍、帶刺的晨星看時機（合計傷害高才留），這輪會打死王時照比例留幾組打下一隻王=Best: hold Insanity Void, Victory March and Barbed Morningstar for their timing (only if the total is higher); when this round kills the boss, save some sets for the next boss
 梭哈：全部打現在這隻王，傷害高的先｜全公會一起，按一下切換=All-in: everything on the current boss, strongest first | Guild-wide, tap to switch
 梭哈：全部打現在這隻王，傷害高的先=All-in: everything on the current boss, strongest first
-打法：實際 ÷ 他用的牌組應打（打得好不好）；配卡：舊的配卡 ÷ 打法＝他用的牌組應打 ÷ 照推薦打應打（只看牌選得好不好，不含打法）=Play: actual ÷ expected for the deck he used (how well he played); Deck: expected for his deck ÷ expected following the reco (deck choice only, play excluded)
+配卡：他用的牌 ÷ 推薦的牌（都打最好的部位）；部位：他打的部位 ÷ 同一副牌最好的部位；打法：實際傷害 ÷ 應打。灰色「參考」＝只有 1 輪，誤差約 5%=Deck: his deck ÷ recommended decks (both on their best parts); Parts: parts he hit ÷ best parts for the same deck; Play: actual ÷ expected. Grey "(ref)" = only 1 round, about ±5%
+（參考）= (ref)
+整輪都算好後顯示百分比=Shown once the whole round is calculated
 📱 iOS 上要先把此網頁「加入主畫面」，並從主畫面圖示打開，才能開啟通知（Safari／Chrome／Edge 都適用）=📱 On iOS, add this page to the Home Screen and open it from the icon first, then you can turn on notifications (Safari/Chrome/Edge)
 上要先把此網頁「加入主畫面」，並從主畫面圖示打開，才能開啟通知（Safari／Chrome／Edge 都適用）=, add this page to the Home Screen and open it from the icon first, then you can turn on notifications (Safari/Chrome/Edge)
 突襲期間會即時記錄最近 5 筆事件，畫面卡住時可以截圖或複製這裡的內容回報=During a raid the last 5 events are logged here; if the screen freezes, screenshot or copy this to report
@@ -663,6 +665,7 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
         [/應打\s*([\d.]+[KMBT])/g, 'Exp. $1'],
         [/打法\s*(\d+)%/g, 'Play $1%'],
         [/配卡\s*(\d+)%/g, 'Deck $1%'],
+        [/部位\s*(\d+)%/g, 'Parts $1%'],
         [/([\d.]+[KMBT]?)\/(\d+)次/g, '$1/$2x'],
         [/(\d+)\s*次・/g, '$1 hits · '],
         [/計算下一場\s*(\d+)%/g, 'Calculating next raid $1%'],

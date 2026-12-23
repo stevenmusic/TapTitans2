@@ -32,7 +32,7 @@ const path = require('node:path');
       window.kvGet = async key => {
         if (key !== 'sim_pick_v10_1234') throw Error(key);
         reads++;
-        const value = {v:1, ver:RAID_SIM_PICK_VER};
+        const value = {v:1, o:1, x:1, ver:RAID_SIM_PICK_VER};
         return {'123_Test':value, wrong:value};
       };
       for (let i = 0; i < 2; i++) {

@@ -212,7 +212,6 @@
 讀不到攻擊紀錄，請稍後再試。=Can't load attack records, try again later.
 找不到這位玩家的官方卡片資料。=No official card data for this player.
 % ＝幾成的刀會帶。每類 6 張靠自己升，另外幾張放水晶。=% = share of attacks using it. Level 6 per type yourself; put the rest in crystals.
-照 C/P 排。整體＝全部的刀平均多打幾 %（含水晶等級一起變高），張數是推估，已扣掉手上有的（官方資料每 12 小時更新）。=Sorted by value. Total = average extra damage over all attacks (including higher crystal level). Card counts are estimates, minus copies you already have (official data, every 12 h).
 卡應該夠了=enough cards
 先別集中打（留 6 肉體給瘋狂無效）=: don't focus yet (keep 6 body parts for Crushing Void)
 每人最多 1 組集中打（留 6 肉體給瘋狂無效）=: focus with at most 1 deck each (keep 6 body parts for Crushing Void)

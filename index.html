@@ -16014,7 +16014,7 @@
         const cardUpGroupOf = (b) => /^burst/.test(b || '') ? 'burst' : /^affliction/.test(b || '') ? 'torment' : b === 'support' ? 'support' : b === 'timeBoost' ? 'time' : null;
         /* 升到 L 級要幾張卡（大約）：官方資料每個人花掉的張數回推，17 級約 204 張、每高 1 級多約 9.5 張（15～39 級誤差 2% 內；40 級以上很多人用萬用卡，只能照同一條線推） */
         const cardUpCost = (from, to) => { let t = 0; for (let l = from + 1; l <= to; l++) t += Math.max(60, 204 + 9.5 * (l - 17)); return Math.round(t); };
-        let cardUpSel = 'all', cardUpAllRows = false, cardUpWait = null, cardUpUseMem = null; const cardUpMem = new Map();
+        let cardUpQ = '', cardUpSel = 'all', cardUpAllRows = false, cardUpWait = null, cardUpUseMem = null; const cardUpMem = new Map();
         // 每類場次：最近幾場、每張卡有幾成的刀會帶；w＝最近 12 場裡這類場次佔幾成（綜合用）
         function cardUpUse() {
             if (cardUpUseMem && cardUpUseMem.v === attackCacheVersion) return cardUpUseMem.use;
@@ -16059,6 +16059,8 @@
             return cardUpWait;
         }
         const cardUpReady = () => !!(raidClanData && crystalSkills && Object.keys(crystalSkills).length && attackCacheState.ready && attackCacheRecords);
+        // 公會總覽搜尋名字：只留名字符合的人（輸入框在重畫的範圍外，打字不會跳掉）
+        function cardUpSearch(q) { cardUpQ = String(q || '').trim().toLowerCase(); cardUpDraw(); }
         function cardUpPick(sel) { cardUpSel = sel; cardUpDraw(); }
         const cardUpIcon = (id, sz) => raidCardImage(id) ? `<img loading="lazy" src="${raidCardImage(id)}" alt="" title="${escapeHtml(raidCardLabel(id))}" style="width:${sz}px; height:${sz}px; border-radius:6px; display:block; flex-shrink:0;">` : `<span style="font-size:12px;">${escapeHtml(raidCardLabel(id))}</span>`;
         // 公會總覽、個人頁最上面的「建議先升級」（兩邊同一套算法、同一個場次選擇）
@@ -16074,6 +16076,7 @@
                 const rows = P.map(p => ({ p, up: cardUpFor(p, cardUpSel).slice(0, 3) })).filter(r => r.up.length).sort((a, b) => b.up[0].cp - a.up[0].cp);
                 let me = null; try { me = localStorage.getItem(CARDLV_ME_KEY); } catch (e) {}
                 const mi = rows.findIndex(r => r.p.name === me); if (mi > 0) rows.unshift(rows.splice(mi, 1)[0]);   // 上次看的人（通常是自己）放第一個
+                const hit = cardUpQ ? rows.filter(r => r.p.name.toLowerCase().includes(cardUpQ)) : cardUpAllRows ? rows : rows.slice(0, 8);
                 const line = (r) => `<div onclick="cardLevelsTab('me'); cardLevelsShow(${escapeHtml(JSON.stringify(r.p.name)).replace(/"/g, '&quot;')})" style="display:grid; grid-template-columns:minmax(0, 1fr) repeat(3, 82px); align-items:center; gap:4px; padding:4px 0; border-top:1px solid #eadfcc; cursor:pointer;"><span title="${escapeHtml(r.p.name)}" style="font-size:14px; color:#4a3728; font-weight:${r.p.name === me ? 800 : 500}; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(raidShortName(r.p.name))}</span>${r.up.map(x => `<span style="display:flex; align-items:center; gap:4px; font-size:12.5px; font-weight:700; color:#4a3728; white-space:nowrap; font-variant-numeric:tabular-nums;">${cardUpIcon(x.id, 28)}${x.L}→${x.T}</span>`).join('')}</div>`;
                 // 這類場次最常用的卡：每類 6＋n 張，n 用公會最多人的水晶格數
                 const use = {}; cardUpWeights(cardUpSel).forEach(([u, w]) => Object.entries(u.use).forEach(([c, x]) => { use[c] = (use[c] || 0) + x * w; }));
@@ -16081,10 +16084,9 @@
                 const every = Object.fromEntries(Object.keys(crystalSkills).map(id => [id, 1]));
                 const common = Object.keys(CRYSTAL_CAT).map((cat, i) => { const n = mode(cat); return `<div style="margin-top:6px; font-size:12.5px; font-weight:800; color:rgb(${BY_PART_POOL[i][1]});">${CRYSTAL_CAT[cat]}（6＋${n}）</div><div style="display:grid; grid-template-columns:repeat(${6 + n}, 1fr); gap:3px; margin-top:3px;">${cardUpList(use, every, cat, n).map(id => `<div style="display:flex; flex-direction:column; align-items:center; font-size:12px; color:#4a3728;">${cardUpIcon(id, 28)}${Math.round(use[id] * 100)}%</div>`).join('')}</div>`; }).join('');
                 const open = g.querySelector('details') && g.querySelector('details').open;
-                g.innerHTML = box(chips + rows.slice(0, cardUpAllRows ? rows.length : 8).map(line).join('')
-                    + (rows.length > 8 ? `<button class="tt-btn2" onclick="cardUpAllRows = !cardUpAllRows; cardUpDraw()" style="width:100%; margin-top:5px; font-size:13px; padding:7px;">${cardUpAllRows ? '收合' : `顯示全部 ${rows.length} 人`}</button>` : '')
-                    + `<details${open ? ' open' : ''} style="margin-top:7px;"><summary style="font-size:12.5px; font-weight:700; color:#5a3a2a; cursor:pointer;">最常用的卡</summary>${common}<div style="font-size:12px; color:#8a7a6a; margin-top:6px; line-height:1.45;">% ＝幾成的刀會帶。每類 6 張靠自己升，另外幾張放水晶。</div></details>`
-                    + `<div style="font-size:12px; color:#8a7a6a; margin-top:6px; line-height:1.45;">升到整數等級會多跳一次傷害，照 C/P 排（多打的傷害 ÷ 要用的卡）。</div>`);
+                g.innerHTML = box(chips + (hit.map(line).join('') || '<div style="font-size:12.5px; color:#c0392b; padding:6px 0;">找不到這個名字</div>')
+                    + (rows.length > 8 && !cardUpQ ? `<button class="tt-btn2" onclick="cardUpAllRows = !cardUpAllRows; cardUpDraw()" style="width:100%; margin-top:5px; font-size:13px; padding:7px;">${cardUpAllRows ? '收合' : `顯示全部 ${rows.length} 人`}</button>` : '')
+                    + `<details${open ? ' open' : ''} style="margin-top:7px;"><summary style="font-size:12.5px; font-weight:700; color:#5a3a2a; cursor:pointer;">最常用的卡</summary>${common}<div style="font-size:12px; color:#8a7a6a; margin-top:6px; line-height:1.45;">% ＝幾成的刀會帶。每類 6 張靠自己升，另外幾張放水晶。</div></details>`);
             }
             if (m) { const nm = document.getElementById('cardlv-name').textContent, a = raidAccountInfo(nm), p = a && (a.raw || a.p), all = p && p.cards ? cardUpFor(p, cardUpSel) : [], up = all.slice(0, 5), cry = all.crystal || [];
                 m.innerHTML = box(chips + (up.length ? up.map((x, i) => `<div style="display:flex; align-items:center; gap:8px; padding:5px 0; ${i ? 'border-top:1px solid #eadfcc;' : ''}"><b style="color:#8b263e; width:12px;">${i + 1}</b>${cardUpIcon(x.id, 36)}<div style="flex:1; min-width:0; font-size:12px; color:#8a7a6a; line-height:1.4;"><b style="font-size:14px; color:#4a3728;">Lv.${x.L} → ${x.T}</b><br>${Math.round(x.use * 100)}% 的刀會帶</div><div style="text-align:right; font-size:12px; color:#8a7a6a; line-height:1.4; white-space:nowrap;"><b style="font-size:14px; color:#2e7d32;">整體 +${x.gain.toFixed(2)}%</b><br>約 ${x.cost.toLocaleString()} 張</div></div>`).join('') : '<div style="font-size:12.5px; color:#8a7a6a;">找不到這位玩家的官方卡片資料。</div>')
@@ -17781,7 +17783,7 @@
             if (ss1 && !sessionAttacksCache.has(ss1.startedAt) && !raidExpectedByCode().size) raidExpectedPrep().then(() => { if (sessionAttacksCache.has(ss1.startedAt) && document.getElementById('cardlv-guild')) cardLevelsGuild(); });
             if (raidGrowthDone().some(s => !raidGrowthSess[s])) raidGrowthPrep().then(ch => { if (ch && document.getElementById('cardlv-guild')) cardLevelsGuild(); });
             // 每人的卡片等級牌組頁就看得到，這裡不重複列
-            if (!document.getElementById('cardup-guild')) box.innerHTML = '<div id="cardup-guild"></div><div id="guild-acct" style="margin-top:12px;"></div>';
+            if (!document.getElementById('cardup-guild')) box.innerHTML = '<input class="player-name-input" type="search" placeholder="搜尋名字" aria-label="搜尋名字" autocomplete="off" value="' + escapeHtml(cardUpQ) + '" oninput="cardUpSearch(this.value)" style="margin-bottom:8px;"><div id="cardup-guild"></div><div id="guild-acct" style="margin-top:12px;"></div>';
             document.getElementById('guild-acct').innerHTML = raidAccountGuildHtml(); cardUpDraw();
         }
         function toggleRaidLogPlayerGroup(rIdx) {
@@ -22490,7 +22492,7 @@ setInterval(function(){ try { var o = window.opener; if (o && !o.closed && o.rai
         });
     </script>
 
-    <script src="raid-en.js?v=15"></script>
+    <script src="raid-en.js?v=16"></script>
     <script src="dark-theme.js?v=2"></script>
 </body>
 </html>

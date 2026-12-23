@@ -209,11 +209,11 @@
 讀不到等級紀錄。=Can't load level history.
 用這個人的突襲等級、卡片等級、死靈熊研究，在目前王的部位狀態跑模擬，列出最好的 6 組（卡片不重複）和應打出的傷害（平均；括號是 P25～P75：10 刀裡約 5 刀落在這個範圍）。=Simulates this player's raid level, cards and Necrobear research on the current boss and lists the best 6 decks (no repeated cards) with expected damage (average; brackets = the middle half of attacks).
 建議先升級=Upgrade first
+搜尋名字=Search name
 放水晶就好，不用升=Put in crystals, no need to upgrade
 計算中…=Calculating…
 讀不到攻擊紀錄，請稍後再試。=Can't load attack records, try again later.
 找不到這位玩家的官方卡片資料。=No official card data for this player.
-升到整數等級會多跳一次傷害，照 C/P 排（多打的傷害 ÷ 要用的卡）。=Every 10th level gives an extra jump. Sorted by value (extra damage ÷ cards needed).
 % ＝幾成的刀會帶。每類 6 張靠自己升，另外幾張放水晶。=% = share of attacks using it. Level 6 per type yourself; put the rest in crystals.
 照 C/P 排。整體＝全部的刀平均多打幾 %（含水晶等級一起變高），張數是推估。=Sorted by value. Total = average extra damage over all attacks (including higher crystal level). Card counts are estimates.
 先別集中打（留 6 肉體給瘋狂無效）=: don't focus yet (keep 6 body parts for Crushing Void)

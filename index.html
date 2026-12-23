@@ -16005,8 +16005,8 @@
         /* 建議先升級（每個人）：
            1. 依場次加成分類（爆裂／苦痛／支援／時間），每類最近 CARD_UP_SESS 場的攻擊紀錄，算每張卡有幾成的刀會帶
            2. 爆裂／苦痛／支援卡各取他有的卡裡最常用的 6＋n 張（n＝這個人那一類的水晶格數）：一輪 6 刀，每類要 6 張靠自己升，另外 n 張放水晶補
-           3. 水晶等級＝那一類第 6 高的等級（官方資料全部吻合），n 格給提升最多的卡；自己升的卡升到會影響第 6 高時，水晶等級也一起變高
-           4. 每張卡看「升到下一個整數等級」（30、40、50…那一級多跳約 1 倍）：全部的刀平均多打幾 % ÷ 大約要幾張卡，C/P 高的排前面
+           3. 水晶等級＝那一類第 6 高的等級（官方資料全部吻合），n 格跟水晶頁放一樣的卡；自己升的卡升到會影響第 6 高時，水晶等級也一起變高
+           4. 每張卡看「升到下一個整數等級」（30、40、50…那一級多跳約 1 倍）：全部的刀平均多打幾 % ÷ 大約還差幾張卡（扣掉手上有的），C/P 高的排前面
            要放水晶的 n 張不用自己升，不列入建議 */
         // 這張卡的數值多 1%，整組多打幾 %：拿最近 6 場的真實攻擊（當時的盤面、部位、等級）把這張卡加 10 級重新模擬，每張 24 刀平均（2026-12 算的，沒列的用 0.45）
         const CARD_UP_ALPHA = {AstralEcho: 0.45, BattleDrums: 0.87, BurstBoost: 0.46, ChainLightning: 0.47, CrushingVoid: 0.8, Disease: 0.59, FinisherAttack: 0.62, Fragmentize: 0.45, Haymaker: 0.64, InnerTruth: 0.52, LimbSupport: 0.68, MentalFocus: 0.52, MoonBeam: 0.54, PoisonAttack: 0.03, Purify: 0.81, RuinousRust: 0.61, SandsOfTime: 0.15, SkullBash: 0.46, Swarm: 0.4, TriangleSupport: 0.77, WhipOfLightning: 0.47, BarbedMorningstar: 0.48, BurningAttack: 0.38, BurstCount: 0.56, CosmicBarb: 0.83, DecayingAttack: 0.57, ExecutionersAxe: 0.46, FlakShot: 0.62, Fuse: 0.47, ImpactAttack: 0.55, LimbBurst: 0.47, MagicPotion: 0.36, MirrorForce: 0.81, PlagueAttack: 0.73, PowerBubble: 0.71, RazorWind: 0.51, RuneAttack: 0.48, Shadow: 0.64, SuperheatMetal: 0.58, TotemFairySkill: 0.77, Weaken: 0.6};
@@ -16027,25 +16027,34 @@
         const cardUpWeights = (sel) => { const U = cardUpUse(); return sel !== 'all' && U[sel] ? [[U[sel], 1]] : Object.values(U).filter(x => x.w > 0).map(x => [x, x.w]); };
         // 這個人某一類卡裡最常用的 6＋n 張
         const cardUpList = (use, own, cat, n) => Object.keys(own).filter(id => crystalSkills[id] && crystalSkills[id].cat === cat && use[id] > 0 && !CARD_UPGRADE_EXCLUDE.has(id)).sort((a, b) => use[b] - use[a]).slice(0, 6 + n);
+        /* 哪 n 張放水晶：跟水晶頁同一套分數（自己 7 成＋公會 3 成的常用程度 × 整組多幾 %，2% 以上算滿分；現在就放著的加 3 分），兩頁才不會一個叫你放水晶、一個叫你升。
+           等級已經不比水晶低的卡放了沒用，不算；水晶頁改算法時這裡要一起改（tools/card-up-check.js 會比對） */
+        const cardUpCntMem = { v: -1 };
+        function cardUpCrystal(p, own, slots, on, lv6) {
+            if (cardUpCntMem.v !== attackCacheVersion) { const rec = attackCacheRecords.filter(r => r.attacks.length >= 300).sort((a, b) => a.startedAt < b.startedAt ? 1 : -1).slice(0, CRYSTAL_COUNT_N), g = {}, by = new Map(), near = new Set();
+                rec.forEach((r, i) => r.attacks.forEach(a => { if (!a[4] || a[4].length !== 3) return; let m = by.get(a[1]); if (!m) by.set(a[1], m = {}); a[4].forEach(c => { g[c] = (g[c] || 0) + 1; m[c] = (m[c] || 0) + 1; if (i < CRYSTAL_RECENT_N) near.add(c); }); })); Object.assign(cardUpCntMem, { v: attackCacheVersion, g, by, near }); }
+            const M = cardUpCntMem, pc = { ...(M.by.get(p.player_code) || {}) }, sea = raidSimSeasonBonus() || {}; if (p.name && M.by.has(p.name)) Object.entries(M.by.get(p.name)).forEach(([c, x]) => { pc[c] = (pc[c] || 0) + x; });
+            const top = (cnt) => Math.sqrt(Math.max(1, ...Object.values(cnt))), tg = top(M.g), tp = top(pc), A = (id, l) => { const a = crystalSkills[id].a; return a[Math.min(a.length, Math.max(1, l)) - 1]; }, out = {};
+            Object.keys(CRYSTAL_CAT).forEach(cat => { const L = slots[cat] ? slots[cat].L : 0, n = slots[cat] ? slots[cat].n : 0;
+                const sc = (id) => { const up = Math.round((A(id, L + (sea[id] || 0)) / A(id, own[id] + (sea[id] || 0)) - 1) * (CRYSTAL_ALPHA[id] || 0.45) * 1000) / 10, u = (CRYSTAL_HIST_SELF * Math.sqrt(pc[id] || 0) / tp + (1 - CRYSTAL_HIST_SELF) * Math.sqrt(M.g[id] || 0) / tg) * 10; return Math.round(u * Math.min(1, up / CRYSTAL_GAIN_FULL) * 10) / 10 + (on.has(id) ? 3 : 0); };
+                out[cat] = new Set(Object.keys(crystalSkills).filter(id => crystalSkills[id].cat === cat && own[id] > 0 && own[id] < L && !RAID_SIM_EXCLUDE.has(id) && !CRYSTAL_SKIP.has(id) && (M.near.has(id) || CRYSTAL_ALWAYS.has(id) || on.has(id))).map(id => [id, sc(id)]).sort((a, b) => b[1] - a[1]).slice(0, n).map(x => x[0])); });
+            return out;
+        }
         function cardUpFor(p, sel) {
             const W = cardUpWeights(sel), mk = sel + '|' + p.player_code + '|' + raidClanData.at; if (cardUpMem.has(mk)) return cardUpMem.get(mk);
-            const own = {}; (p.cards || []).forEach(c => { if (Number(c.level) > 0) own[c.skill_name] = Number(c.level); });
+            const own = {}, have = {}; (p.cards || []).forEach(c => { if (Number(c.level) > 0) { own[c.skill_name] = Number(c.level); have[c.skill_name] = Math.max(0, (Number(c.quantity_received) || 0) - (Number(c.quantity_spent) || 0)); } });
             const slots = crystalSlotsOf(p), A = (id, l) => { const a = crystalSkills[id].a; return a[Math.min(a.length, Math.max(1, l)) - 1]; }, ln = (id, a, b) => Math.log(A(id, b) / A(id, a)), on = new Set((p.boosted_cards || []).map(b => b.skill_name)), cats = Object.keys(CRYSTAL_CAT);
-            const lv6 = (cat, up, T) => Object.keys(own).filter(id => crystalSkills[id] && crystalSkills[id].cat === cat).map(id => id === up ? T : own[id]).sort((a, b) => b - a)[5] || 0, k = (use, id) => use[id] * (CARD_UP_ALPHA[id] || 0.45);
-            /* 6＋n 張裡先決定哪 n 張放水晶：跟水晶頁同一套分數（常用程度 × 整組多幾 %，2% 以上算滿分；現在就放著的加 3 分），還有空格就放等級最低的。
-               放水晶的卡不用自己升，不列入建議 */
-            const lists = W.map(([u, w]) => ({ w, use: u.use, cat: Object.fromEntries(cats.map(cat => { const n = slots[cat] ? slots[cat].n : 0, ids = cardUpList(u.use, own, cat, n), L = lv6(cat), mx = Math.max(...ids.map(id => u.use[id]), 1e-9);
-                const sc = (id) => own[id] < L ? Math.sqrt(u.use[id] / mx) * 10 * Math.min(1, (A(id, L) / A(id, own[id]) - 1) * (CARD_UP_ALPHA[id] || 0.45) * 100 / CRYSTAL_GAIN_FULL) + (on.has(id) ? 3 : 0) : 0;
-                return [cat, { ids, x: new Set(ids.slice().sort((a, b) => sc(b) - sc(a) || own[a] - own[b]).slice(0, n)) }]; })) }));
-            const cand = new Set(lists.flatMap(g => cats.flatMap(c => g.cat[c].ids.filter(id => !g.cat[c].x.has(id)))));
+            const lv6 = (cat, up, T) => Object.keys(own).filter(id => crystalSkills[id] && crystalSkills[id].cat === cat).map(id => id === up ? T : own[id]).sort((a, b) => b - a)[5] || 0, k = (use, id) => (use[id] || 0) * (CARD_UP_ALPHA[id] || 0.45);
+            const X = cardUpCrystal(p, own, slots, on, lv6);   // 放水晶的卡不用自己升，不列入建議
+            const lists = W.map(([u, w]) => ({ w, use: u.use, cat: Object.fromEntries(cats.map(cat => [cat, { ids: cardUpList(u.use, own, cat, slots[cat] ? slots[cat].n : 0), x: X[cat] }])) }));
+            const cand = new Set(lists.flatMap(g => cats.flatMap(c => g.cat[c].ids.filter(id => !X[c].has(id)))));
             const out = [...cand].map(id => { const cat = crystalSkills[id].cat, L = own[id], T = Math.floor(L / 10) * 10 + 10, x0 = lv6(cat), x1 = lv6(cat, id, T); let gain = 0, use = 0;
                 lists.forEach(g => { const c = g.cat[cat]; if (c.x.has(id) || !c.ids.includes(id)) return; use += g.w * g.use[id];
                     gain += g.w * k(g.use, id) * ln(id, L, T);   // 這張自己變強
                     c.x.forEach(q => { gain += g.w * k(g.use, q) * ln(q, Math.max(own[q], x0), Math.max(own[q], x1)); }); });   // 水晶等級一起變高
-                const cost = cardUpCost(L, T); return { id, L, T, cost, gain: gain * 100, cp: gain * 100 / cost * 1000, use }; }).filter(x => x.gain > 0.0005 && x.L < 150).sort((a, b) => b.cp - a.cp);
-            const xw = {}; lists.forEach(g => cats.forEach(c => g.cat[c].x.forEach(id => { xw[id] = (xw[id] || 0) + g.w; }))); out.crystal = Object.keys(xw).filter(id => !cand.has(id) || xw[id] > 0.5 * W.reduce((t, x) => t + x[1], 0)).sort((a, b) => cats.indexOf(crystalSkills[a].cat) - cats.indexOf(crystalSkills[b].cat));
-            // 多數場次都放水晶的卡，綜合也不建議升
-            const xs = new Set(out.crystal); { const keep = out.filter(x => !xs.has(x.id)); out.length = 0; keep.forEach(x => out.push(x)); }
+                const cost = cardUpCost(L, T), need = Math.max(0, cost - (have[id] || 0)); return { id, L, T, cost, need, gain: gain * 100, cp: gain * 100 / Math.max(need, 50) * 1000, use };   // need：扣掉手上還沒用的卡，還差幾張（最少當 50 張，免得幾乎沒用的卡因為不用錢就排第一）
+                }).filter(x => x.gain > 0.0005 && x.L < 150).sort((a, b) => b.cp - a.cp);
+            out.crystal = cats.flatMap(c => [...X[c]]);
             cardUpMem.set(mk, out); return out;
         }
         // 要用的資料：官方帳號資料、卡片數值、攻擊紀錄（這台裝置的快取，沒有才載入）
@@ -16089,9 +16098,9 @@
                     + `<details${open ? ' open' : ''} style="margin-top:7px;"><summary style="font-size:12.5px; font-weight:700; color:#5a3a2a; cursor:pointer;">最常用的卡</summary>${common}<div style="font-size:12px; color:#8a7a6a; margin-top:6px; line-height:1.45;">% ＝幾成的刀會帶。每類 6 張靠自己升，另外幾張放水晶。</div></details>`);
             }
             if (m) { const nm = document.getElementById('cardlv-name').textContent, a = raidAccountInfo(nm), p = a && (a.raw || a.p), all = p && p.cards ? cardUpFor(p, cardUpSel) : [], up = all.slice(0, 5), cry = all.crystal || [];
-                m.innerHTML = box(chips + (up.length ? up.map((x, i) => `<div style="display:flex; align-items:center; gap:8px; padding:5px 0; ${i ? 'border-top:1px solid #eadfcc;' : ''}"><b style="color:#8b263e; width:12px;">${i + 1}</b>${cardUpIcon(x.id, 36)}<div style="flex:1; min-width:0; font-size:12px; color:#8a7a6a; line-height:1.4;"><b style="font-size:14px; color:#4a3728;">Lv.${x.L} → ${x.T}</b><br>${Math.round(x.use * 100)}% 的刀會帶</div><div style="text-align:right; font-size:12px; color:#8a7a6a; line-height:1.4; white-space:nowrap;"><b style="font-size:14px; color:#2e7d32;">整體 +${x.gain.toFixed(2)}%</b><br>約 ${x.cost.toLocaleString()} 張</div></div>`).join('') : '<div style="font-size:12.5px; color:#8a7a6a;">找不到這位玩家的官方卡片資料。</div>')
+                m.innerHTML = box(chips + (up.length ? up.map((x, i) => `<div style="display:flex; align-items:center; gap:8px; padding:5px 0; ${i ? 'border-top:1px solid #eadfcc;' : ''}"><b style="color:#8b263e; width:12px;">${i + 1}</b>${cardUpIcon(x.id, 36)}<div style="flex:1; min-width:0; font-size:12px; color:#8a7a6a; line-height:1.4;"><b style="font-size:14px; color:#4a3728;">Lv.${x.L} → ${x.T}</b><br>${Math.round(x.use * 100)}% 的刀會帶</div><div style="text-align:right; font-size:12px; color:#8a7a6a; line-height:1.4; white-space:nowrap;"><b style="font-size:14px; color:#2e7d32;">整體 +${x.gain.toFixed(2)}%</b><br>${x.need ? `約差 ${x.need.toLocaleString()} 張` : '<b style="color:#2e7d32;">卡應該夠了</b>'}</div></div>`).join('') : '<div style="font-size:12.5px; color:#8a7a6a;">找不到這位玩家的官方卡片資料。</div>')
                     + (cry.length ? `<div style="margin-top:5px; padding-top:6px; border-top:1px solid #eadfcc; font-size:12.5px; font-weight:700; color:#5a3a2a;">放水晶就好，不用升</div><div style="display:flex; flex-wrap:wrap; gap:5px; margin-top:4px;">${cry.map(id => cardUpIcon(id, 28)).join('')}</div>` : '')
-                    + '<div style="font-size:12px; color:#8a7a6a; margin-top:5px; line-height:1.45;">照 C/P 排。整體＝全部的刀平均多打幾 %（含水晶等級一起變高），張數是推估。</div>'); }
+                    + '<div style="font-size:12px; color:#8a7a6a; margin-top:5px; line-height:1.45;">照 C/P 排。整體＝全部的刀平均多打幾 %（含水晶等級一起變高），張數是推估，已扣掉手上有的（官方資料每 12 小時更新）。</div>'); }
         }
         const CARDLV_ME_KEY = 'tt2_cardlv_me';
         async function cardLevelsShow(name) {
@@ -22466,7 +22475,7 @@ setInterval(function(){ try { var o = window.opener; if (o && !o.closed && o.rai
         });
     </script>
 
-    <script src="raid-en.js?v=17"></script>
+    <script src="raid-en.js?v=18"></script>
     <script src="dark-theme.js?v=2"></script>
 </body>
 </html>

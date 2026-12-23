@@ -212,7 +212,8 @@
 讀不到攻擊紀錄，請稍後再試。=Can't load attack records, try again later.
 找不到這位玩家的官方卡片資料。=No official card data for this player.
 % ＝幾成的刀會帶。每類 6 張靠自己升，另外幾張放水晶。=% = share of attacks using it. Level 6 per type yourself; put the rest in crystals.
-照 C/P 排。整體＝全部的刀平均多打幾 %（含水晶等級一起變高），張數是推估。=Sorted by value. Total = average extra damage over all attacks (including higher crystal level). Card counts are estimates.
+照 C/P 排。整體＝全部的刀平均多打幾 %（含水晶等級一起變高），張數是推估，已扣掉手上有的（官方資料每 12 小時更新）。=Sorted by value. Total = average extra damage over all attacks (including higher crystal level). Card counts are estimates, minus copies you already have (official data, every 12 h).
+卡應該夠了=enough cards
 先別集中打（留 6 肉體給瘋狂無效）=: don't focus yet (keep 6 body parts for Crushing Void)
 每人最多 1 組集中打（留 6 肉體給瘋狂無效）=: focus with at most 1 deck each (keep 6 body parts for Crushing Void)
 卡片總等級=Total card level
@@ -740,7 +741,7 @@ Socket.IO 函式庫載入失敗=Socket.IO library failed to load
         [/^進行中$/, 'Live'], [/^目前$/, 'Now'], [/^禁打\s*(\d+)$/, 'Ban $1'],
         [/^帶刺的晨星\s*[丨｜・]\s*現在打$/, 'Morningstar · now'], [/^瘋狂無效\s*[丨｜・]\s*現在打$/, 'Void · now'],
         [/^(.+?)剩血最多（([^，]+)，其他部位平均\s*([^）]+)）：集中用單體牌組打(.*)$/, (m, a, b, c) => tr(a) + ' has the most HP (' + b + '; other parts avg ' + c + '): focus it with single-part decks'],
-        [/^顯示全部\s*(\d+)\s*人$/, 'Show all $1'], [/^(\d+)%\s*的刀會帶$/, 'in $1% of attacks'], [/^整體\s*(\+[\d.]+%)$/, 'Total $1'], [/^約\s*([\d,]+)\s*張$/, '~$1 cards'], [/^(爆裂|苦痛|支援)（6＋(\d)）$/, (m, c, n) => ({ '爆裂': 'Burst', '苦痛': 'Affliction', '支援': 'Support' })[c] + ' (6+' + n + ')'],
+        [/^顯示全部\s*(\d+)\s*人$/, 'Show all $1'], [/^(\d+)%\s*的刀會帶$/, 'in $1% of attacks'], [/^整體\s*(\+[\d.]+%)$/, 'Total $1'], [/^約差\s*([\d,]+)\s*張$/, '~$1 more cards'], [/^(爆裂|苦痛|支援)（6＋(\d)）$/, (m, c, n) => ({ '爆裂': 'Burst', '苦痛': 'Affliction', '支援': 'Support' })[c] + ' (6+' + n + ')'],
         [/^7天(▼?)$/, '7d$1'], [/^綜合$/, 'Overall'], [/^爆裂場$/, 'Burst'], [/^苦痛場$/, 'Affl.'], [/^支援場$/, 'Support'], [/^時間場$/, 'Time'], [/^最常用的卡$/, 'Most used cards'], [/^收合$/, 'Collapse'], [/^個人$/, 'Player'], [/^靈魂(▼?)$/, 'Souls$1'], [/^死靈熊(▼?)$/, 'Necro$1'],
         [/^(\d+)\s*點$/, '$1 pts'], [/^(\d+)\s*點沒點$/, '$1 unspent'], [/^（公會 (\d+)）$/, ' (guild $1)'], [/^近 30 天共升了 (\d+) 級$/, '+$1 levels in the last 30 days'],
         [/^均傷＝近 3 場比最早 3 場｜公會 (\S+)｜綠＝超前　紅＝落後$/, 'Avg = last 3 raids vs first 3 | guild $1 | green = ahead, red = behind'],

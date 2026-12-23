@@ -14,7 +14,8 @@ const { chromium } = require('playwright'), path = require('path');
       const rec = (buff, day, main) => ({ startedAt: '2026-11-' + day, buffType: buff, attacks: Array.from({ length: 330 }, (_, i) => [0, 'x', 1, 0, [main[Math.floor(i % 66 / 6)], S[i % 11], i % 2 ? 'SandsOfTime' : S[11]]]) });
       attackCacheRecords = [rec('burstDamage', '01', B), rec('afflictionChance', '02', A), rec(null, '03', A)]; attackCacheVersion++;
       const U = cardUpUse(); ok('沒有加成類型的場次不算', Object.keys(U).join() === 'burst,torment', Object.keys(U));
-      const mk = (code, lvs, L) => { const cards = Object.keys(crystalSkills).map(id => ({ skill_name: id, level: lvs[id] || 30 })); return { player_code: code, name: code, total_card_level: 1500, equipment_set: Object.keys(CRYSTAL_SLOT_SETS), cards, boosted_cards: ['Burst', 'Affliction', 'Support'].flatMap(c => [0, 1, 2].map(k => ({ category: c, slot_number: k, skill_name: 'x' + c + k, boost_level: 30 }))) }; };
+      const L6 = (lvs, c) => Object.keys(crystalSkills).filter(id => crystalSkills[id].cat === c).map(id => lvs[id] || 30).sort((a, b) => b - a)[5];   // 水晶等級＝同類第 6 高
+      const mk = (code, lvs) => { const cards = Object.keys(crystalSkills).map(id => ({ skill_name: id, level: lvs[id] || 30 })); return { player_code: code, name: code, total_card_level: 1500, equipment_set: Object.keys(CRYSTAL_SLOT_SETS), cards, boosted_cards: ['Burst', 'Affliction', 'Support'].flatMap(c => [0, 1, 2].map(k => ({ category: c, slot_number: k, skill_name: 'x' + c + k, boost_level: L6(lvs, c) }))) }; };
       const run = (lvs, sel) => { const q = mk('P' + Math.random(), lvs || {}); raidClanData = { at: 1, byCode: new Map([[q.player_code, { raw: q }]]) }; return cardUpFor(q, sel); };
       const list = cardUpList(U.burst.use, Object.fromEntries(Object.keys(crystalSkills).map(x => [x, 30])), 'Burst', 3); ok('爆裂場的爆裂卡取 6＋3 張', list.length === 9 && list.every((x, i) => x === B[i]), list);
       const base = run({}, 'burst'); ok('爆裂場不會推薦沒人帶的苦痛卡', !base.some(x => A.includes(x.id))); ok('不推薦時間之沙、強酸侵蝕', !base.some(x => CARD_UPGRADE_EXCLUDE.has(x.id)));
@@ -27,9 +28,19 @@ const { chromium } = require('playwright'), path = require('path');
       ok('整數等級的那一級跳比較多', (() => { const a = crystalSkills[B[0]].a; return a[49] / a[48] > (a[48] / a[47]) * 1.005; })());
       // 水晶已經補到 60 級的常用卡，自己升到 40 沒有用
       ok('水晶已補上的卡不推薦', cp(35) === 0, cp(35));
-      // 要放水晶的 n 張完全不列入建議，每類剩 6 張自己升
-      for (const sel of ['burst', 'torment', 'all']) for (let q = 0; q < 40; q++) { const r = run(Object.fromEntries(Object.keys(crystalSkills).map((id, i) => [id, 25 + (i * 37 + q * 13) % 40])), sel); ok(sel + ' 放水晶的卡還是被建議', !r.some(x => r.crystal.includes(x.id)), r.crystal); if (sel === 'burst') { ok('水晶張數不對', r.crystal.filter(x => B.includes(x)).length === 3, r.crystal); ok('自己升的超過 6 張', r.filter(x => B.includes(x.id)).length <= 6); } }
+      // 要放水晶的卡完全不列入建議；等級已經不比水晶低的卡，放了沒用，不能算放水晶
+      for (const sel of ['burst', 'torment', 'all']) for (let q = 0; q < 40; q++) { const lv = Object.fromEntries(Object.keys(crystalSkills).map((id, i) => [id, 25 + (i * 37 + q * 13) % 40])), r = run(lv, sel); ok(sel + ' 放水晶的卡還是被建議', !r.some(x => r.crystal.includes(x.id)), r.crystal);
+        for (const c of Object.keys(CRYSTAL_CAT)) { const x = r.crystal.filter(id => crystalSkills[id].cat === c); ok('放水晶超過格數', x.length <= 3, x); ok('放水晶的卡等級不比水晶低', x.every(id => lv[id] < L6(lv, c)), x); } }
+      // 手上已有的卡要扣掉：同一張卡手上越多 C/P 越高，夠了就是還差 0 張
+      { const q = mk('H', { [B[0]]: 35 }); raidClanData = { at: 2, byCode: new Map([[q.player_code, { raw: q }]]) }; const get = (h) => { cardUpMem.clear(); Object.assign(q.cards.find(c => c.skill_name === B[0]), { quantity_received: 5000 + h, quantity_spent: 5000 }); return cardUpFor(q, 'burst').find(x => x.id === B[0]); }; const a0 = get(0), a1 = get(1000), a2 = get(9999); ok('扣掉手上的卡', a0.need === a0.cost && a1.need === a0.cost - 1000 && a2.need === 0 && a0.cp < a1.cp && a1.cp < a2.cp, [a0, a1, a2]); }
       ok('推估費用跟官方資料差 5% 以內', [[20, 28, 2168], [20, 33, 3908], [16, 20, 858]].every(([a, b, t]) => Math.abs(cardUpCost(a, b) / t - 1) < 0.05), [cardUpCost(20, 28), cardUpCost(20, 33), cardUpCost(16, 20)]);
+      // 放水晶的卡要跟水晶頁挑的完全一樣
+      { window.kvGet = async () => null; window.kvSet = async () => {}; serverSessionsSummary = attackCacheRecords.map(r => ({ startedAt: r.startedAt, attackCount: 330 })).reverse();
+        attackCacheRecords.forEach(r => sessionAttacksCache.set(r.startedAt, r.attacks.map(a => ({ player: a[1], playerCode: a[1], cards: a[4].map(name => ({ name })) }))));
+        ticketSeedFetch = async () => ({ valid_from: 'x', raids: [{ t: 9999, l: 1, buffs: [], seq: [], titans: [] }] }); await raidSimLoad(); const sea = raidSimSeasonBonus() || {};
+        for (let q = 0; q < 8; q++) { const P0 = mk(q % 2 ? 'x' : 'P' + q, Object.fromEntries(Object.keys(crystalSkills).map((id, i) => [id, 25 + (i * 37 + q * 13) % 40]))); raidClanData = { at: 'k' + q, byCode: new Map([[P0.player_code, { raw: P0 }]]) };
+          Object.keys(crystalUpRes).forEach(k => delete crystalUpRes[k]); await crystalUpcoming(P0, 1, Object.fromEntries(P0.cards.map(c => [c.skill_name, c.level + (sea[c.skill_name] || 0)])), true);
+          const r = Object.values(crystalUpRes)[0], page = r && r.picks ? Object.values(r.picks).flat().map(x => x.id).sort().join() : '沒算出來', here = cardUpFor(P0, 'all').crystal.slice().sort().join(); ok('跟水晶頁放的不一樣', page === here, [page, here]); } }
       return bad; });
     bad.forEach(x => console.log('✗ ' + x)); console.log(bad.length ? '✗ 有錯誤' : '✓ 建議先升級規則正確'); process.exitCode = bad.length ? 1 : 0;
   } finally { await b.close(); }

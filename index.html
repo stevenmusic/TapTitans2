@@ -18373,6 +18373,7 @@
         const TC_KEY = 'tt2_ticket_calc';
         const ticketCalc = { seed: null, loading: false, level: null, bans: {}, rounds: null, perAtk: null, margin: 0, cap: null };
         try { Object.assign(ticketCalc, JSON.parse(localStorage.getItem(TC_KEY)) || {}); ticketCalc.seed = null; ticketCalc.loading = false; } catch (e) {}
+        ticketCalc.latest = null;   // 伺服器上日期最新的那份 seed（可能是還沒開始的下一週），只用來顯示
         if (!ticketCalc.bansByLv) ticketCalc.bansByLv = {};
         if (ticketCalc.v !== 2 && ticketCalc.v !== 3) { ticketCalc.margin = 0; }
         if (![3, 4, 5, 6, 7, 8].includes(ticketCalc.v)) { ticketCalc.bansByLv = {}; ticketCalc.v = 3; }
@@ -18385,7 +18386,7 @@
             const w = ticketCalc.seed && ticketCalc.seed.valid_from; if (!w || ticketCalc.week === w) return;
             ticketCalc.week = w; ticketCalc.bansByLv = {}; ticketCalc.manualBans = {}; ticketCalc.manualLv = null; ticketCalcSave();
         }
-        function ticketCalcSave() { try { const { seed, loading, cap, seedErr, ...keep } = ticketCalc; localStorage.setItem(TC_KEY, JSON.stringify(keep)); } catch (e) {} }
+        function ticketCalcSave() { try { const { seed, loading, cap, seedErr, latest, ...keep } = ticketCalc; localStorage.setItem(TC_KEY, JSON.stringify(keep)); } catch (e) {} }
         // 把 GameHive 的原始 seed（4～5MB）整理成精簡版：每關｛等級、出場順序、加成、王：斬殺線＋各部位［盔甲上限, 盔甲出場, 肉體, 詛咒甲］｝
         function seedSummarize(raw) {
             return {
@@ -18427,6 +18428,22 @@
             if (seed) ncPut('seeds', [{ at: Date.now(), seed }, ...sc.filter(x => x && x.seed && x.seed.valid_from !== seed.valid_from)].slice(0, 8));
             return seed;
         }
+        // 日期最新的那份：先傳了下一週的，畫面仍用這一週的 seed，但要看得到下一週的已經傳好了（每次開網頁只抓一次）
+        async function ticketSeedLatestLoad() {
+            if (ticketCalc.latest) return;
+            try {
+                const r = await fetch(`${RAID_DEFAULT_RELAY_URL}/raid-seed`), sd = r.ok ? (await r.json()).seed : null;
+                if (sd && !ticketCalc.latest) { ticketCalc.latest = sd; renderTicketCalc(); }
+            } catch (e) {}
+        }
+        function ticketSeedStatusText() {
+            const seed = ticketCalc.seed, lt = ticketCalc.latest, span = (x) => `${x.valid_from.slice(0, 10)}～${(x.expire_at || '').slice(0, 10)}（${x.raids.length} 關）`;
+            if (seed) return `目前的 seed：${span(seed)}` + (lt && lt.valid_from > seed.valid_from ? `；已上傳下一份：${span(lt)}，下一場落在那一週就會自動換` : '');
+            if (ticketCalc.loading) return '讀取中…';
+            if (ticketCalc.seedErr) return '讀不到 seed（可能是網路問題），請關掉視窗再打開。';
+            if (lt) return `伺服器上有 ${span(lt)}的 seed，但沒有涵蓋目前這一場日期的，請補傳這一週的檔案。`;
+            return '伺服器上還沒有 seed，請先上傳。';
+        }
         async function ticketSeedUpload(file) {
             const msg = (t, c) => { const m = document.getElementById('tc-msg'); if (m) { m.textContent = t; m.style.color = c || '#8a7a6a'; } };
             if (!file) return;
@@ -18438,6 +18455,9 @@
                 msg('上傳中…');
                 if (!(await simAdminPost(sum, '/raid-seed'))) { msg('沒有上傳。', '#c0392b'); return; }
                 try { localStorage.removeItem(TC_SEED_KEY); } catch (e) {}
+                // 重傳同一週：手機上存的舊檔要換成新的，不然重新打開又變回舊的
+                await ncPut('seeds', [{ at: Date.now(), seed: sum }, ...((await ncGet('seeds')) || []).filter(x => x && x.seed && x.seed.valid_from !== sum.valid_from)].slice(0, 8));
+                if (!ticketCalc.latest || sum.valid_from >= ticketCalc.latest.valid_from) ticketCalc.latest = sum;
                 ticketCalc.seed = raidSeedCovers(sum, ticketSeedTarget()) ? sum : await ticketSeedFetch().catch(() => sum);   // 新上傳的不一定是下一場那週的（例如先傳下週的）
                 bossHpSeed = undefined;   // 王血量重新找這一場的 seed
                 renderTicketCalc();
@@ -18658,6 +18678,7 @@
             }
             m.style.display = 'block';
             renderTicketCalc();
+            ticketSeedLatestLoad();
             if ((!ticketCalc.seed || !raidSeedCovers(ticketCalc.seed, ticketSeedTarget())) && !ticketCalc.loading) {   // 網頁開著跨週：手上的 seed 過期了就重抓
                 ticketCalc.loading = true; ticketCalc.seedErr = false;
                 try { const sd = await ticketSeedFetch(); if (sd) ticketCalc.seed = sd; } catch (e) { ticketCalc.seedErr = !ticketCalc.seed; }
@@ -18981,7 +19002,7 @@
             const head = `<div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;"><div style="font-size:15px; font-weight:800; color:#5a3a2a;">🎟 門票試算</div><button class="ios-x" onclick="document.getElementById('ticket-calc-modal').remove()" aria-label="關閉"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>`;
             const upload = `<label style="display:block; text-align:center; padding:7px; border:1.5px dashed #c9b8e0; border-radius:10px; color:#6a3d9a; font-weight:800; font-size:13px; cursor:pointer;" for="tc-file">⬆️ 上傳本週 seed（GameHive Discord 的 raid_seed JSON）</label>
                 <input type="file" id="tc-file" accept=".json,application/json" style="display:none;" onchange="ticketSeedUpload(this.files[0]); this.value='';">
-                <div id="tc-msg" style="font-size:12px; color:#8a7a6a; margin:4px 0 8px;">${seed ? `目前的 seed：${seed.valid_from.slice(0, 10)}～${(seed.expire_at || '').slice(0, 10)}（${seed.raids.length} 關）` : ticketCalc.loading ? '讀取中…' : ticketCalc.seedErr ? '讀不到 seed（可能是網路問題），請關掉視窗再打開。' : '伺服器上還沒有 seed，請先上傳。'}</div>`;
+                <div id="tc-msg" style="font-size:12px; color:#8a7a6a; margin:4px 0 8px;">${ticketSeedStatusText()}</div>`;
             if (seed) {
                 const master = seed.raids.filter(r => r.t === 9999).sort((x, y) => x.l - y.l);
                 const curLv = serverSessionsSummary && serverSessionsSummary[0] && serverSessionsSummary[0].levelTier;

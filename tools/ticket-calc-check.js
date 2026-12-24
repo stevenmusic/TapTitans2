@@ -27,8 +27,8 @@ const o=await p.evaluate(async()=>{const out=[],ok=(n,c,x='')=>out.push((c?'✓ 
  ok('選單值正確',document.getElementById('tc-level').value===String(to)&&ticketCalc.level===to);
  document.activeElement.blur();const num=[...document.querySelectorAll('#ticket-calc-modal input')].find(x=>x.type!=='file');num.focus();num.value='12';await W(1200);const n2=[...document.querySelectorAll('#ticket-calc-modal input')].find(x=>x.type!=='file');ok('打字中的格子沒被換掉',n2===num&&num.value==='12');num.value='';num.blur();
  await W(5000);const box=document.querySelector('#ticket-calc-modal');box.scrollTop=300;const st=box.scrollTop;renderTicketCalc();ok('捲動位置不變',box.scrollTop===st,st);
- const names=[...new Set(ticketCalc.seed.raids.find(r=>r.t===9999&&r.l===to).seq)];const K=n=>`${ticketCalc.seed.valid_from}|${to}|${n}`;for(let i=0;i<40&&!names.every(n=>ticketBanEvalRes[K(n)]?.rows);i++)await W(300);
- ok('整關算完',names.every(n=>ticketBanEvalRes[K(n)]?.rows));ok('最佳禁打有套用',names.every(n=>ticketCalc.bansByLv[to][n].slice().sort().join()===ticketBanEvalRes[K(n)].best.slice().sort().join()));
+ const names=[...new Set(tcSeed().raids.find(r=>r.t===9999&&r.l===to).seq)];const K=n=>`${tcSeed().valid_from}|${to}|${n}`;for(let i=0;i<40&&!names.every(n=>ticketBanEvalRes[K(n)]?.rows);i++)await W(300);
+ ok('整關算完',names.every(n=>ticketBanEvalRes[K(n)]?.rows));ok('最佳禁打有套用',names.every(n=>ticketCalc.bansByLv[tcBk(to)][n].slice().sort().join()===ticketBanEvalRes[K(n)].best.slice().sort().join()));
  ticketBanSimAvg=async()=>{throw new Error('x')};delete ticketBanEvalRes[K(names[0])];Object.keys(kv).forEach(k=>delete kv[k]);renderTicketCalc();await W(800);ok('失敗顯示再試一次',/再試一次/.test(box.textContent)&&!/undefined|NaN/.test(box.textContent));
  ticketBanSimAvg=async()=>[[1e10,3e8]];ticketBanRetry(names[0]);await W(1500);ok('重試成功',!!ticketBanEvalRes[K(names[0])]?.rows);
  // 關掉就停

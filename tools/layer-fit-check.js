@@ -1,0 +1,13 @@
+// node tools/layer-fit-check.js [網站資料夾]：肉體卡只排肉體部位、盔甲卡只排盔甲部位（3 部位以上至少一半符合）
+const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
+const html = fs.readFileSync(path.join(process.argv[2] || path.resolve(__dirname, '..'), 'index.html'), 'utf8');
+const cut = (a, b) => { const i = html.indexOf(a); assert(i > 0, a); return html.slice(i, html.indexOf(b, i) + b.length); };
+const fit = vm.runInNewContext(cut('const CARD_LIMITS = {', '\n        };') + cut('function raidLayerPlans(', '\n        }') + '\nraidLayerPlans', {});
+const L = x => ({ layer: x }), env = { board: { Head: L('armor'), ChestUpper: L('armor'), LegUpperLeft: L('armor'), LegUpperRight: L('body'), HandLeft: L('body') } };
+const plans = [['LegUpperLeft'], ['LegUpperRight'], ['Head', 'ChestUpper'], ['LegUpperLeft', 'LegUpperRight'], ['Head', 'ChestUpper', 'LegUpperLeft', 'LegUpperRight'], Object.keys(env.board)].map(tg => ({ tg }));
+const got = cards => fit(env, cards, plans).map(p => plans.indexOf(p)).join();
+assert.equal(got(['RazorWind', 'BarbedMorningstar', 'BattleDrums']), '1');       // 截圖那組：不能再排左腳盔甲
+assert.equal(got(['FlakShot', 'BattleDrums', 'Weaken']), '0,2,4,5');
+assert.equal(got(['RazorWind', 'Fragmentize', 'Weaken']), '');                   // 兩種都有：沒有符合的部位
+assert.equal(fit(env, ['MoonBeam', 'Weaken', 'BurstCount'], plans), plans);      // 沒有限制的卡：原樣
+console.log('部位狀態符合牌組：通過');

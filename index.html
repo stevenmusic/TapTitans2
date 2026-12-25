@@ -7387,7 +7387,7 @@
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
         const RAID_RECO_HTML_VER = '154';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
-        const RAID_RECO_VER = 155;
+        const RAID_RECO_VER = 156;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -8070,7 +8070,7 @@
         }
         // 配卡算過的每一刀記在這台裝置上，之後打開網頁不重算（模擬器規則改了也保留，不再換名稱清掉）
         const RAID_SIM_PICK_KEY = 'tt2_sim_pick';
-        const RAID_SIM_PICK_VER = 17;   // 15：分子分母同一次算（同校正、同盤面），拆成配卡、部位   // 12：新版推薦邏輯（不為部位平衡犧牲傷害）＋新版模擬校正
+        const RAID_SIM_PICK_VER = 18;   // 18：出刀當下的部位狀態要符合牌組   // 15：分子分母同一次算（同校正、同盤面），拆成配卡、部位   // 12：新版推薦邏輯（不為部位平衡犧牲傷害）＋新版模擬校正
         const RAID_WEB_EXP_VER = 'c28';   // 存的是原始應打（不含牌組滾動校正）   // 網頁重算的應打存到伺服器的版本（模擬校正 calibration 改版就要跟著改）   // 11：詛咒甲只給撼地破甲、毀了雨的牌組打
           // 10：剛開打時賽季加成沿用上一場（之前變成沒加成，分母偏低）
           // 9：6 組一定要有一組帶鏡子力
@@ -8302,7 +8302,7 @@
             // 實際打的那個照這刀記錄的部位重播（跟攻擊紀錄的應打一樣）：誤點一下別的部位不能當成一半時間在打那裡
             const jobs = tgs.map((tg, i) => ({ kind: 'f', base: !i && parts && parts.length ? { ...base, replayParts: parts } : base, o: { cards, tg } }));
             const r = await raidSimParallel(P, jobs); if (!r) return null;
-            const val = r.map((x, i) => Math.min(x.avg, capOf(tgs[i]))), free = !raidArmorFirstPlans(env, cards, [{ tg: tgReal }]).length, o = Math.max(...(free && val.length > 1 ? val.slice(1) : val)), x = Math.min(val[0], o);   // free：他集中打了該留著的肉體，不因為打得高就加分
+            const val = r.map((x, i) => Math.min(x.avg, capOf(tgs[i]))), free = !raidKeepPlans(env, cards, [{ tg: tgReal }]).length, o = Math.max(...(free && val.length > 1 ? val.slice(1) : val)), x = Math.min(val[0], o);   // free：他集中打了該留著的肉體，不因為打得高就加分
             return x > 0 ? { o, x } : null;
         }
         function raidVoidUsedAfter(a) {
@@ -15112,7 +15112,7 @@
                 const cap = tg.reduce((sum,k) => sum + env.hp[k], 0);
                 if (cap > 0 && tg.every(k => env.hp[k] > 0)) plans.push({ tg, cap, label: '' });
             }
-            return { scene, hp, plans: raidArmorFirstPlans(env, cards3, plans) };
+            const fit = raidArmorFirstPlans(env, cards3, plans); return { scene, hp, plans: fit.length ? fit : raidKeepPlans(env, cards3, plans) };   // 自己挑的牌組：沒有符合狀態的部位就照舊全部試
         }
         async function deckSimRun() {
             if (deckSimBusy || deckSimSel().length !== 3 || !raidState || !raidState.parts) return;
@@ -16720,7 +16720,16 @@
             return tg.filter(k => k in keep);
         }
         /* 拿掉不能用的打法。平常只擋 0 組的部位；挑好組合之後（armorFirst.hold＝這組拿到的名額），1 組的部位也只有拿到名額的那組能打 */
-        function raidArmorFirstPlans(env, cards, plans) {
+        /* 出刀當下的部位狀態要符合牌組：帶「肉體」卡（撕裂風刃、衝擊…）的不排去打還有盔甲的部位，帶「盔甲」卡的不排去打已經是肉體的部位。
+           就算盔甲剩一點點、一刀內會破甲也一樣（使用者 12/25 決定）。一次打 3 個部位以上：至少一半符合就可以 */
+        function raidLayerPlans(env, cards, plans) {
+            const kinds = [...new Set((cards || []).map(c => CARD_LIMITS[c] && CARD_LIMITS[c].kind).filter(k => k === 'armor' || k === 'body'))], B = env && env.board;
+            if (!kinds.length || !B || !plans.length) return plans;
+            const out = plans.filter(p => kinds.every(k => { const n = p.tg.filter(x => B[x] && B[x].layer === k).length; return p.tg.length > 2 ? n * 2 >= p.tg.length : n === p.tg.length; }));
+            return out.length === plans.length ? plans : out;
+        }
+        const raidArmorFirstPlans = (env, cards, plans) => raidKeepPlans(env, cards, raidLayerPlans(env, cards, plans));
+        function raidKeepPlans(env, cards, plans) {
             const F = env && env.armorFirst; if (!F || !plans.length) return plans;
             const keep = raidBodyKeep(env); if (!Object.keys(keep).length) return plans;
             const out = plans.filter(p => raidBodyFocus(env, cards, p.tg, keep).every(k => keep[k] > 0 && (!F.hold || F.hold.includes(k)))); return out.length === plans.length ? plans : out;

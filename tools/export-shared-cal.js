@@ -28,12 +28,12 @@ function fitAll(hits, tapNow) {
   }
   const newest = Math.max(...Object.keys(by).map(Date.parse)), out = {};
   for (const B of BUFFS) {
-    const w = h => (h.buff === B ? 2 : 1) * 0.5 ** ((newest - Date.parse(h.ses)) / 864e5 / 15), cv = {}, dv = {}, card = {}, deck = {};
+    const w = h => (h.buff === B ? 2 : 1) * 0.5 ** ((newest - Date.parse(h.ses)) / 864e5 / 15), cv = {}, dv = {}, card = {}, deck = {}, C = {}, D = {}, r3 = v => [Math.round(mid(v) * 1e3) / 1e3, Math.round(sum(v) * 100) / 100];
     hits.forEach(h => { for (const c in h.by) { const x = h.by[c] * h.f; if (x > 2e7 && (h.cd || {})[c] > 0) { const q = cv[c] = cv[c] || {}; (q[h.k] = q[h.k] || []).push([Math.log(h.cd[c] / x), w(h)]); } } });
-    for (const c in cv) card[c] = post(Object.values(cv[c]).map(v => [mid(v), Math.min(3, sum(v))]), 0.05, 0.08);
+    for (const c in cv) { const v = Object.values(cv[c]).map(v => [mid(v), Math.min(3, sum(v))]); card[c] = post(v, 0.05, 0.08); C[c] = r3(v); }
     hits.forEach(h => { const e = h.f * (h.t * tapNow + Object.entries(h.by).reduce((t, [c, x]) => t + x * Math.exp(card[c] || 0), 0)); (dv[h.k] = dv[h.k] || []).push([Math.log(h.D / e), w(h)]); });
-    for (const k in dv) { const x = post(dv[k], 0.05, 0.06); if (Math.abs(x) >= 0.005) deck[k] = r4(Math.exp(x)); }
-    out[B] = { card: Object.fromEntries(Object.entries(card).map(([c, x]) => [c, r4(Math.exp(x))])), deck };
+    for (const k in dv) { D[k] = r3(dv[k]); const x = post(dv[k], 0.05, 0.06); if (Math.abs(x) >= 0.005) deck[k] = r4(Math.exp(x)); }
+    out[B] = { card: Object.fromEntries(Object.entries(card).map(([c, x]) => [c, r4(Math.exp(x))])), deck, C, D };
   }
   return out;
 }
@@ -66,12 +66,13 @@ srv.listen(0, async () => {
       const pack = c => c && Object.keys(c.card).length ? { card: r(c.card), deck: r(c.deck), tap: r(c.tap), sup: r(c.sup), pair: r(c.pair), spread: r(c.spread), lv: lvOf(c.ptau) } : null;
       const SS = serverSessionsSummary, now = pack(raidDeckCalCompute()); if (!now || !now.lv) return null;
       const picked = SS.filter((x, i) => i > 0 && x.startedAt > '2026-10-28' && (x.attackCount || 0) >= 300).slice(0, 16);   // 10/28 之後才有存出刀前的盤面
-      await Promise.all(picked.map(x => ensureSessionAttacksLoaded(x.startedAt).catch(() => null)));
+      for (let t = 0; t < 4; t++) { const miss = picked.filter(x => !(sessionAttacksCache.get(x.startedAt) || []).length); if (!miss.length) break; for (let i = 0; i < miss.length; i += 4) await Promise.all(miss.slice(i, i + 4).map(x => ensureSessionAttacksLoaded(x.startedAt).catch(() => null))); }
+      const lost = picked.filter(x => !(sessionAttacksCache.get(x.startedAt) || []).length); if (lost.length) throw Error('這幾場載不到，沒有更新：' + lost.map(x => x.startedAt.slice(0, 10)).join('、'));
       /* 舊場次的應打是當時的模擬器算的，基準跟現在不同：用伺服器存的「出刀前盤面」拿現在的模擬器重算。
          士氣、研究、突襲等級只有現在的，所以整場再乘一個倍數，讓點擊的實際÷應打跟最近一場一樣（場次加成不影響點擊） */
       const LOCS = ['Head', 'ChestUpper', 'ArmUpperLeft', 'ArmUpperRight', 'HandLeft', 'HandRight', 'LegUpperLeft', 'LegUpperRight'];
       const P0 = await raidSimLoad(), env0 = await raidSimEnv(), ctx = ((await (await fetch(RAID_DEFAULT_RELAY_URL + '/attack-context')).json()).ctx) || {}, jobs = [], meta = [];
-      const hitOf = (a, ses) => ({ ses: ses.startedAt, buff: sessionBuffFor(ses) || 'none', k: raidDeckKeyOf(a.cards), who: a.playerCode, T: a.tapDamage, D: a.totalDamage, cd: a.cardDamage, noTotem: !a.cards.some(c => c.name === 'TotemFairySkill') });
+      const hitOf = (a, ses) => ({ ses: ses.startedAt, buff: sessionBuffFor(ses) || 'none', k: raidDeckKeyOf(a.cards), who: a.playerCode, ts: Date.parse(a.attackDatetime) || Number(a.ts) || 0, T: a.tapDamage, D: a.totalDamage, cd: a.cardDamage, noTotem: !a.cards.some(c => c.name === 'TotemFairySkill') });
       for (const ses of picked) { let n = 0;
         for (const a of (sessionAttacksCache.get(ses.startedAt) || []).slice().sort((x, y) => (y.attackDatetime || '').localeCompare(x.attackDatetime || ''))) {
           if (n >= PER_SESSION) break; if (!a || a.placeholder || !a.cards || a.cards.length !== 3 || !(a.totalDamage > 0) || !(a.parts || []).length) continue;
@@ -102,7 +103,13 @@ srv.listen(0, async () => {
       await fetch(guildAuth.origin + '/auth/logout', { method: 'POST' }).catch(() => {}); return out;
     }, PER_SESSION);
     if (!cal || cal.hits.length < 1000) throw Error('TapTitans2 校正算不出來，沒有更新');
-    const hits = cal.hits; delete cal.hits; cal.by = fitAll(hits, cal.tap);
+    const hits = cal.hits; delete cal.hits; if (process.env.SKIP_LATEST) { const last = hits.map(h => h.ses).sort().pop(); for (let i = hits.length; i--;) if (hits[i].ses === last) hits.splice(i, 1); }   // 驗證用：底不含最近一場
+    cal.by = fitAll(hits, cal.tap);
+    /* TapTitans2 自己的底：只存偏差和份量，網頁再跟這場的刀合在一起算 */
+    const names = f => [...new Set(Object.values(cal.by).flatMap(c => Object.keys(c[f])))].sort(), cards = names('C'), dk = names('D');
+    const own = { at: Math.max(...hits.map(h => h.ts || 0)), cards, decks: dk, by: Object.fromEntries(Object.entries(cal.by).map(([b, c]) => [b, { C: cards.map(x => c.C[x] || [0, 0]), D: dk.map(x => c.D[x] || [0, 0]) }])) };
+    Object.values(cal.by).forEach(c => { delete c.C; delete c.D; });
+    if (!process.argv[2] || process.env.OWN) { const f = path.join(process.env.OWN || ROOT, 'index.html'), s = fs.readFileSync(f, 'utf8'), re = /const RAID_BUFF_CAL = .*;/g; if ((s.match(re) || []).length !== 1) throw Error('找不到 RAID_BUFF_CAL'); fs.writeFileSync(f, s.replace(re, () => `const RAID_BUFF_CAL = ${JSON.stringify(own)};`)); }
     const seeds = cal.seeds; delete cal.seeds;
     if (!seeds.length) throw Error('TapTitans2 沒有 seed，沒有更新');
     if (process.argv[2]) { fs.writeFileSync(process.argv[2], JSON.stringify(cal)); console.log('只輸出到', process.argv[2]); } else for (const name of ['relax', 'beef']) {

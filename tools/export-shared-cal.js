@@ -1,5 +1,6 @@
 /* 把 TapTitans2 算好的滾動校正、牌組使用次數寫進 relax、beef（那兩站刀數少，直接用這份）。
-   用法：三個 repo 並排，node tools/export-shared-cal.js；只寫卡片／牌組／點擊的彙總係數，和打過 3 次以上的牌組次數，不含玩家資料。 */
+   用法：三個 repo 並排，node tools/export-shared-cal.js；只寫卡片／牌組／點擊的彙總係數，和打過 3 次以上的牌組次數，不含玩家資料。
+   每週上傳新的 seed 之後也要跑：本週和最新的 seed 會寫到兩站的 data/raid-seeds.json（那兩站的伺服器沒有 seed）。 */
 const http = require('http'), fs = require('fs'), path = require('path');
 const { chromium } = require('playwright');
 const ROOT = path.resolve(__dirname, '..'), TYPES = { '.html': 'text/html', '.js': 'application/javascript', '.json': 'application/json' };
@@ -22,14 +23,19 @@ srv.listen(0, async () => {
       const r = v => typeof v === 'number' ? Math.round(v * 1e4) / 1e4 : Array.isArray(v) ? v.map(r) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, r(x)])) : v;
       const out = { from: serverSessionsSummary[0].startedAt.slice(0, 10), buff: serverSessionsSummary[0].buffType || null, card: r(c.card), deck: r(c.deck), tap: r(c.tap), sup: r(c.sup), pair: r(c.pair), spread: r(c.spread),
         decks: Object.fromEntries([...uses].filter(([, n]) => n >= RAID_SIM_MIN_USES).sort((a, b) => b[1] - a[1])) };
+      out.seeds = [];
+      for (const q of ['?at=' + new Date().toISOString(), '']) { const x = await fetch(guildAuth.origin + '/raid-seed' + q), sd = x.ok ? (await x.json()).seed : null; if (sd && !out.seeds.some(y => y.valid_from === sd.valid_from)) out.seeds.push(sd); }
       await fetch(guildAuth.origin + '/auth/logout', { method: 'POST' }).catch(() => {}); return out;
     });
     if (!cal || !Object.keys(cal.card).length) throw Error('TapTitans2 校正算不出來，沒有更新');
+    const seeds = cal.seeds; delete cal.seeds;
+    if (!seeds.length) throw Error('TapTitans2 沒有 seed，沒有更新');
     for (const name of ['relax', 'beef']) {
+      fs.writeFileSync(path.join(ROOT, '..', name, 'data/raid-seeds.json'), JSON.stringify(seeds));
       const f = path.join(ROOT, '..', name, 'index.html'), s = fs.readFileSync(f, 'utf8'), re = /const RAID_SHARED_CAL = .*;/g;
       if ((s.match(re) || []).length !== 1) throw Error(name + ' 找不到 RAID_SHARED_CAL');
       fs.writeFileSync(f, s.replace(re, () => `const RAID_SHARED_CAL = ${JSON.stringify(cal)};`));
     }
-    console.log(JSON.stringify({ ...cal, decks: Object.keys(cal.decks).length }));
+    console.log(JSON.stringify({ ...cal, decks: Object.keys(cal.decks).length, seeds: seeds.map(x => x.valid_from.slice(0, 10)) }));
   } finally { await b.close(); srv.close(); }
 }); process.on('unhandledRejection', e => { console.error(e.message); process.exit(1); });

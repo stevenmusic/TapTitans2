@@ -13757,12 +13757,17 @@
         const RAID_RECO_CAL_WAIT_S = 90;
         async function raidRecoCalWait(r) {
             const t0 = Date.now();
+            let loadedAt = 0;
             for (;;) {
                 try { await raidSimLoad(); } catch (e) {}
                 // 場次總刀數不足時，等資料下載也無法達到校正門檻。
                 const sessions = serverSessionsSummary || [];
                 const tooFew = sessions.length && sessions.every(s => Number.isFinite(s.attackCount)) &&
                     sessions.reduce((n,s) => n + s.attackCount, 0) < 50;
+                /* 剛開打：總刀數夠，但有應打的刀不夠（上一場大多沒算應打），校正算不出來。應打和這兩場紀錄都載好 3 秒後還是沒有，就不再等，先用沒校正的算 */
+                const loaded = raidSimExpFullAt > 0 && sessions.length && sessions.slice(0, 2).every(s => sessionAttacksCache.has(s.startedAt));
+                if (!loaded) loadedAt = 0; else if (!loadedAt) loadedAt = Date.now();
+                if (loadedAt && Date.now() - loadedAt > 3000 && !(raidDeckCalAt > 0)) break;
                 if (tooFew || raidDeckCalAt > 0 || Date.now() - t0 > RAID_RECO_CAL_WAIT_S * 1000) break;
                 if (!raidRecoCalWait.logged) { raidRecoCalWait.logged = 1; raidRecoLogAdd({ p: r.player, ev: '等校正', why: '攻擊紀錄的應打還在載，校正好了再算' }); }
                 { const bx = raidLogRecoBox(r.player); if (bx && !bx.innerHTML.trim()) { bx.style.display = 'block'; ttSetHtml(bx, raidRecoWrap(r, '<div style="font-size:12px; color:#5a4a3a;">等校正資料…</div>')); } }

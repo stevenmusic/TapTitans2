@@ -23,6 +23,11 @@ srv.listen(0, async () => {
       const r = v => typeof v === 'number' ? Math.round(v * 1e4) / 1e4 : Array.isArray(v) ? v.map(r) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, r(x)])) : v;
       const out = { from: serverSessionsSummary[0].startedAt.slice(0, 10), buff: serverSessionsSummary[0].buffType || null, card: r(c.card), deck: r(c.deck), tap: r(c.tap), sup: r(c.sup), pair: r(c.pair), spread: r(c.spread),
         decks: Object.fromEntries([...uses].filter(([, n]) => n >= RAID_SIM_MIN_USES).sort((a, b) => b[1] - a[1])) };
+      /* 突襲等級 → 整體修正：公式在高等級會多算。這裡每個人有自己的整體強度（ptau）吸收掉，那兩站沒有，所以只匯出等級的趨勢（ln 修正 ＝ a ＋ b × ln(等級/1400)） */
+      const q = Object.entries(c.ptau || {}).map(([code, f]) => { const v = raidClanData && raidClanData.byCode.get(code); return [v ? Number(v.raw.player_raid_level) || 0 : 0, f]; }).filter(x => x[0] > 0 && x[1] > 0).map(([l, f]) => [Math.log(l / 1400), Math.log(f)]);
+      if (q.length < 20) return null;
+      const mx = q.reduce((t, x) => t + x[0], 0) / q.length, my = q.reduce((t, x) => t + x[1], 0) / q.length, bb = q.reduce((t, x) => t + (x[0] - mx) * (x[1] - my), 0) / q.reduce((t, x) => t + (x[0] - mx) ** 2, 0);
+      out.lv = r([my - bb * mx, bb]);
       out.seeds = [];
       for (const q of ['?at=' + new Date().toISOString(), '']) { const x = await fetch(guildAuth.origin + '/raid-seed' + q), sd = x.ok ? (await x.json()).seed : null; if (sd && !out.seeds.some(y => y.valid_from === sd.valid_from)) out.seeds.push(sd); }
       await fetch(guildAuth.origin + '/auth/logout', { method: 'POST' }).catch(() => {}); return out;

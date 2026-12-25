@@ -7387,7 +7387,7 @@
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
         const RAID_RECO_HTML_VER = '154';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
-        const RAID_RECO_VER = 157;
+        const RAID_RECO_VER = 158;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -13042,7 +13042,7 @@
             const v = raidClanData && r && r.identity ? raidClanData.byCode.get(r.identity) : null;
             const lvOf = (c) => v && v.raw ? raidSimBaseLevel(v.raw, c) : 0; const banN = (raidBannedParts || []).length;
             const ci = raidPlayerCycleInfo(r.player, r.attacks || []); const usedNow = (c) => !raidNextRaidPending() && ci.remaining > 0 && ci.used && ci.used.has && ci.used.has(c);
-            const voidOk = lvOf('CrushingVoid') > 0 && !usedNow('CrushingVoid'), finOk = lvOf('FinisherAttack') > 0 && !usedNow('FinisherAttack'), msOk = lvOf('BarbedMorningstar') > 0 && !usedNow('BarbedMorningstar') && raidMorningOkNow(), can = voidOk || finOk || msOk;
+            const voidOk = lvOf('CrushingVoid') > 0 && !usedNow('CrushingVoid'), finOk = lvOf('FinisherAttack') > 0 && !usedNow('FinisherAttack'), msOk = lvOf('BarbedMorningstar') > 0 && !usedNow('BarbedMorningstar') && (raidMorningOkNow() || (raidLogRecoRows.get(r.player) || []).some(x => x.nextBoss && (x.rawCards || x.cards).includes('BarbedMorningstar'))), can = voidOk || finOk || msOk;
             const on = raidSpecialPref !== false;   // 最佳（預設）／梭哈：一律可以按（就算三張都用不到，也管「這輪打死王時留幾組打下一隻」）
             const lab = on ? '最佳' : '梭哈';
             const why = (on ? '最佳打法：比較現在打與預留盤面的合計傷害，較高才預留，這輪會打死王時照比例留幾組打下一隻王' : '梭哈：全部打現在這隻王，傷害高的先') + '｜全公會一起，按一下切換';
@@ -13263,7 +13263,8 @@
            後面打同一個部位的組改打別的部位、或照打光後的盤面重新模擬。原本每組都假設部位滿血，兩組都去打同一塊詛咒甲，其實詛咒甲不夠吃 */
         async function raidSimNextDeplete(P, E, me, pick, items, pool, used) {
             if (!pick || !pick.length || !E || !E.hp) return pick;
-            const dep = pick.map(o => ({ ...o })); raidSimDeplete(dep, E);
+            const isWait = o => !!(o.voidLater || o.msLater || o.flakLater), wait = pick.filter(isWait);   // 等時機再打的組：照那時的盤面算好了，不照開場的盤面重算
+            const dep = pick.filter(o => !isWait(o)).map(o => ({ ...o })); raidSimDeplete(dep, E);
             const envOf = (o) => o.hpAt ? { ...E, hpSim: o.hpAt } : E, re = dep.filter(o => o.reFinal);
             for (const o of re.filter(x => x.rePlan)) {
                 const it = (items || []).find(x => x.cards.join() === o.cards.join()); if (!it || !it.plans || it.plans.length < 2) continue;
@@ -13276,7 +13277,7 @@
             /* 被前面的組打掉部位、掉分超過 5% 的組：換成其他牌組會不會更高（跟這隻王一樣）。
                例：撼地破甲、毀了雨拆成兩組都打詛咒甲，第二組打到時詛咒甲已經沒了 → 換一組不靠盔甲加成的 */
             if (pool && pool.length) for (const g of dep.filter(o => o.hpAt && o.preAvg > 0 && o.avg < o.preAvg * 0.95)) {
-                const other = new Set([...(used || []), ...dep.filter(o => o !== g).flatMap(o => o.cards)]), sig = (c) => c.slice().sort().join('+');
+                const other = new Set([...(used || []), ...dep.filter(o => o !== g).concat(wait).flatMap(o => o.cards)]), sig = (c) => c.slice().sort().join('+');
                 const cand = pool.filter(o => o && o.avg > g.avg && !o.cards.some(c => other.has(c)) && sig(o.cards) !== sig(g.cards)).sort((a, b) => b.avg - a.avg).slice(0, 8);
                 if (!cand.length) continue;
                 const jobs = cand.map(o => ({ kind: 'f', base: raidSimBase(envOf(g), me, o.cards), o: { cards: o.cards, tg: o.tg, plan: o.plan, cap: o.tg.reduce((t, k) => t + ((g.leftAll || {})[k] || 0), 0) } }));
@@ -13285,7 +13286,7 @@
                 if (best) dep[dep.indexOf(g)] = best;
             }
             dep.sort((a, b) => (a.depOrder ?? 99) - (b.depOrder ?? 99));
-            return dep;
+            return dep.concat(wait);
         }
         // 下一隻王最強的 k 組（卡片不重複，候選跟推薦一樣）
         async function raidSimNextBossPick(r, info, data, split, k, progress) {
@@ -13300,6 +13301,11 @@
             const scene = {}; Object.keys(E.board).forEach(x => { const b = E.board[x]; scene[x] = b.layer === 'armor' ? (b.cursed ? 'cursed' : 'armor') : b.layer; });
             const { hitParts, playable } = raidSimPartFns(scene), usesM = raidDeckUsesMap();
             const cands = (await raidSimCandidateDecks(data, false)).filter(d => (usesM.get(d.cards.slice().sort().join('+')) || 0) >= RAID_SIM_MIN_USES && !raidSimDeckBanned(d.cards) && d.cards.every(c => me.lv[c] > 0 && !used.has(c) && !RAID_SIM_EXCLUDE.has(c)) && playable(d.cards));
+            /* 帶刺的晨星、防空高砲、瘋狂無效：公會打過 RAID_SIM_MIN_USES 次以上的都要看（跟這隻王一樣），不然只剩常用的那幾組，強的會漏掉；
+               等時機再打的照「那時的盤面」看能不能打，不要求一出場全盔甲就能打（例：瘋狂無效配肉體卡） */
+            const late = []; { const TC = ['BarbedMorningstar', 'FlakShot', 'CrushingVoid'], have = new Set(cands.map(d => d.cards.slice().sort().join('+')));
+                usesM.forEach((n, k) => { const cs = k.split('+'); if (n < RAID_SIM_MIN_USES || cs.length !== 3 || !cs.some(c => TC.includes(c)) || raidSimDeckBanned(cs) || !cs.every(c => me.lv[c] > 0 && !used.has(c) && !RAID_SIM_EXCLUDE.has(c))) return;
+                    late.push({ cards: cs }); if (!have.has(k) && playable(cs)) { have.add(k); cands.push({ cards: cs, uses: n }); } }); }
             const items = cands.map(d => { const hp = hitParts(d.cards); const pl = raidSimPlansFor(d.cards, E.board, E.plans.map(p => ({ tg: p.tg.filter(x => hp.includes(x)), label: '' })).filter(p => p.tg.length)); return pl.length ? { cards: d.cards, plans: pl } : null; }).filter(Boolean);
             if (!items.length) return [];
             let pool = raidVerifyWeights(await raidSimEvalPool(P, E, me, items, k, progress || null, Math.max(24, k * 8), false, true)).map(o => { const f = raidPlagueFactor(o.cards); if (f >= 1) return o; const q = { ...o, avg: o.avg * f, decayF: f }; ['lo', 'hi', 'raw'].forEach(x => { if (q[x] != null) q[x] *= f; }); return q; });   /* 下一隻王也套瘟疫暫時打折 */
@@ -13307,10 +13313,10 @@
                - 防空高砲：等第一塊盔甲拆掉、有 1 個肉體（彈射才打得到）；第一塊用最薄的盔甲
                - 帶刺的晨星：照 raidMorningPlan（禁打多打肉體、禁打少等 5 肉體打最厚的盔甲） */
             const openN = Object.keys(E.board).filter(x => E.board[x].layer === 'armor' || E.board[x].layer === 'body');
-            const reEval = async (filt, envX, plansOf, tag) => { const its = items.filter(it => filt(it.cards)).map(it => { const pl = plansOf(it.cards); return pl.length ? { cards: it.cards, plans: pl } : null; }).filter(Boolean); if (!its.length) return;
+            const reEval = async (filt, envX, plansOf, tag) => { const scX = {}; Object.keys(envX.board).forEach(x => { const b = envX.board[x]; scX[x] = b.layer === 'armor' ? (b.cursed ? 'cursed' : 'armor') : b.layer; }); const okX = raidSimPartFns(scX).playable; const its = late.filter(it => filt(it.cards) && okX(it.cards)).map(it => { const pl = plansOf(it.cards); return pl.length ? { cards: it.cards, plans: pl } : null; }).filter(Boolean); if (!its.length) return;
                 const ev = (await raidSimEvalPool(P, envX, me, its, 1, null, 12)).filter(o => o.final).map(o => { const f = raidPlagueFactor(o.cards); return { ...o, avg: o.avg * f, ...tag }; });
                 const sig = (c) => c.slice().sort().join('+'), got = new Map(ev.map(o => [sig(o.cards), o]));
-                pool = pool.map(o => { const g = got.get(sig(o.cards)); return g && g.avg > (o.avg || 0) ? g : o; }); };
+                pool = pool.map(o => { const g = got.get(sig(o.cards)); if (g) got.delete(sig(o.cards)); return g && g.avg > (o.avg || 0) ? g : o; }).concat([...got.values()]); };
             /* 下一隻王先破哪一塊：防空和晨星要用同一個假設，不然一組說「頭破甲再打」、另一組卻打頭的盔甲（矛盾）。
                跟晨星的規則一樣：詛咒甲先拆，再來薄的 */
             const firstBreak = openN.filter(x => E.board[x].layer === 'armor').sort((a, b) => (!!E.board[b].cursed - !!E.board[a].cursed) || (((E.hpA || {})[a] || 0) - ((E.hpA || {})[b] || 0)))[0] || null;
@@ -13327,8 +13333,8 @@
             /* 瘋狂無效：這輪換王後公會還打得到的傷害，夠把下一隻王能打的部位盔甲全拆完（全部變肉體），瘋狂組就照那時的盤面算、標「N 肉體再打」，跟其他組比傷害 */
             { const openV = Object.keys(E.board).filter(x => E.board[x].layer === 'armor' || E.board[x].layer === 'body'), needV = openV.reduce((t, x) => t + (E.board[x].layer === 'armor' ? ((E.hpA || {})[x] || 0) : 0), 0);
               if (openV.length && openV.some(x => E.board[x].layer === 'armor') && split.after >= needV) {
-                const bV = { ...E.board }; openV.forEach(x => { bV[x] = { layer: 'body' }; }); const envV = { ...E, board: bV, hpA: Object.fromEntries(Object.keys(E.board).map(x => [x, openV.includes(x) ? 0 : ((E.hpA || {})[x] || 0)])) };
-                await reEval((c) => c.includes('CrushingVoid'), envV, (c) => raidSimPlansFor(c, bV, E.plans.map(p => ({ tg: p.tg.slice(), label: '' }))), { voidLater: true, voidN: Math.min(6, openV.length) }); } }
+                const bV = { ...E.board }; openV.forEach(x => { bV[x] = { layer: 'body' }; }); const fV = (() => { const sc = {}; Object.keys(bV).forEach(x => { sc[x] = bV[x].layer; }); return raidSimPartFns(sc); })(), envV = { ...E, board: bV, hp: Object.fromEntries(Object.keys(E.board).map(x => [x, Math.max(0, ((E.hp || {})[x] || 0) - (openV.includes(x) ? ((E.hpA || {})[x] || 0) : 0))])), hpA: Object.fromEntries(Object.keys(E.board).map(x => [x, openV.includes(x) ? 0 : ((E.hpA || {})[x] || 0)])) };
+                await reEval((c) => c.includes('CrushingVoid'), envV, (c) => { const hp = fV.hitParts(c); return raidSimPlansFor(c, bV, E.plans.map(p => ({ tg: p.tg.filter(x => hp.includes(x)), label: '' })).filter(p => p.tg.length)); }, { voidLater: true, voidN: Math.min(6, openV.length) }); } }
             split.pool = pool; split.poolUsed = used; split.poolP = P; split.poolMe = me;
             split.items = items;
             const pick = await raidSimNextDeplete(P, E, me, await raidSimPickPool(P, E, me, pool.filter(o => o.avg > 0), k), items, pool.filter(o => o.avg > 0), used);   // 從全部候選挑（只用精算過的前幾名會共用同幾張強卡，湊不滿 k 組）
@@ -13970,7 +13976,8 @@
                     let finSp = null;
                     if (split) { const noN = new Set();
                         if (infoP.msCand || (infoP.extraDecks || []).some(c => c.includes('BarbedMorningstar'))) noN.add('BarbedMorningstar');
-                        if (hasVoid && (sixNow || voidLaterGo)) noN.add('CrushingVoid');
+                        const openN6 = Object.entries(raidState.parts || {}).filter(([k, x]) => !(raidBannedParts || []).includes(k) && ((Number(x.armor) || 0) > 0 || (Number(x.body) || 0) > 0)).length;
+                        if (hasVoid && (sixNow || (voidLaterGo && openN6 >= 6))) noN.add('CrushingVoid');   // 這隻王剩不到 6 個部位就湊不到 6 肉體：不用留，給下一隻王
                         if (raidRecoFinPref.get(r.player) !== false && n0 >= 2 && skel && skel.ok) { finSp = await raidRecoTiming(r.player,'凱旋行軍',()=>raidSimFinisherBest(r, infoP, data, raidRecoPreProgress(r.player,'凱旋行軍'))).catch(() => null); if (finSp) noN.add('FinisherAttack'); }
                         split.noNext = noN; }
                     let finBg = null;   // 凱旋行軍的保留方案：先顯示一般推薦，背景再比（不卡在 100%）

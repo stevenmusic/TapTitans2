@@ -4732,13 +4732,26 @@
             doc.querySelectorAll('script:not([src])').forEach(sc => { if (sc.textContent.length > longest.length) longest = sc.textContent; });
             return longest;
         }
-        let lastUpdateCheckAt = 0;
+        let lastUpdateCheckAt = 0, pageHiddenAt = 0;
+        /* 從背景切回來、已經放了 10 分鐘以上：先蓋住畫面確認有沒有新版，舊畫面才不會先露出來又跳掉。沒新版馬上拿掉；最多蓋 3 秒，確定有新版才蓋到重新整理 */
+        const UPDATE_VEIL_AFTER = 10 * 60000;
+        function updateVeil(on) {
+            let el = document.getElementById('update-veil');
+            if (!on) { if (el) el.remove(); return; }
+            if (el) return;
+            el = document.createElement('div'); el.id = 'update-veil'; el.textContent = '檢查新版…';
+            el.style.cssText = `position:fixed; inset:0; z-index:2147483647; display:flex; align-items:center; justify-content:center; font-size:15px; font-weight:700; ${document.documentElement.classList.contains('dark-theme') ? 'background:#16120f; color:#d8c9b8;' : 'background:#fffaf7; color:#77636b;'}`;
+            document.body.appendChild(el);
+        }
         async function checkForNewVersion() {
             if (location.protocol === 'file:' || Date.now() - lastUpdateCheckAt < 60000) return;
-            lastUpdateCheckAt = Date.now();
+            lastUpdateCheckAt = Date.now(); let reloading = false;
             try {
+                const veiled = !!document.getElementById('update-veil');
                 const resp = await fetch(location.pathname, { cache: 'no-cache' });   // 帶快取標記問伺服器：沒改版只回「沒變」（304），不用每次重抓整份網頁
                 if (!resp.ok) return;
+                if (!(Date.parse(resp.headers.get('last-modified') || '') > Date.parse(document.lastModified || ''))) updateVeil(false);   // 沒有比較新：先把畫面還給他
+                else if (veiled) updateVeil(true);
                 const fresh = new DOMParser().parseFromString(await resp.text(), 'text/html');
                 const freshScript = getMainInlineScriptText(fresh);
                 if (!freshScript || freshScript === getMainInlineScriptText(document)) return;
@@ -4748,11 +4761,16 @@
                 const lastReload = Number(sessionStorage.getItem('tt2_version_reload_at') || 0);
                 if (Date.now() - lastReload < 5 * 60000) return;
                 sessionStorage.setItem('tt2_version_reload_at', String(Date.now()));
-                location.reload();
+                reloading = true; location.reload();
             } catch (e) { /* 離線或抓不到就算了，下次再檢查 */ }
+            finally { if (!reloading) updateVeil(false); }
         }
         window.addEventListener('load', () => setTimeout(checkForNewVersion, 1500));
-        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForNewVersion(); });
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState !== 'visible') { pageHiddenAt = Date.now(); if (location.protocol !== 'file:') setTimeout(() => { if (document.visibilityState !== 'visible') updateVeil(true); }, UPDATE_VEIL_AFTER); return; }
+            if (pageHiddenAt && Date.now() - pageHiddenAt >= UPDATE_VEIL_AFTER) { updateVeil(true); lastUpdateCheckAt = 0; setTimeout(() => updateVeil(false), 3000); } else updateVeil(false);
+            checkForNewVersion();
+        });
 
         window.addEventListener('load', () => {
             window.scrollTo(0, 0);

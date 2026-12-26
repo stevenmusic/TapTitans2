@@ -45,6 +45,27 @@ self.addEventListener('notificationclick', (event) => {
     );
 });
 
+// 打開網頁：先跟伺服器確認最新版再顯示（沒改版只回「沒變」，很快），不要先出現手機裡的舊版、過一下又跳成新版。
+// 4 秒沒回應或離線才用手機裡留的那一份
+const PAGE_CACHE = 'tt2-page-v1' + new URL(self.registration.scope).pathname;
+self.addEventListener('fetch', (event) => {
+    const req = event.request;
+    if (req.mode !== 'navigate' || req.method !== 'GET') return;
+    event.respondWith((async () => {
+        const key = req.url.split(/[?#]/)[0]; let saved;
+        const fresh = fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' }).then(r => {
+            if (!r.ok || r.redirected) return null;
+            const copy = r.clone(); saved = caches.open(PAGE_CACHE).then(c => c.put(key, copy)).catch(() => {});
+            return r;
+        }).catch(() => null);
+        event.waitUntil(fresh.then(() => saved));   // 就算先給了舊的，也等新的存好
+        const first = await Promise.race([fresh, new Promise(z => setTimeout(() => z(null), 4000))]);
+        if (first) return first;
+        try { const old = await (await caches.open(PAGE_CACHE)).match(key); if (old) return old; } catch (e) {}
+        return (await fresh) || fetch(req);
+    })());
+});
+
 // 圖片快取：卡片、王、法術、深淵技能圖片存在手機上，第二次打開直接用（不用再下載）；
 // 背景同時跟伺服器確認有沒有更新，有的話下次就用新的（先用舊的、背景更新）
 const IMG_CACHE = 'tt2-img-v1';

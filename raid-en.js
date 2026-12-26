@@ -17,7 +17,7 @@
 最佳打法：瘋狂無效、凱旋行軍、帶刺的晨星看時機（合計傷害高才留），這輪會打死王時照比例留幾組打下一隻王=Best: hold Insanity Void, Victory March and Barbed Morningstar for their timing (only if the total is higher); when this round kills the boss, save some sets for the next boss
 梭哈：全部打現在這隻王，傷害高的先｜全公會一起，按一下切換=All-in: everything on the current boss, strongest first | Guild-wide, tap to switch
 梭哈：全部打現在這隻王，傷害高的先=All-in: everything on the current boss, strongest first
-配卡：他用的牌 ÷ 推薦的牌（都打最好的部位）；部位：他打的部位 ÷ 同一副牌最好的部位；打法：實際傷害 ÷ 應打。灰色「參考」＝只有 1 輪，誤差約 5%=Deck: his deck ÷ recommended decks (both on their best parts); Parts: parts he hit ÷ best parts for the same deck; Play: actual ÷ expected. Grey "(ref)" = only 1 round, about ±5%
+配卡：他用的牌 ÷ 推薦的牌（都打最好的部位）；打法：實際傷害 ÷ 應打。灰色「參考」＝只有 1 輪，誤差約 5%=Deck: his deck ÷ recommended decks (both on their best parts); Play: actual ÷ expected. Grey "(ref)" = only 1 round, about ±5%
 （參考）= (ref)
 舊規則的數字，背景重算好會換掉=From the previous rules; updated once recalculated
 整輪都算好後顯示百分比=Shown once the whole round is calculated

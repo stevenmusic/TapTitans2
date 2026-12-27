@@ -11,7 +11,10 @@ assert.equal(got(['BarbedMorningstar', 'BattleDrums', 'Weaken']), '0,2');       
 assert.equal(got(['RazorWind', 'BarbedMorningstar', 'BattleDrums']), '');        // 晨星打盔甲、撕裂風刃打肉體：互相衝突，不排
 const ban = n => ({ board: { ...env.board, ...Object.fromEntries(['ArmLeft', 'ArmRight', 'HandRight'].slice(0, n).map(k => [k, L('banned')])) } }), ms = ['BarbedMorningstar', 'BattleDrums', 'Weaken'];
 assert.equal(fit(ban(2), ms, plans).length, 2);
-assert.equal(fit(ban(3), ms, plans), plans);                                     // 禁打 3 個以上：照舊
+assert.equal(fit(ban(3), ms, plans), plans);                                     // 禁打 3 個以上：盔甲、肉體都可以
+const lost = (n, l) => ({ board: { ...env.board, ArmLeft: L('banned'), ...Object.fromEntries(['ArmRight', 'HandRight'].slice(0, n).map(k => [k, l])) } });
+assert.equal(fit(lost(2, L('skeleton')), ms, plans), plans);                     // 禁打 1＋骨架 2：一樣湊不到 6 肉體
+assert.equal(fit(lost(2, { layer: 'banned', under: 'body' }), ms, plans).length, 2);   // 禁打的本來就是肉體：還湊得到
 assert.equal(got(['FlakShot', 'BattleDrums', 'Weaken']), '0,2,4,5');
 assert.equal(got(['RazorWind', 'Fragmentize', 'Weaken']), '');                   // 兩種都有：沒有符合的部位
 assert.equal(fit(env, ['MoonBeam', 'Weaken', 'BurstCount'], plans), plans);      // 沒有限制的卡：原樣

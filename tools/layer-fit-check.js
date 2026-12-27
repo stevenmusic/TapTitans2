@@ -6,7 +6,12 @@ const fit = vm.runInNewContext(cut('const CARD_LIMITS = {', '\n        };') + cu
 const L = x => ({ layer: x }), env = { board: { Head: L('armor'), ChestUpper: L('armor'), LegUpperLeft: L('armor'), LegUpperRight: L('body'), HandLeft: L('body') } };
 const plans = [['LegUpperLeft'], ['LegUpperRight'], ['Head', 'ChestUpper'], ['LegUpperLeft', 'LegUpperRight'], ['Head', 'ChestUpper', 'LegUpperLeft', 'LegUpperRight'], Object.keys(env.board)].map(tg => ({ tg }));
 const got = cards => fit(env, cards, plans).map(p => plans.indexOf(p)).join();
-assert.equal(got(['RazorWind', 'BarbedMorningstar', 'BattleDrums']), '1');       // 截圖那組：不能再排左腳盔甲
+assert.equal(got(['RazorWind', 'BattleDrums', 'Weaken']), '1');                  // 肉體卡：不能排左腳盔甲
+assert.equal(got(['BarbedMorningstar', 'BattleDrums', 'Weaken']), '0,2');        // 帶刺的晨星：禁打 2 個以下只打盔甲，混到肉體也不行
+assert.equal(got(['RazorWind', 'BarbedMorningstar', 'BattleDrums']), '');        // 晨星打盔甲、撕裂風刃打肉體：互相衝突，不排
+const ban = n => ({ board: { ...env.board, ...Object.fromEntries(['ArmLeft', 'ArmRight', 'HandRight'].slice(0, n).map(k => [k, L('banned')])) } }), ms = ['BarbedMorningstar', 'BattleDrums', 'Weaken'];
+assert.equal(fit(ban(2), ms, plans).length, 2);
+assert.equal(fit(ban(3), ms, plans), plans);                                     // 禁打 3 個以上：照舊
 assert.equal(got(['FlakShot', 'BattleDrums', 'Weaken']), '0,2,4,5');
 assert.equal(got(['RazorWind', 'Fragmentize', 'Weaken']), '');                   // 兩種都有：沒有符合的部位
 assert.equal(fit(env, ['MoonBeam', 'Weaken', 'BurstCount'], plans), plans);      // 沒有限制的卡：原樣

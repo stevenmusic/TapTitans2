@@ -7405,7 +7405,7 @@
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
         const RAID_RECO_HTML_VER = '157';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
-        const RAID_RECO_VER = 166;
+        const RAID_RECO_VER = 167;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -8390,9 +8390,9 @@
                     // 部位剩下的血（出刀前 simH，百萬）
                     const hpNow = a.simH ? Object.fromEntries(LOCS.map((l, k) => [l, (Number(a.simH[k]) || 0) * 1e6])) : null, hpANow = a.simHA ? Object.fromEntries(LOCS.map((l, k) => [l, Math.max((Number(a.simHA[k]) || 0) * 1e6, armLog[l] || 0)])) : null;
                     // armorFirst：跟推薦同一套「先打甲、留 6 肉體」，照推薦打的人才不會被扣分（當時還有幾人沒用瘋狂無效：看那一輪在這刀之後打了幾刀）
-                    const env = { ...(await raidSimEnvForAttack(env0, a)), hp: hpNow, hpA: hpANow, armorFirst: hpNow ? { voidLeft: raidVoidUsedAfter(a), voidDmg: 6e8 } : null, board, open, plans, curse: a.simC ? { type: a.simC[0], per: a.simC[1] } : null, mirror: a.cycle >= 2 ? 0.35 : 0, hpSim, decayHistory: raidDecayHistory(a.simH, a.simHA), miss: raidMissOfAttack(a.simMs) };
+                    const env = { ...(await raidSimEnvForAttack(env0, a)), hp: hpNow, hpA: hpANow, armorFirst: hpNow ? { voidLeft: raidVoidUsedAfter(a), voidDmg: 6e8, avgDmg: raidMedAtkOf(a.raidStartedAt) } : null, board, open, plans, curse: a.simC ? { type: a.simC[0], per: a.simC[1] } : null, mirror: a.cycle >= 2 ? 0.35 : 0, hpSim, decayHistory: raidDecayHistory(a.simH, a.simHA), miss: raidMissOfAttack(a.simMs) };
                     // 同一人、同一個部位狀態：他所有牌組的傷害表只算一次，連續幾刀共用
-                    const pkey = [raidSimParamKey(P), Object.entries(raidBodyKeep(env)).join(';'), identity, a.raidStartedAt, simB, JSON.stringify(a.simC), a.cycle >= 2, a.boss, a.raidLevel, JSON.stringify(hpSim || {})].join('|');
+                    const pkey = [raidSimParamKey(P), Object.entries(raidBodyKeep(env)).join(';') + (raidLimbGuardOn(env) ? 'lg' : ''), identity, a.raidStartedAt, simB, JSON.stringify(a.simC), a.cycle >= 2, a.boss, a.raidLevel, JSON.stringify(hpSim || {})].join('|');
                     let pool = raidPickPools.get(pkey);
                     const { hitParts } = raidSimPartFns(scene);
                     const plansOf = (cards) => { const hp = hitParts(cards); return hp.length ? raidArmorFirstPlans(env, cards, raidSimPlansFor(cards, board, plans.map(x => ({ tg: x.tg.filter(k => hp.includes(k)), label: '' })).filter((x, i, arr) => x.tg.length && arr.findIndex(q => q.tg.join() === x.tg.join()) === i))) : []; };
@@ -15520,7 +15520,7 @@
             const phaseK = fast ? null : raidPhaseInfo(env), phaseSig = phaseK ? '|ph' + phaseK.phase + ':' + phaseK.order.join(',') : '', afSig = info.noArmorFirst === true ? 'af0' : 'af' + (info.noArmorFirst || '') + Object.entries(raidBodyKeep(env)).join(';');   // 階段變了（例如瘋狂無效都用完）推薦要重算
             const dataSig = 'd' + (data && Array.isArray(data.decks) ? data.decks.length : 0) + 'u' + ((() => { try { const m = raidDeckUsesMap(); return m ? m.size : 0; } catch (e) { return 0; } })());   // 候選牌組資料不同（沒載完、比較舊）算出的推薦不能共用
             const lvSig = 'L' + Object.keys(me.lv || {}).sort().map(c => c + (Math.round((me.lv[c] || 0) * 10) / 10)).join(',');   // 卡片等級（換突襲水晶、升級）變了：暫存的推薦不能用
-            const key = phaseSig + '|' + afSig + dataSig + '|' + lvSig + '|' + (info.extraDecks || []).map(c => c.slice().sort().join('+')).join(',') + '|' + (info.msCand ? 'ms' + (info.msCand.alts || [info.msCand]).map(o => o.cards.slice().sort().join('+')).join(',') : '') + '|' + (info.voidMode ? (info.voidNow ? 'voidnow|' : 'void|') : '') + 'r62|' + raidRecoModeKey() + JSON.stringify([env.hp, env.hpA]) + JSON.stringify(env.miss || {}) + '|' + raidCalSig() + '|' + name + '|' + [...used].sort().join() + '|' + n + '|' + (fast ? 'fast|' : '') + JSON.stringify([env.board, env.morale, raidState.bossName, env.mirror, env.strategy, env.curse, env.season, env.buff, env.extraSec, raidHpBuckets(env), Object.entries(me.lv).filter(([, l]) => l > 0).map(([c, l]) => c + l).sort().join()]) + (info.quick ? '|quick' : '');   // 卡片等級也算進去（換了水晶就重算）
+            const key = phaseSig + '|' + afSig + dataSig + '|' + lvSig + '|' + (info.extraDecks || []).map(c => c.slice().sort().join('+')).join(',') + '|' + (info.msCand ? 'ms' + (info.msCand.alts || [info.msCand]).map(o => o.cards.slice().sort().join('+')).join(',') : '') + '|' + (info.voidMode ? (info.voidNow ? 'voidnow|' : 'void|') : '') + 'r62|' + (raidLimbGuardOn(env) ? 'lg|' : '') + raidRecoModeKey() + JSON.stringify([env.hp, env.hpA]) + JSON.stringify(env.miss || {}) + '|' + raidCalSig() + '|' + name + '|' + [...used].sort().join() + '|' + n + '|' + (fast ? 'fast|' : '') + JSON.stringify([env.board, env.morale, raidState.bossName, env.mirror, env.strategy, env.curse, env.season, env.buff, env.extraSec, raidHpBuckets(env), Object.entries(me.lv).filter(([, l]) => l > 0).map(([c, l]) => c + l).sort().join()]) + (info.quick ? '|quick' : '');   // 卡片等級也算進去（換了水晶就重算）
             if (!info.force && !info.poolOut && raidSimPickCache.has(key)) return raidSimPickCache.get(key);   // poolOut：要拿候選表（兩隻王一起窮舉），不能直接回傳暫存的結果
             const poolKey = key.slice(phaseSig.length + 1).replace(/^void(now)?\|/, '').replace(JSON.stringify(raidHpBuckets(env)), '"hp"') + '|' + raidDeckCalAt + '|' + JSON.stringify(env.hpSim || {}) + '|' + JSON.stringify(env.miss || {});   // 剩不多的部位血量（取整）變了：模擬結果會變，要重算   // 傷害表跟模式、血量無關（血量只影響上限，取出時重算）；卡片校正每小時更新後重算
             // 同一個人、同一個狀態正在算：接上那一份（只換成新的進度顯示），不要再從 0% 開一份——兩份同時寫進度會看起來在倒退，也互搶運算
@@ -15795,8 +15795,9 @@
             raidSimPickCache.set(key, rows);
             // 留肉體之後排不滿（剩的卡只能打肉體），或剩最後 1 刀而且少 10% 以上：不限制，照原本的重排
             // 先只放寬「留 6 肉體」；還是排不滿才連「頭肚比四肢晚破」一起放寬
-            if (info.noArmorFirst !== true && !info.poolOut && (Object.keys(raidBodyKeep(env)).length || raidLimbGuardOn(env)) && (rows.length < Math.min(n, RAID_ATTACKS_PER_CYCLE) || (n === 1 && !info.noArmorFirst))) {
-                const core = Object.keys(raidCoreKeep(env)).length > 0, mode = !info.noArmorFirst && core ? 'core' : true;
+            const bk0 = Object.keys(raidBodyKeep(env)).length > 0;   // 只有四肢保護（沒有留肉體）：排得滿就不重排，排不滿直接整個放寬（「只放寬留 6 肉體」跟原本一樣，不用多算一次）
+            if (info.noArmorFirst !== true && !info.poolOut && (bk0 || raidLimbGuardOn(env)) && (rows.length < Math.min(n, RAID_ATTACKS_PER_CYCLE) || (bk0 && n === 1 && !info.noArmorFirst))) {
+                const core = Object.keys(raidCoreKeep(env)).length > 0, mode = !info.noArmorFirst && core && bk0 ? 'core' : true;
                 const r2 = await raidSimPlayerPick(name, { ...info, noArmorFirst: mode }, data, playable, hitParts, null, vOverride, fast), dm = (L) => L && L[0] && L[0].simDmg ? L[0].simDmg.avg || 0 : 0;
                 /* 四肢保護開著時放寬（使用者 2026-12-28：以傷害排列，儘量不要打爆四肢）：原本排到的組留著，不夠的從放寬的結果補（卡不重複），
                    不會打爆四肢的先補、同類照傷害；排出來不會打爆的排前面、會打爆的排後面，各自照傷害高到低 */
@@ -16743,6 +16744,11 @@
            3 瘋狂無效時段（肉體 ≥6、還有人沒用瘋狂無效、小部位撐得住）：剩血多的肉體部位先打（不先把小部位打成骨架）；最厚的部位不打到低於凱旋行軍保留量；容忍 5%
            4 凱旋行軍時段（禁打 0～1 個）：還不到 6 骨架時剩血最少的小部位先打、不打最厚的部位；容忍 10%
            容忍：改打優先部位後那一刀少不到這個比例就改，少更多照原本傷害最高的打法 */
+        /* 那一場每刀傷害的中位數（攻擊紀錄算「照推薦打」時，四肢保護跟推薦用同一個每刀估計） */
+        const raidMedAtkMem = new Map();
+        function raidMedAtkOf(sa) { const L0 = Array.isArray(serverAttackLogCache) ? serverAttackLogCache : [], mk = sa + '|' + L0.length; if (raidMedAtkMem.has(mk)) return raidMedAtkMem.get(mk);
+            const x = L0.filter(a => a && !a.placeholder && a.raidStartedAt === sa && a.cards).map(a => a.totalDamage || 0).sort((a, b) => a - b), v = x.length ? x[x.length >> 1] : 5e8;
+            if (raidMedAtkMem.size > 50) raidMedAtkMem.clear(); raidMedAtkMem.set(mk, v); return v; }
         function raidPhaseGuild() {
             const sa = serverSessionsSummary && serverSessionsSummary[0] && serverSessionsSummary[0].startedAt;
             const L = (Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []).filter(a => a && !a.placeholder && a.raidStartedAt === sa && a.cards);
@@ -16887,16 +16893,17 @@
             /* 打到別的部位的傷害也要算（攻擊紀錄 12 月：單一部位收到的比例中位／九成）：防空高砲打盔甲會彈射到肉體部位（11%／25%，取 0.2），
                暴食蜂擁擴散（6%／11%，取 0.1）、肆虐瘟疫擴散（3%／6.5%，取 0.06）到沒點的部位 */
             const cs = cards || [], flak = cs.includes('FlakShot'), spread = (cs.includes('Swarm') ? 0.1 : 0) + (cs.includes('PlagueAttack') ? 0.06 : 0);
-            const limbs = Object.keys(B).filter(k => !RAID_CORE_PARTS.includes(k) && B[k] && (B[k].layer === 'armor' || B[k].layer === 'body') && (hp[k] || 0) > 0);
+            const lay = (k) => B[k] && (B[k].layer === 'banned' ? B[k].under : B[k].layer);   // 禁打部位照實際狀態：彈射、擴散一樣會打到
+            const limbs = Object.keys(B).filter(k => !RAID_CORE_PARTS.includes(k) && (lay(k) === 'armor' || lay(k) === 'body') && (hp[k] || 0) > 0);
             const breaks = (p) => { const armorHit = flak && p.tg.some(x => B[x] && B[x].layer === 'armor');
-                return limbs.some(k => { let x = p.tg.includes(k) ? d / p.tg.length : spread * d; if (armorHit && B[k].layer === 'body') x += 0.2 * d; return hp[k] <= x; }); };
+                return limbs.some(k => { let x = p.tg.includes(k) ? d / p.tg.length : spread * d; if (armorHit && lay(k) === 'body') x += 0.2 * d; return hp[k] <= x; }); };
             const out = plans.filter(p => !breaks(p));
             return out;   // 這組牌每種打法都會打爆四肢：整組先不排（排不滿時 raidSimPlayerPick 會放寬重排）
         }
         function raidLimbGuardOn(env) { const F = env && env.armorFirst, B = env && env.board, hpA = (env && env.hpA) || {}; return !!(F && B && !window.RAID_LIMB_GUARD_OFF && RAID_CORE_PARTS.some(k => B[k] && B[k].layer === 'armor' && (hpA[k] || 0) > 0) && raidLimbGuardVoid(env)); }
         /* 還有機會用瘋狂無效：這一輪還有人沒用（voidLeft），而且沒變骨架的部位還有 5 個以上（瘋狂無效最少要 5 個肉體） */
         function raidLimbGuardVoid(env) { const F = env && env.armorFirst, B = env && env.board, hp = (env && env.hp) || {}; if (!F || !B || !(F.voidLeft > 0)) return false;
-            return Object.keys(B).filter(k => B[k] && (B[k].layer === 'armor' || B[k].layer === 'body') && (hp[k] == null || hp[k] > 0)).length >= 5; }
+            return Object.keys(B).filter(k => { const l = B[k] && (B[k].layer === 'banned' ? B[k].under : B[k].layer); return (l === 'armor' || l === 'body') && (hp[k] == null || hp[k] > 0); }).length >= 5; }   // 禁打部位也算（瘋狂無效照實際露出的肉體數）
         const raidArmorFirstPlans = (env, cards, plans) => raidKeepPlans(env, cards, raidLimbGuardPlans(env, cards, raidLayerPlans(env, cards, plans)));
         function raidKeepPlans(env, cards, plans) {
             const F = env && env.armorFirst; if (!F || !plans.length) return plans;

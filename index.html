@@ -7405,7 +7405,7 @@
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
         const RAID_RECO_HTML_VER = '157';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
-        const RAID_RECO_VER = 165;
+        const RAID_RECO_VER = 166;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -15798,7 +15798,15 @@
             if (info.noArmorFirst !== true && !info.poolOut && (Object.keys(raidBodyKeep(env)).length || raidLimbGuardOn(env)) && (rows.length < Math.min(n, RAID_ATTACKS_PER_CYCLE) || (n === 1 && !info.noArmorFirst))) {
                 const core = Object.keys(raidCoreKeep(env)).length > 0, mode = !info.noArmorFirst && core ? 'core' : true;
                 const r2 = await raidSimPlayerPick(name, { ...info, noArmorFirst: mode }, data, playable, hitParts, null, vOverride, fast), dm = (L) => L && L[0] && L[0].simDmg ? L[0].simDmg.avg || 0 : 0;
-                if (r2 && (r2.length > rows.length || (n === 1 && dm(rows) < dm(r2) * 0.9))) { const free = r2.map(x => ({ ...x, noKeep: x.noKeep || mode })); raidSimPickCache.set(key, free); return free; } }
+                /* 四肢保護開著時放寬（使用者 2026-12-28：以傷害排列，儘量不要打爆四肢）：原本排到的組留著，不夠的從放寬的結果補（卡不重複），
+                   不會打爆四肢的先補、同類照傷害；排出來不會打爆的排前面、會打爆的排後面，各自照傷害高到低 */
+                const guard = raidLimbGuardOn(env), csOf = (x) => x.rawCards || x.cards, avgOf = (x) => (x.simDmg && x.simDmg.avg) || 0;
+                const brk = (x) => guard && !raidLimbGuardPlans(env, csOf(x), [{ tg: (x.targets || []).map(t => t.part) }]).length;
+                if (guard && r2 && r2.length > rows.length) {
+                    const seen = new Set(rows.flatMap(csOf)), out = rows.slice(), need = Math.min(n, RAID_ATTACKS_PER_CYCLE);
+                    r2.map(x => ({ x, b: brk(x) ? 1 : 0 })).sort((a, b) => a.b - b.b || avgOf(b.x) - avgOf(a.x)).forEach(({ x }) => { if (out.length >= need || csOf(x).some(c => seen.has(c))) return; csOf(x).forEach(c => seen.add(c)); out.push({ ...x, noKeep: x.noKeep || mode }); });
+                    if (out.length > rows.length) { out.sort((a, b) => (brk(a) ? 1 : 0) - (brk(b) ? 1 : 0) || avgOf(b) - avgOf(a)); raidSimPickCache.set(key, out); return out; } }
+                if (r2 && (r2.length > rows.length || (n === 1 && dm(rows) < dm(r2) * 0.9 && !(r2[0] && brk(r2[0]))))) { const free = r2.map(x => ({ ...x, noKeep: x.noKeep || mode })); raidSimPickCache.set(key, free); return free; } }
             if (kvKey && rows.length) { const slim = { sig: key, rows: rows.map(r => ({ ...r, simDmg: r.simDmg ? { avg: r.simDmg.avg, lo: r.simDmg.lo, hi: r.simDmg.hi, tg: r.simDmg.tg, plan: r.simDmg.plan } : r.simDmg })) }; raidRecoKvMem.set(kvKey, slim); kvSet(kvKey, slim); }
             return rows;
             })(prog);

@@ -254,7 +254,8 @@ function simRawAttack(opt, P, batch) {
       if (!P.sandsNoExt) for (const l2 of (P.sandsGlobal ? LOCS : [loc])) for (const o in stacks[l2]) if (o !== 'SandsOfTime' && !(P.sandsExtSkip && o === 'CosmicBarb')) stacks[l2][o].forEach(x => { if (x.end > t) x.end += (x.end - t) * (P.sandsMul ? P.sandsMul - 1 : 1); });
     }
     if (id === 'PoisonAttack' || id === 'PowerBubble') arr.forEach(x => { x.end = t + dur; });
-    if (id === 'Fuse' && arr.length) { arr[0].end = t + dur; if (P.fuseReset) arr[0].start = t; stacks[loc][id] = arr; return; }
+    // P.fuseKeep：炸彈還沒爆時再觸發，引信不重來、也不加長（照原本的時間爆）。攻擊紀錄 703 刀：重來的算法打 7～8 個部位比 4～6 個高估約 6%（苦痛持續時間場約 16%），不重來兩邊一樣
+    if (id === 'Fuse' && arr.length) { if (P.fuseKeep) return; arr[0].end = t + dur; if (P.fuseReset) arr[0].start = t; stacks[loc][id] = arr; return; }
     if (arr.length >= s.stk) {
       if (id === 'Swarm') { const others = LOCS.filter(x => x !== loc && board[x] && board[x].layer !== 'banned' && board[x].layer !== 'skeleton' && liveCount(x, id, t) < s.stk); if (others.length) return addStack(others[Math.floor(R() * others.length)], id, t); }
       arr.sort((a, b) => a.end - b.end).shift();
@@ -386,6 +387,8 @@ function simRawAttack(opt, P, batch) {
   // 無擴散時，未點擊的部位不會產生苦痛。保留原本結算順序。
   const tickLocs = !affDeck.length || hasPlague || has.has('Swarm') || has.has('CosmicBarb') ? LOCS : LOCS.filter(k => targets.includes(k));
   const hasFuse = has.has('Fuse');
+  // P.fuseEven：推薦、牌組頁假設每個部位輪流點得一樣平均，核融炸彈會比攻擊紀錄（照實際受傷部位重播）多約 2.5%；沒有重播、打 2 個部位以上時乘上這個係數，跟攻擊紀錄一致
+  const fuseEven = hasFuse && !opt.replayParts?.length && targets.length > 1 ? (P.fuseEven ?? 1) : 1;
   let exposure;
   if (opt.replayParts?.length && targets.length > 1 && buff.affDuration > 0 &&
       has.has('Shadow') !== has.has('DecayingAttack')) {
@@ -410,7 +413,7 @@ function simRawAttack(opt, P, batch) {
       if (!x || x.end > t + 1e-9) continue;
       bombs.length = 0;
       const other = P.fuseStack ? Object.keys(stacks[l]).filter(c => c !== 'Fuse').reduce((n, c) => n + liveCount(l, c, t), 0) : 0;
-      out.by.Fuse += hit(l, P.aff * (P.k.Fuse || 1) * A('Fuse', effLv('Fuse', t, l)) * opt.tau * (1 + 0.5 * (x.end - x.start) * (1 + (buff.affDuration || 0))) * (1 + (P.fuseStack || 0) * other) * mult('aff', l, t, 'Fuse'));
+      out.by.Fuse += hit(l, P.aff * (P.k.Fuse || 1) * A('Fuse', effLv('Fuse', t, l)) * opt.tau * (1 + 0.5 * (x.end - x.start) * (1 + (P.fuseDurX ?? 1) * (buff.affDuration || 0))) * (1 + (P.fuseStack || 0) * other) * mult('aff', l, t, 'Fuse') * fuseEven);
     }
     const target = pickReplay ? pickReplay(i) : targets[i % targets.length];
     if (!target) break;

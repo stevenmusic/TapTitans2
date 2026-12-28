@@ -1,7 +1,7 @@
 // 推薦牌組的計算：主畫面把「快速篩選」「精算 100 次」的工作丟給 1 個 Worker，算 50ms 休息 50ms（單核最多約 50%）
 // 算法跟 index.html 的 raidSimScreen／raidSimFinal 完全一樣（同樣的亂數種子），結果不變，只是比較快
-importScripts('raidsim.js?v=48');
-let fastOn = true, SKILLS = null; try { importScripts('fastsim.js?v=1'); } catch (e) { fastOn = false; }   // 快速引擎：結果跟 raidsim.js 逐位元相同；載不到就用原本的
+importScripts('raidsim.js?v=49');
+let fastOn = true, SKILLS = null; try { importScripts('fastsim.js?v=2'); } catch (e) { fastOn = false; }   // 快速引擎：結果跟 raidsim.js 逐位元相同；載不到就用原本的
 const ready = fetch('skills.json?v=1').then(r => r.json()).then(sk => { SKILLS = sk; RaidSim.init(sk); });
 // 回傳 run(seed)，run.aim(部位) 換打法。check：每個 Worker 每副牌第一次精算時拿原模擬器核對一刀，有任何不同就整個退回原模擬器（挑中的牌一定都經過精算）
 const fastChecked = new Set();

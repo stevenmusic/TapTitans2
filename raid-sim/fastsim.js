@@ -145,7 +145,7 @@ const FastSim = (() => {
       if (aSand[a]) { let on = false; if (P.sandsGlobal) { for (let l = 0; l < 8; l++) if (live(l * nA + iSand, t)) { on = true; break; } } else on = live(loc * nA + iSand, t) > 0; if (on) dur = aDur2[a]; }
       let n = live(j, t); const e = ends[j], end = t + dur;
       if (aRef[a]) { for (let i = 0; i < n; i++) e[i] = end; if (n) minEnd[j] = end; }
-      if (a === iFuse && n) { e[0] = end; minEnd[j] = end; if (P.fuseReset) fuseStart[loc] = t; return; }
+      if (a === iFuse && n) { if (P.fuseKeep) return; e[0] = end; minEnd[j] = end; if (P.fuseReset) fuseStart[loc] = t; return; }
       if (n >= aStk[a]) {
         if (aSwarm[a]) { let m = 0; for (let x = 0; x < 8; x++) if (x !== loc && S.lay[x] < 2 && live(x * nA + a, t) < aStk[a]) pick[m++] = x; if (m) return add(pick[Math.floor(R() * m)], a, t); }
         let q = 0; for (let i = 1; i < n; i++) if (e[i] < e[q]) q = i;
@@ -198,17 +198,18 @@ const FastSim = (() => {
         if (aPlg[a] && P.plagueSpread && R() < (P.plagueSpreadP ?? 1)) { let n = 0; for (let x = 0; x < 8; x++) if (x !== loc && S.lay[x] < 2) pick[n++] = x; if (n) add(pick[Math.floor(R() * n)], a, t); }
       }
     };
-    const plagueCap = P.plagueCap || 6, durX = 1 + (buff.affDuration || 0);
+    const plagueCap = P.plagueCap || 6, durX = 1 + (P.fuseDurX ?? 1) * (buff.affDuration || 0);   // fuseDurX：苦痛持續時間場，引爆時每秒加成吃到幾成的延長（跟 raidsim.js 一樣）
     const run = (seed) => {
       let s = (seed || 1) >>> 0; s = Math.imul(s ^ (s >>> 16), 0x45d9f3b) >>> 0; s = Math.imul(s ^ (s >>> 16), 0x45d9f3b) >>> 0; rs = (s ^ (s >>> 16)) >>> 0 || 1;
       if (hasTotem) for (const x of states.values()) x.mt.fill(NaN);
       if (P.totemLambda && hasTotem) { const L = Math.exp(-P.totemLambda); let k = 0, p = 1; do { k++; p *= R(); } while (p > L); totemLuck = (k - 1) / P.totemLambda; }
       S = S0; hp.set(hp0); pd.fill(0); by.fill(0); acc.fill(0); thr.fill(NaN); weakenEnd.fill(-1); cnt.fill(0); keyN.fill(0); seen.fill(0);
       burstN = hay = charge = tap = histN = hitBits = hitN = 0;
+      const fuseEven = hasFuse && nT > 1 ? (P.fuseEven ?? 1) : 1;   // 跟 raidsim.js 一樣：平均輪流點時核融炸彈打折
       for (let i = 0, ti = 0; i < taps; i++) {
         const t = i * dt;
         if (hasFuse) for (let q = 0; q < nTL; q++) { const l = TL[q], j = l * nA + iFuse; if (!cnt[j]) continue; const end = ends[j][0]; if (end > t + 1e-9) continue; cnt[j] = 0;
-          by[aDi[iFuse]] += hit(l, fusePow[hasPotion ? live(l * nA + iPot, t) : 0] * (1 + 0.5 * (end - fuseStart[l]) * durX) * mult(AFF, l, t)); }
+          by[aDi[iFuse]] += hit(l, fusePow[hasPotion ? live(l * nA + iPot, t) : 0] * (1 + 0.5 * (end - fuseStart[l]) * durX) * mult(AFF, l, t) * fuseEven); }
         click(T[ti], t, false); if (++ti === nT) ti = 0;
         if (hasAstral && (i + 1) % 5 === 0 && histN) click(hist[Math.floor(R() * histN)], t, true);
         if (!nA) continue;

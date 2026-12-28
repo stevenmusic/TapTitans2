@@ -16605,8 +16605,38 @@
         /* 整組修正乘上一個倍數（數字或 [f, β, x0] 都可以） */
         function raidDeckKMul(v, f) { return Array.isArray(v) ? [v[0] * f, v[1], v[2]] : (typeof v === 'number' && v > 0 ? v : 1) * f; }
         // 攻擊紀錄和推薦共用校正。只看排行也要在應打資料到齊後更新。
-        function refreshRaidLogCalibration() {
+        function refreshRaidLogCalibration0() {
             if (Date.now() - raidDeckCalAt > RAID_DECK_CAL_HOURS * 3600 * 1000 || raidCalBuff !== raidCalBuffNow()) { raidComboRefresh(); const c = raidDeckCalCompute(); if (c) { raidCalBuff = raidCalBuffNow(); raidLogCal = null; if (raidPreview) { const pv = raidPreview; raidPreview = null; try { raidLogCal = raidDeckCalCompute(); } finally { raidPreview = pv; } } raidCardCal = c.card; raidDeckCal = c.deck; raidTapCal = c.tap || 1; raidPlayerTau = c.ptau || {}; raidSupCal = c.sup || {}; raidPairCal = c.pair || {}; raidPlayerCal = RAID_PLAYER_CAL_ON && c.player ? c.player : { tap: {}, card: {}, share: {} }; if (c.spread) { raidCalSpreadFromData = true; raidCalSpreadSave(c.spread); try { kvSet(RAID_RANGE_KV, { q: c.spread, at: Date.now() }); } catch (e) {} /* 每小時算一次就寫一次：伺服器滿了會刪最久沒更新的，常寫才不會被刪 */ } raidDeckCalAt = Date.now(); } }
+        }
+        /* 校正存在伺服器（使用者 2026-12-28）：每台裝置算出來的牌組校正（每張卡、整組、點擊、輔助卡、兩卡、個人、範圍）寫到伺服器，
+           其他裝置 5 分鐘內改用同一份，推薦、攻擊紀錄、牌組頁在每台手機上都是同一組數字。同一場、同一種場次加成、同一版算法才共用；
+           這份滿 RAID_DECK_CAL_HOURS 小時，下一台先重算的裝置算好再寫回去 */
+        const RAID_CAL_SHARE_KV = 'deck_cal_share_v1';
+        let raidCalShareNew = null, raidCalShareUsedAt = 0, raidCalShareFetchAt = 0;
+        function raidCalShareKey() { const s0 = serverSessionsSummary && serverSessionsSummary[0]; return [s0 && s0.startedAt || '', raidCalBuffNow(), raidPreview ? 'pv' : '', RAID_WEB_EXP_VER, RAID_SIM_JS_V, RAID_RECO_VER].join('|'); }
+        function raidCalShareFetch() {
+            if (raidLogDemoActive || Date.now() - raidCalShareFetchAt < 5 * 60 * 1000) return; raidCalShareFetchAt = Date.now();
+            kvGet(RAID_CAL_SHARE_KV).then(v => { if (v && v.key && v.v && v.at > 0) raidCalShareNew = v; }).catch(() => {});
+        }
+        function raidCalShareTake() { return { raidCardCal, raidDeckCal, raidTapCal, raidPlayerTau, raidSupCal, raidPairCal, raidPlayerCal, raidLogCal, raidCalBuff, spread: raidCalSpread, localN: typeof raidLocalCalN === 'number' ? raidLocalCalN : null }; }
+        function raidCalShareUse(v) {
+            raidCardCal = v.raidCardCal || {}; raidDeckCal = v.raidDeckCal || null; raidTapCal = v.raidTapCal || 1; raidPlayerTau = v.raidPlayerTau || {}; raidSupCal = v.raidSupCal || {}; raidPairCal = v.raidPairCal || {};
+            raidPlayerCal = v.raidPlayerCal || { tap: {}, card: {}, share: {} }; raidLogCal = v.raidLogCal || null; raidCalBuff = v.raidCalBuff || raidCalBuffNow();
+            if (Array.isArray(v.spread)) { raidCalSpreadFromData = true; raidCalSpreadSave(v.spread); }
+            if (v.localN != null && typeof raidLocalCalN === 'number') raidLocalCalN = v.localN;
+        }
+        function refreshRaidLogCalibration() {
+            if (raidLogDemoActive) return refreshRaidLogCalibration0();
+            raidCalShareFetch();
+            const key = raidCalShareKey(), sh = raidCalShareNew;
+            if (sh && sh.key === key && sh.at > raidCalShareUsedAt && Date.now() - sh.at < RAID_DECK_CAL_HOURS * 3600 * 1000) {   // 伺服器有比較新的一份：直接用
+                raidComboRefresh(); raidCalShareUse(sh.v); raidCalShareUsedAt = sh.at; raidDeckCalAt = sh.at; return;   // 先載兩卡表（第一次載入會把 raidDeckCalAt 歸零）
+            }
+            const at0 = raidDeckCalAt; refreshRaidLogCalibration0();
+            if (raidDeckCalAt !== at0) {   // 這台剛重算：寫到伺服器給其他裝置用
+                raidCalShareUsedAt = raidDeckCalAt; const out = { key, at: raidDeckCalAt, v: raidCalShareTake() }; raidCalShareNew = out;
+                try { kvSet(RAID_CAL_SHARE_KV, out); } catch (e) {}
+            }
         }
         function raidDeckCalApply(P) {
             if (!raidDeckCalBase) raidDeckCalBase = { ...(P.deckK || {}) };

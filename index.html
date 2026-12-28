@@ -15481,7 +15481,7 @@
             const board = {...env.board}, hp = {...env.hp}, hpA = {...env.hpA}, hpSim = {...env.hpSim}, miss = {...env.miss};
             let count = env.open.filter(k => board[k].layer === 'body').length;
             const stages = [...new Set([...(order || []), ...env.open])].filter(k => board[k]?.layer === 'armor' && hp[k] > hpA[k]);
-            let stage = 0;
+            let stage = 0; const runs = [];   /* 每一階段的盤面只看前面階段怎麼改盤面，不看前面的模擬結果：所有階段一起送去算（同時用滿全部核心），算完再照階段順序挑，結果一模一樣 */
             for (const k of stages) {
                 if (board[k]?.layer !== 'armor' || !(hp[k] > hpA[k])) continue;
                 hp[k] -= hpA[k];
@@ -15492,10 +15492,13 @@
                 count++;
                 const E = {...env, board:{...board}, hp:{...hp}, hpA:{...hpA}, hpSim:{...hpSim}, miss:{...miss}};
                 const items = Array.from(unique.values(), cards => ({cards, plans:deckDamagePlans(E, cards).plans}));
-                const evaluated = exact
-                    ? await raidSimEvalPool(P, E, me, items, 1, null, items.length)
-                    : await raidSimEvalPool(P, E, me, items.map(raidSamplePlans), 1, null, 0, false, false, true);
-                report?.(++stage / stages.length);
+                const ev = exact
+                    ? raidSimEvalPool(P, E, me, items, 1, null, items.length)
+                    : raidSimEvalPool(P, E, me, items.map(raidSamplePlans), 1, null, 0, false, false, true);
+                runs.push({ k, E, count, ev: ev.then(r => { report?.(++stage / stages.length); return r; }) });
+            }
+            const evs = await Promise.all(runs.map(x => x.ev));
+            for (let si = 0; si < runs.length; si++) { const { k, E, count } = runs[si], evaluated = evs[si];
                 for (const o of evaluated) {
                     const id = key(o.cards);
                     if ((exact && !o.final) || !(o.avg > (best.get(id)?.avg || 0))) continue;
@@ -17297,6 +17300,11 @@
         let raidSimWorkerLimit = 0;   // 背景配卡時只用 1 個核心（0＝全部）
         // 主畫面直接算（Worker 不能用時）的節流：連續算 50ms 就休息 50ms
         let raidMainSliceAt = 0;
+        /* 挑組合（主畫面的搜尋）用：連續算 40ms 才讓畫面喘一口氣（用 MessageChannel，不用 setTimeout：連續的 setTimeout 每次至少 4ms，搜尋每停一次就白等），
+           不再「算 50ms 休息 50ms」；Worker 照舊。只影響等多久，算出來的結果一樣 */
+        let raidMainYieldAt = 0; const raidMainYieldQ = [], raidMainYieldCh = (() => { try { const ch = new MessageChannel(); ch.port1.onmessage = () => { const f = raidMainYieldQ.shift(); if (f) f(); }; return ch; } catch (e) { return null; } })();
+        function raidMainYield() { const now = performance.now(); if (!raidMainYieldAt || now - raidMainYieldAt > 200) raidMainYieldAt = now; if (now - raidMainYieldAt < 40) return null;
+            return new Promise(r => { const go = () => { raidMainYieldAt = performance.now(); r(); }; if (raidMainYieldCh && !document.hidden) { raidMainYieldQ.push(go); raidMainYieldCh.port2.postMessage(0); } else setTimeout(go, 50); }); }
         async function raidMainTick() { const now = performance.now(); if (!raidMainSliceAt || now - raidMainSliceAt > 200) raidMainSliceAt = now; if (now - raidMainSliceAt >= 50) { await new Promise(r => setTimeout(r, 50)); raidMainSliceAt = performance.now(); } else await new Promise(r => setTimeout(r, 0)); }
         // 沿用的傷害表照現在的血量重算上限：每種打法的原始傷害（不含上限）不變，上限＝目標部位現在剩的血
         function raidSimRecap(o0, env) {
@@ -17487,10 +17495,31 @@
             } finally { raidRecoFinBgBusy.delete(r.player); }
             function cur() { const e = raidRecoLast.get(r.player + raidRecoModeKey()); return e === ent ? ent.rows : null; }
         }
+        /* 打法很多、工作很少（例如預留盤面每階段只有 2 組）：一組牌的打法拆成幾份分給不同核心算，算完照原本的順序合回來。
+           每種打法各自用同一組種子、彼此不影響（同一組牌換打法跟重新編譯一樣），合回來的結果跟一份算完一模一樣 */
+        function raidSimMergeScreen(subs) {
+            if (subs.some(x => !x || typeof x !== 'object')) return null;
+            let best = null; subs.forEach(x => { if (!best || x.avg > best.avg) best = x; });
+            const alts = [], per = {}, mxp = {}; let mx = 0;
+            subs.forEach(x => { (x.alts || []).forEach(a => alts.push(a)); Object.assign(per, x.per || {}); if (x.mx > mx) mx = x.mx; const q = x.mxp || {}; for (const l in q) if (!(mxp[l] >= q[l])) mxp[l] = q[l]; });
+            return { cards: best.cards, plan: best.plan, tg: best.tg, cap: best.cap, raw: best.raw, avg: best.avg, alts, per, mx, mxp };
+        }
         async function raidSimParallelInner(P, jobs, onProgress, pool, lo, bg, pk) {
+            const can = (j) => j && j.kind === 's' && !j.lite && j.base && Array.isArray(j.plans);
+            if (!window.RAID_SPLIT_OFF && jobs.length < pool.n * 4 && jobs.some(j => can(j) && j.plans.length > 3)) {
+                const tot = jobs.reduce((t, j) => t + (Array.isArray(j.plans) ? j.plans.length : 1), 0), S = Math.max(3, Math.ceil(tot / (pool.n * 4))), J = [], map = [];
+                jobs.forEach(j => { if (can(j) && j.plans.length > S) { const ix = []; for (let a = 0; a < j.plans.length; a += S) { ix.push(J.length); J.push({ ...j, plans: j.plans.slice(a, a + S) }); } map.push(ix); } else { map.push([J.length]); J.push(j); } });
+                if (J.length > jobs.length) { const r = await raidSimParallelInner0(P, J, onProgress, pool, lo, bg, pk); if (!Array.isArray(r)) return r;
+                    return map.map(ix => ix.length === 1 ? r[ix[0]] : raidSimMergeScreen(ix.map(k => r[k]))); }
+            }
+            return raidSimParallelInner0(P, jobs, onProgress, pool, lo, bg, pk);
+        }
+        async function raidSimParallelInner0(P, jobs, onProgress, pool, lo, bg, pk) {
             // 粗篩每次模擬很短，批次送出以減少訊息往返。精算小批量避免核心閒置。
             const CH = jobs.every(j => j.kind === 's' || j.kind === 'r') ? Math.min(12, Math.max(1, Math.ceil(jobs.length / (pool.n * 3)))) : jobs.length <= pool.n * 2 ? 1 : 2, chunks = [];
-            for (let i = 0; i < jobs.length; i += CH) chunks.push([i, jobs.slice(i, i + CH)]);
+            /* 大的工作先送（打法多、次數多的先算），最後不會剩一個核心在算大份、其他核心閒著；結果照原本的位置放回去，一模一樣 */
+            const costOf = (j) => (Array.isArray(j.plans) ? j.plans.length : 1) * (j.runs || (j.kind === 'f' ? 100 : 16)), ord = jobs.map((j, i) => [i, costOf(j)]).sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(x => x[0]);
+            for (let i = 0; i < ord.length; i += CH) { const ix = ord.slice(i, i + CH); chunks.push([ix, ix.map(k => jobs[k])]); }
             const out = new Array(jobs.length); let next = 0, done = 0, stopped = false;
             try {
                 const idleRun = () => P && P.idle && raidRecoIdleBox;   // 背景輪巡（自己按了同一個人就不算輪巡）
@@ -17503,14 +17532,14 @@
                         while ((lo && raidSimHiBusy > 0) || (bg && raidRecoActive()) || document.hidden || (bg && RAID_BG_THROTTLE && !raidBgWindowOpen())) await new Promise(r => setTimeout(r, 300));   /* 背景作業：推薦整個算完（含模擬之間讀資料、整理的空檔）才繼續，不跟推薦搶核心 */   // 網頁在背景（切走、縮小）就暫停；背景作業只在每分鐘前 30 秒算、前景在算就讓
                         if (next >= chunks.length || stopped) break;
                         if (idleRun() && raidRecoIdleAbort) { stopped = true; throw new Error('cancelled'); }   // 有人操作：輪巡停下來讓位
-                        const [start, part] = chunks[next++];
+                        const [ixs, part] = chunks[next++];
                         const id = ++pool.seq;
                         const res = await new Promise((ok, ng) => { pool.wait.set(id, { ok, ng }); w.postMessage({ id, ...raidSimSendP(w, P, pk), jobs: part.map(raidSimSlimJob), busy: bg && RAID_BG_THROTTLE ? 35 : 1e9, rest: bg && RAID_BG_THROTTLE ? 35 : 1 });   // 前景全速；背景算 35 休 35
                             /* 看門狗：手機切到別的 App 時系統可能把 Worker 收掉，不會回應也不會報錯，這裡就永遠等不到、排隊的推薦全部卡住。
                                網頁在前景時一批（2 組）正常 1 秒內算完，前景累積 25 秒（背景作業 120 秒）沒回應就當 Worker 死了，丟掉重開 */
                             let vis = 0, last = Date.now(); const lim = bg ? 120000 : 25000;
                             const dog = setInterval(() => { const now = Date.now(); if (!document.hidden) vis += now - last; last = now; if (!pool.wait.has(id)) { clearInterval(dog); return; } if (vis > lim) { clearInterval(dog); pool.wait.delete(id); ng(new Error('stall')); } }, 1000); });
-                        res.forEach((r, k) => { const j = part[k]; out[start + k] = j.kind === 'f' && j.o && r ? { ...j.o, ...r } : r; });
+                        res.forEach((r, k) => { const j = part[k]; out[ixs[k]] = j.kind === 'f' && j.o && r ? { ...j.o, ...r } : r; });
                         done += part.length;
                         if (onProgress && onProgress(done / jobs.length) === 'stop') { stopped = true; throw new Error('cancelled'); }   // 呼叫的地方說不用算了（狀態已經變了）
                     }
@@ -17745,7 +17774,7 @@
                     for (const c of cards[i]) occupied[c] = 0;
                 }
             }
-            for (const _ of search(0, 0)) await raidMainTick();
+            for (const _ of search(0, 0)) await raidMainYield();
             return best;
         }
         async function raidSimPickPool(P, env, me, pool, n, noFin, noPop, allMax, joint = false, requireMirror = null) {

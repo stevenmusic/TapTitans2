@@ -7405,7 +7405,7 @@
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
         const RAID_RECO_HTML_VER = '157';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
-        const RAID_RECO_VER = 164;
+        const RAID_RECO_VER = 165;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -16870,12 +16870,12 @@
             return out.length === plans.length ? plans : out;
         }
         /* 四肢比頭肚晚破（使用者 2026-12-28）：頭或肚還有盔甲時，會把某個四肢打成骨架的打法先不排（防空高砲的彈射、蜂擁和瘟疫的擴散也算；這一刀分到那個部位的傷害＝公會每刀平均 × 1.5 ÷ 打的部位數，比它剩的血多；1.5 倍讓比平均強的人也算進去），
-           打 4 個部位以上的全部位也一樣；每種打法都會打爆的牌組整組先不排；王一輪內就會死時不限制，排不滿時跟留肉體一樣放寬重排 */
+           打 4 個部位以上的全部位也一樣；每種打法都會打爆的牌組整組先不排；只在沒機會用瘋狂無效時關掉（這輪大家都用過，或沒變骨架的部位不到 5 個），每個人都排不到牌組時才跟留肉體一樣放寬重排 */
         function raidLimbGuardPlans(env, cards, plans) {
             const F = env && env.armorFirst, B = env && env.board, hp = env && env.hp, hpA = (env && env.hpA) || {};
             if (!F || !B || !hp || !plans.length || window.RAID_LIMB_GUARD_OFF) return plans;
             if (!RAID_CORE_PARTS.some(k => B[k] && B[k].layer === 'armor' && (hpA[k] || 0) > 0)) return plans;
-            const d = 1.5 * (F.avgDmg > 0 ? F.avgDmg : 5e8); if (F.bossHp > 0 && F.bossHp <= d * RAID_ATTACKS_PER_CYCLE) return plans;
+            if (!raidLimbGuardVoid(env)) return plans; const d = 1.5 * (F.avgDmg > 0 ? F.avgDmg : 5e8);
             /* 打到別的部位的傷害也要算（攻擊紀錄 12 月：單一部位收到的比例中位／九成）：防空高砲打盔甲會彈射到肉體部位（11%／25%，取 0.2），
                暴食蜂擁擴散（6%／11%，取 0.1）、肆虐瘟疫擴散（3%／6.5%，取 0.06）到沒點的部位 */
             const cs = cards || [], flak = cs.includes('FlakShot'), spread = (cs.includes('Swarm') ? 0.1 : 0) + (cs.includes('PlagueAttack') ? 0.06 : 0);
@@ -16885,7 +16885,10 @@
             const out = plans.filter(p => !breaks(p));
             return out;   // 這組牌每種打法都會打爆四肢：整組先不排（排不滿時 raidSimPlayerPick 會放寬重排）
         }
-        function raidLimbGuardOn(env) { const F = env && env.armorFirst, B = env && env.board, hpA = (env && env.hpA) || {}; return !!(F && B && !window.RAID_LIMB_GUARD_OFF && RAID_CORE_PARTS.some(k => B[k] && B[k].layer === 'armor' && (hpA[k] || 0) > 0)); }
+        function raidLimbGuardOn(env) { const F = env && env.armorFirst, B = env && env.board, hpA = (env && env.hpA) || {}; return !!(F && B && !window.RAID_LIMB_GUARD_OFF && RAID_CORE_PARTS.some(k => B[k] && B[k].layer === 'armor' && (hpA[k] || 0) > 0) && raidLimbGuardVoid(env)); }
+        /* 還有機會用瘋狂無效：這一輪還有人沒用（voidLeft），而且沒變骨架的部位還有 5 個以上（瘋狂無效最少要 5 個肉體） */
+        function raidLimbGuardVoid(env) { const F = env && env.armorFirst, B = env && env.board, hp = (env && env.hp) || {}; if (!F || !B || !(F.voidLeft > 0)) return false;
+            return Object.keys(B).filter(k => B[k] && (B[k].layer === 'armor' || B[k].layer === 'body') && (hp[k] == null || hp[k] > 0)).length >= 5; }
         const raidArmorFirstPlans = (env, cards, plans) => raidKeepPlans(env, cards, raidLimbGuardPlans(env, cards, raidLayerPlans(env, cards, plans)));
         function raidKeepPlans(env, cards, plans) {
             const F = env && env.armorFirst; if (!F || !plans.length) return plans;

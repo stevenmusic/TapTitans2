@@ -7405,7 +7405,7 @@
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
         const RAID_RECO_HTML_VER = '157';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
-        const RAID_RECO_VER = 162;
+        const RAID_RECO_VER = 163;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -16869,7 +16869,17 @@
             const out = plans.filter(p => (!ms || p.tg.every(x => B[x] && (B[x].layer === 'armor' || (B[x].layer === 'body' && (x === 'Head' || x === 'ChestUpper') && (!msArmor || (msFull && ((env.hp || {})[x] || 0) >= 2e9)))))) && kinds.every(k => { const n = p.tg.filter(x => B[x] && B[x].layer === k).length; return p.tg.length > 2 ? n * 2 >= p.tg.length : n === p.tg.length; }));
             return out.length === plans.length ? plans : out;
         }
-        const raidArmorFirstPlans = (env, cards, plans) => raidKeepPlans(env, cards, raidLayerPlans(env, cards, plans));
+        /* 四肢比頭肚晚破（使用者 2026-12-28）：頭或肚還有盔甲時，會把某個四肢打成骨架的打法先不排（這一刀分到那個部位的傷害＝公會每刀平均 × 1.5 ÷ 打的部位數，比它剩的血多；1.5 倍讓比平均強的人也算進去），
+           打 4 個部位以上的全部位也一樣；沒有別的打法、或王一輪內就會死時不限制 */
+        function raidLimbGuardPlans(env, cards, plans) {
+            const F = env && env.armorFirst, B = env && env.board, hp = env && env.hp, hpA = (env && env.hpA) || {};
+            if (!F || !B || !hp || !plans.length || window.RAID_LIMB_GUARD_OFF) return plans;
+            if (!RAID_CORE_PARTS.some(k => B[k] && B[k].layer === 'armor' && (hpA[k] || 0) > 0)) return plans;
+            const d = 1.5 * (F.avgDmg > 0 ? F.avgDmg : 5e8); if (F.bossHp > 0 && F.bossHp <= d * RAID_ATTACKS_PER_CYCLE) return plans;
+            const out = plans.filter(p => !p.tg.some(k => !RAID_CORE_PARTS.includes(k) && (hp[k] || 0) > 0 && hp[k] <= d / p.tg.length));
+            return out.length ? out : plans;
+        }
+        const raidArmorFirstPlans = (env, cards, plans) => raidKeepPlans(env, cards, raidLimbGuardPlans(env, cards, raidLayerPlans(env, cards, plans)));
         function raidKeepPlans(env, cards, plans) {
             const F = env && env.armorFirst; if (!F || !plans.length) return plans;
             const keep = raidBodyKeep(env); if (!Object.keys(keep).length) return plans;

@@ -7405,7 +7405,7 @@
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
         const RAID_RECO_HTML_VER = '157';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
-        const RAID_RECO_VER = 161;
+        const RAID_RECO_VER = 162;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -8088,8 +8088,8 @@
         }
         // 配卡算過的每一刀記在這台裝置上，之後打開網頁不重算（模擬器規則改了也保留，不再換名稱清掉）
         const RAID_SIM_PICK_KEY = 'tt2_sim_pick';
-        const RAID_SIM_PICK_VER = 18;   // 18：出刀當下的部位狀態要符合牌組   // 15：分子分母同一次算（同校正、同盤面），拆成配卡、部位   // 12：新版推薦邏輯（不為部位平衡犧牲傷害）＋新版模擬校正
-        const RAID_WEB_EXP_VER = 'c28';   // 存的是原始應打（不含牌組滾動校正）   // 網頁重算的應打存到伺服器的版本（模擬校正 calibration 改版就要跟著改）   // 11：詛咒甲只給撼地破甲、毀了雨的牌組打
+        const RAID_SIM_PICK_VER = 19;   // 19：核融炸彈引信不重來   // 18：出刀當下的部位狀態要符合牌組   // 15：分子分母同一次算（同校正、同盤面），拆成配卡、部位   // 12：新版推薦邏輯（不為部位平衡犧牲傷害）＋新版模擬校正
+        const RAID_WEB_EXP_VER = 'c29';   // 存的是原始應打（不含牌組滾動校正）   // 網頁重算的應打存到伺服器的版本（模擬校正 calibration 改版就要跟著改）   // 11：詛咒甲只給撼地破甲、毀了雨的牌組打
           // 10：剛開打時賽季加成沿用上一場（之前變成沒加成，分母偏低）
           // 9：6 組一定要有一組帶鏡子力
           // 8：分母照目標部位剩下的血封頂、挑組時算部位份額
@@ -8574,7 +8574,7 @@
                     const armMis = !!(sx && sx.ha && (a.parts || []).some(pp => pp && pp.layer === 'armor' && (Number(pp.damage) || 0) > (Number(sx.ha[RAID_LOCS8.indexOf(pp.part)]) || 0) * 1e6 * 1.05 + 1e6));
                     const latest = serverSessionsSummary?.[0];
                     const needsUpdate = sx && (raidReplayStale(a, sx) || (sx.v < 15 && latest && sessionBuffFor(latest) === 'afflictionDuration')
-                        || (sx.v < 17 && a.cards?.some(c => c.name === 'Fuse'))
+                        || (sx.v < 22 && a.cards?.some(c => c.name === 'Fuse'))
                         || (sx.v < 16 && a.cards?.some(c => c.name === 'DecayingAttack')));
                     if ((armMis || needsUpdate) && sx.b && raidAttackTargets(a, sx).length && latest && a.raidStartedAt === latest.startedAt) { /* 網頁重算只做這一場（場次加成用這場的） */ const w = raidCsExp(a, sx); a.simExp = w ? raidExpAdjusted(a, w) : null; }
                     else if (raidTargetMismatch(a, sx)) { a.simExp = null; }
@@ -15389,12 +15389,25 @@
         /* 部位血量權重（使用者 12/4 定的規則）：挑牌組、挑打哪個部位時，價值＝傷害 ×（1 ＋ 權重 × 這組打的部位佔能打部位總剩血的比例）。
            例：權重 0.5，頭佔 90%、四肢佔 10%：打頭 100M → 145M；打四肢 140M → 147M → 還是打四肢。頭 50%、肚 30%、四肢 20% → 頭 +25%、肚 +15%、四肢 +10%。
            一組打好幾個部位：比例是傷害分到的那幾個部位的平均。比例照現在的剩血算（動態平衡）。只影響「挑」，顯示的應打還是實際傷害 */
-        const RAID_SIM_PART_W = 0;   // 依實際傷害排序，不因部位血量額外加分
-        function raidSimPartShareW(env, tg) {
+        /* 部位份額（使用者 2026-12-28 定的規則）：稍微照部位份額打，避免四肢都打成骨架、頭肚的盔甲還在。
+           份額照「部位群」算，不分左右：有部位限定加成的卡（碎顱打擊頭腳、皎月光束肚手肩）分頭、肚、手肩、腳四群，其他牌組只分頭、肚、四肢三群。
+           每群剩的血用分段的比例（RAID_HP_STEPS：1%、2%、5%、10%、25%、50%、100% 的上緣×上限），只有跨段才變，不會每少一點血就重算。
+           價值＝傷害 ×（1 ＋ 權重 × 打的部位分到的份額平均）；只拿來在差不多的打法裡挑（傷害最多比最高的打法少 RAID_SIM_PART_TOL），顯示的應打還是實際傷害 */
+        const RAID_SIM_PART_W = 0.5, RAID_SIM_PART_TOL = 0.02;
+        const RAID_PART_GROUP4 = { Head: 'head', ChestUpper: 'chest', ArmUpperLeft: 'arm', ArmUpperRight: 'arm', HandLeft: 'arm', HandRight: 'arm', LegUpperLeft: 'leg', LegUpperRight: 'leg' };
+        function raidPartGroupOf(k, cards) { const g = RAID_PART_GROUP4[k] || k; return (cards || []).some(c => c === 'SkullBash' || c === 'MoonBeam') ? g : (g === 'arm' || g === 'leg' ? 'limb' : g); }
+        function raidSimPartShares(env, cards) {
+            const open = (env.open || Object.keys(env.hp)).filter(k => (env.hp[k] || 0) > 0), grp = {};
+            open.forEach(k => { const g = raidPartGroupOf(k, cards), x = grp[g] || (grp[g] = { hp: 0, max: 0, n: 0 }), pt = (raidState && raidState.parts && raidState.parts[k]) || {};
+                x.hp += env.hp[k]; x.max += Math.max(env.hp[k], (Number(pt.armorMax) || 0) + (Number(pt.bodyMax) || 0)); x.n++; });
+            Object.values(grp).forEach(x => { x.v = raidHpBucket(x.hp, x.max); });
+            const sum = Object.values(grp).reduce((t, x) => t + x.v, 0); if (!(sum > 0)) return null;
+            const out = {}; open.forEach(k => { const x = grp[raidPartGroupOf(k, cards)]; out[k] = x.v / sum / x.n; }); return out;
+        }
+        function raidSimPartShareW(env, tg, cards) {
             if (!RAID_SIM_PART_W || !env || !env.hp || !tg || !tg.length) return 1;
-            const open = (env.open || Object.keys(env.hp)).filter(k => (env.hp[k] || 0) > 0), sum = open.reduce((t, k) => t + env.hp[k], 0); if (!(sum > 0)) return 1;
-            const sh = tg.reduce((t, k) => t + (open.includes(k) ? env.hp[k] : 0), 0) / sum / tg.length;   /* 一組打好幾個部位：傷害平均分到那幾個部位，比例照傷害分到的平均（全部位不是 100%，是各部位的平均）——照加總的話全部位一律 +50%，肥肥剩 1 刀被推 337M 的全部位、沒推 404M 的單打 */
-            return 1 + RAID_SIM_PART_W * sh;
+            const sh = raidSimPartShares(env, cards); if (!sh) return 1;
+            return 1 + RAID_SIM_PART_W * tg.reduce((t, k) => t + (sh[k] || 0), 0) / tg.length;   /* 一組打好幾個部位：傷害平均分到那幾個部位，比例取平均 */
         }
         const RAID_SIM_OVERFLOW = 0.3;   // 超過份額的傷害還算 3 成價值（份額是軟的：不會為了份額把一組牌硬改到很差的打法）
         function raidSimBudgets(env, T) {
@@ -15436,7 +15449,8 @@
                 const partOk = () => true;   /* 不寫死卡片能打哪裡：換部位時傷害交給模擬器算 */
                 let best = null;
                 const okTg = new Set(raidArmorFirstPlans(raidHoldEnv(env, raidHoldOf(o)), o.cards, alts).map(a => a.tg.join()));   // 沒拿到名額的組不能換去集中打要保護的肉體
-                alts.filter(a => a.tg.join() === o.tg.join() || (a.tg.every(partOk) && okTg.has(a.tg.join()))).forEach(a => { const est = a.raw * scale, v = capOf(a.tg, est) * raidSimPartShareW(env, a.tg), isCur = a.tg.join() === o.tg.join();   // 部位血量權重
+                const altOk = alts.filter(a => a.tg.join() === o.tg.join() || (a.tg.every(partOk) && okTg.has(a.tg.join()))), topCap = Math.max(0, ...altOk.map(a => capOf(a.tg, a.raw * scale)));   // topCap：不看份額時最高的傷害（窮舉）
+                altOk.filter(a => capOf(a.tg, a.raw * scale) >= topCap * (1 - RAID_SIM_PART_TOL)).forEach(a => { const est = a.raw * scale, v = capOf(a.tg, est) * raidSimPartShareW(env, a.tg, o.cards), isCur = a.tg.join() === o.tg.join();   // 部位份額：只在傷害差不到 RAID_SIM_PART_TOL 的打法裡挑
                     if (!best || v > best.v * 1.02 || (isCur && v >= best.v * 0.98)) best = { a, est, v }; });   // 差 2% 內維持原本的打法
                 if (!best) return;
                 const f = raw0 > 0 ? best.est / raw0 : 1;
@@ -16313,7 +16327,7 @@
         // 新公會未滿 50 刀時，先讀攻擊紀錄也要套用與牌組頁相同的基準。
         function raidLoadCalibration() {
             if (!raidCalibrationReady) {
-                raidCalibrationReady = fetch('raid-sim/calibration.json?v=27').then(r => {
+                raidCalibrationReady = fetch('raid-sim/calibration.json?v=28').then(r => {
                     if (!r.ok) throw Error('無法讀取傷害校正');
                     return r.json();
                 }).then(cal => {
@@ -16393,10 +16407,10 @@
             const seenK = new Set(), atks = [...(Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []), ...ss.flatMap(sa => sessionAttacksCache.get(sa) || [])]
                 .filter(a => { if (!a || a.placeholder || !ss.includes(a.raidStartedAt) || !a.cards || a.cards.length !== 3 || a.imported) return false; const k = raidSimExpKey(a); if (seenK.has(k)) return false; seenK.add(k); return true; })
                 .sort((x, y) => (y.attackDatetime || '').localeCompare(x.attackDatetime || ''));
-            const ebOf = (a) => { const k = raidSimExpKey(a), sx = raidSimExpMap.get(k); if (raidTargetMismatch(a, sx) || raidFuseStale(a, sx)) return null; if (sx && sx.v >= 3 && sx.by) return { t: sx.t || 0, b: sx.by, v: sx.v }; const e = raidCsExpBy.get(k); return e ? { ...e, v: 0 } : null; };
+            const ebOf = (a) => { const k = raidSimExpKey(a), sx = raidSimExpMap.get(k); if (raidTargetMismatch(a, sx) || raidFuseStale(a, sx)) return null; if (sx && sx.v < 22 && a.cards.some(c => c.name === 'Fuse')) return null;   /* v22 以前的核融炸彈是舊引信算法，不拿來校正 */ if (sx && sx.v >= 3 && sx.by) return { t: sx.t || 0, b: sx.by, v: sx.v }; const e = raidCsExpBy.get(k); return e ? { ...e, v: 0 } : null; };
             /* 伺服器升版只重算用到改動卡片的刀（跟 raid-relay/simexp.js 的 VER_CARDS 一樣），其他刀版本號不變但結果一樣：
                只排除「版本比較舊、而且用到之後改過的卡」的刀（還是舊模擬器的應打） */
-            const VER_CARDS = { 5: ['DecayingAttack'], 6: ['PlagueAttack'], 7: ['InnerTruth'], 8: ['TriangleSupport'], 10: ['WhipOfLightning'], 11: ['WhipOfLightning', 'PowerBubble'], 12: ['PowerBubble'], 13: ['PowerBubble'], 14: ['PowerBubble'], 16: ['DecayingAttack'], 17: ['Fuse'] };
+            const VER_CARDS = { 5: ['DecayingAttack'], 6: ['PlagueAttack'], 7: ['InnerTruth'], 8: ['TriangleSupport'], 10: ['WhipOfLightning'], 11: ['WhipOfLightning', 'PowerBubble'], 12: ['PowerBubble'], 13: ['PowerBubble'], 14: ['PowerBubble'], 16: ['DecayingAttack'], 17: ['Fuse'], 22: ['Fuse'] };
             let vMax = 17; atks.forEach(a => { const e = ebOf(a); if (e && e.v > vMax) vMax = e.v; });
             const stale = (a, v) => { if (!(v >= 3)) return true; const cs = a.cards.map(c => c.name); for (let x = v + 1; x <= vMax; x++) if ((VER_CARDS[x] || []).some(c => cs.includes(c))) return true; return false; };
             const ebMap = new Map(); atks.forEach(a => { const e = ebOf(a); if (e && !(durationStarts.has(a.raidStartedAt) && e.v < 15) && (!vMax || !stale(a, e.v))) ebMap.set(raidSimExpKey(a), e); });
@@ -16726,7 +16740,7 @@
         let RAID_SIM_UNVERIFIED_W = 1;   /* 冷門打折拿掉（1＝不打折）：12 人回測打折讓合計少 2～2.7%；改成只用 RAID_SIM_MIN_USES 門檻 */ //   /* 2026-11 改：打過 3 次 75 折、照對數越常打折越少，200 次以上不折。12 人回測：冷門（<30 次）的組 10/48 → 1/48，合計 −0.3% */ //   /* 3 次 93 折，越常打折越少，20 次以上不折 */   // 8 人回測：95 折比不限制只少 0.04%，沒驗證過的組 5/48 → 2/48；硬擋（只用 ≥10 次）少 0.71%
         /* 公會常打的牌組挑選時略加分：10 次以下不加，100 次以上 +0.5%（中間照對數比例；1.5% 時 6 組累積會換掉合計高 1.6% 的組合，太多）。合計差不多時優先挑常打的（攻擊紀錄多、應打比較準，推薦也比較不會換來換去）；顯示的應打不變 */
         const RAID_SIM_POPULAR_W = 0;   /* 不再用小加分（加小沒作用、加大會換掉明顯比較高的組合）；改成 raidSimPickPool 裡「合計差不到 1% 的組合中挑常打的」 */
-        let RAID_SIM_POP_TOL = 0,   /* 只有合計相同才偏好常打組合 */ RAID_SIM_POP_STR = [0.05, 0.02];   // 容許少多少、常打牌組的偏好強度（先試強的，超過容許就試弱的）
+        let RAID_SIM_POP_TOL = 0.01,   /* 使用者 2026-12-28：常打的牌組（攻擊紀錄多、應打比較準）優先，合計最多只少 1%（不加分時的合計） */ RAID_SIM_POP_STR = [0.05, 0.02];   // 容許少多少、常打牌組的偏好強度（先試強的，超過容許就試弱的）
         function raidUseW(cards, m, str) { const w = str == null ? RAID_SIM_POPULAR_W : str; if (!(w > 0)) return 1; const u = (m || raidDeckUsesMap()).get(cards.slice().sort().join('+')) || 0; return u <= RAID_SIM_VERIFY_USES ? 1 : 1 + w * Math.min(1, Math.log10(u / RAID_SIM_VERIFY_USES)); }
         /* 常打程度分數：每組 0（10 次以下）～1（100 次以上），照對數；挑「合計差不到 1% 的組合裡最常打的」用 */
         function raidPopScore(list, m) { m = m || raidDeckUsesMap(); return (list || []).reduce((t, o) => { const u = m.get(o.cards.slice().sort().join('+')) || 0; return t + (u <= RAID_SIM_VERIFY_USES ? 0 : Math.min(1, Math.log10(u / RAID_SIM_VERIFY_USES))); }, 0); }
@@ -17246,7 +17260,7 @@
         const RAID_SIM_MEMO_ON = !window.RAID_SIM_MEMO_OFF, raidSimJobMemo = new Map(), raidSimMemoStat = { hit: 0, miss: 0 };
         /* 存在本機（IndexedDB）：重新整理、手機切回來也能沿用。結果只由 key（校正參數 P、玩家／盤面參數、牌組、打法、固定種子）和程式決定，
            所以模擬器、Worker、推薦版本、skills.json、瀏覽器（數學函式最後幾位可能不同）任何一個換了就整包清掉；6 小時沒用到的丟掉 */
-        const RAID_SIM_JS_V = 48, RAID_SIM_WORKER_V = 60;   // raid-sim/raidsim.js、simworker.js 的版本（改了模擬器一定要換，本機快取靠這個作廢）
+        const RAID_SIM_JS_V = 49, RAID_SIM_WORKER_V = 61;   // raid-sim/raidsim.js、simworker.js 的版本（改了模擬器一定要換，本機快取靠這個作廢）
         const RAID_SIM_MEMO_DB = 'tt2_simmemo', RAID_SIM_MEMO_TTL = 6 * 3600e3;
         function raidSimMemoTag() { return ['rs' + RAID_SIM_JS_V, 'w' + RAID_SIM_WORKER_V, 'r' + RAID_RECO_VER, 'sk1', (navigator && navigator.userAgent) || ''].join('|'); }
         const raidSimMemoIdb = { db: null, loadP: null, dirty: new Set(), timer: 0, at: new Map() };
@@ -17690,8 +17704,8 @@
             if (RAID_SIM_PART_W && env && env.hp && !pool._wDone) { pool._wDone = true; const hpL = env.hp, add = [];
                 pool.forEach(o => { if (!o || o._single || o._wvar || !(o.alts && o.alts.length > 1)) return; const curA = o.alts.find(a => a.tg.join() === (o.tg || []).join()); const sc = curA && curA.raw > 0 ? (o.raw || o.avg) / curA.raw : 1;
                     const cv = (a) => { const per = a.raw * sc / a.tg.length; return a.tg.reduce((t, k) => t + Math.min(per, hpL[k] != null ? hpL[k] : Infinity), 0); };
-                    const base = Math.min(o.avg, o.cap || Infinity) * raidSimPartShareW(env, o.tg);
-                    const b = o.alts.filter(a => a.tg.join() !== (o.tg || []).join() && !(multi({ ...o, tg: a.tg }) && !multi(o))).map(a => ({ a, v: cv(a), w: cv(a) * raidSimPartShareW(env, a.tg) })).sort((x, y) => y.w - x.w)[0];
+                    const base = Math.min(o.avg, o.cap || Infinity) * raidSimPartShareW(env, o.tg, o.cards), top = Math.min(o.avg, o.cap || Infinity);
+                    const b = o.alts.filter(a => a.tg.join() !== (o.tg || []).join() && !(multi({ ...o, tg: a.tg }) && !multi(o))).filter(a => cv(a) >= top * (1 - RAID_SIM_PART_TOL)).map(a => ({ a, v: cv(a), w: cv(a) * raidSimPartShareW(env, a.tg, o.cards) })).sort((x, y) => y.w - x.w)[0];
                     if (!b || !(b.v > 0) || b.w <= base * 1.005) return;
                     const cap = b.a.tg.reduce((t, k) => t + (hpL[k] || 0), 0);
                     add.push({ ...o, tg: b.a.tg, plan: b.a.plan, raw: b.a.raw * sc, avg: b.v, cap: cap > 0 ? cap : undefined, final: false, lo: undefined, hi: undefined, q25: undefined, q75: undefined, _wvar: true }); });
@@ -17763,7 +17777,7 @@
                     used.clear(); cur.length = 0; best = fb; bestSum = fs;
                 }
                 /* 合計差不多時優先挑公會常打的牌組：照「常打的加分」再搜尋一次，合計（不加分）少不到 1% 就用它（先試偏好強的，不行再試弱的） */
-                if (false && RAID_SIM_POP_TOL > 0 && !noPop && best.length) {
+                if (RAID_SIM_POP_TOL > 0 && !noPop && best.length) {
                     const realSum = (L) => { const ts = L.map(o => take(o)); const g = ts.reduce((t, x) => t + x.g, 0); ts.reverse().forEach(untake); return g; };
                     const best0 = best, s0 = realSum(best0), hasM = best0.some(o => o.cards.includes(RAID_MIRROR_CARD)) && poolD.some(o => o.cards.includes(RAID_MIRROR_CARD) && (allMax > 0 || !multi(o)));
                     for (const st of RAID_SIM_POP_STR) {

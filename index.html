@@ -7405,7 +7405,7 @@
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
         const RAID_RECO_HTML_VER = '157';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
-        const RAID_RECO_VER = 163;
+        const RAID_RECO_VER = 164;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -15795,7 +15795,7 @@
             raidSimPickCache.set(key, rows);
             // 留肉體之後排不滿（剩的卡只能打肉體），或剩最後 1 刀而且少 10% 以上：不限制，照原本的重排
             // 先只放寬「留 6 肉體」；還是排不滿才連「頭肚比四肢晚破」一起放寬
-            if (info.noArmorFirst !== true && !info.poolOut && Object.keys(raidBodyKeep(env)).length && (rows.length < Math.min(n, RAID_ATTACKS_PER_CYCLE) || (n === 1 && !info.noArmorFirst))) {
+            if (info.noArmorFirst !== true && !info.poolOut && (Object.keys(raidBodyKeep(env)).length || raidLimbGuardOn(env)) && (rows.length < Math.min(n, RAID_ATTACKS_PER_CYCLE) || (n === 1 && !info.noArmorFirst))) {
                 const core = Object.keys(raidCoreKeep(env)).length > 0, mode = !info.noArmorFirst && core ? 'core' : true;
                 const r2 = await raidSimPlayerPick(name, { ...info, noArmorFirst: mode }, data, playable, hitParts, null, vOverride, fast), dm = (L) => L && L[0] && L[0].simDmg ? L[0].simDmg.avg || 0 : 0;
                 if (r2 && (r2.length > rows.length || (n === 1 && dm(rows) < dm(r2) * 0.9))) { const free = r2.map(x => ({ ...x, noKeep: x.noKeep || mode })); raidSimPickCache.set(key, free); return free; } }
@@ -16869,16 +16869,23 @@
             const out = plans.filter(p => (!ms || p.tg.every(x => B[x] && (B[x].layer === 'armor' || (B[x].layer === 'body' && (x === 'Head' || x === 'ChestUpper') && (!msArmor || (msFull && ((env.hp || {})[x] || 0) >= 2e9)))))) && kinds.every(k => { const n = p.tg.filter(x => B[x] && B[x].layer === k).length; return p.tg.length > 2 ? n * 2 >= p.tg.length : n === p.tg.length; }));
             return out.length === plans.length ? plans : out;
         }
-        /* 四肢比頭肚晚破（使用者 2026-12-28）：頭或肚還有盔甲時，會把某個四肢打成骨架的打法先不排（這一刀分到那個部位的傷害＝公會每刀平均 × 1.5 ÷ 打的部位數，比它剩的血多；1.5 倍讓比平均強的人也算進去），
-           打 4 個部位以上的全部位也一樣；沒有別的打法、或王一輪內就會死時不限制 */
+        /* 四肢比頭肚晚破（使用者 2026-12-28）：頭或肚還有盔甲時，會把某個四肢打成骨架的打法先不排（防空高砲的彈射、蜂擁和瘟疫的擴散也算；這一刀分到那個部位的傷害＝公會每刀平均 × 1.5 ÷ 打的部位數，比它剩的血多；1.5 倍讓比平均強的人也算進去），
+           打 4 個部位以上的全部位也一樣；每種打法都會打爆的牌組整組先不排；王一輪內就會死時不限制，排不滿時跟留肉體一樣放寬重排 */
         function raidLimbGuardPlans(env, cards, plans) {
             const F = env && env.armorFirst, B = env && env.board, hp = env && env.hp, hpA = (env && env.hpA) || {};
             if (!F || !B || !hp || !plans.length || window.RAID_LIMB_GUARD_OFF) return plans;
             if (!RAID_CORE_PARTS.some(k => B[k] && B[k].layer === 'armor' && (hpA[k] || 0) > 0)) return plans;
             const d = 1.5 * (F.avgDmg > 0 ? F.avgDmg : 5e8); if (F.bossHp > 0 && F.bossHp <= d * RAID_ATTACKS_PER_CYCLE) return plans;
-            const out = plans.filter(p => !p.tg.some(k => !RAID_CORE_PARTS.includes(k) && (hp[k] || 0) > 0 && hp[k] <= d / p.tg.length));
-            return out.length ? out : plans;
+            /* 打到別的部位的傷害也要算（攻擊紀錄 12 月：單一部位收到的比例中位／九成）：防空高砲打盔甲會彈射到肉體部位（11%／25%，取 0.2），
+               暴食蜂擁擴散（6%／11%，取 0.1）、肆虐瘟疫擴散（3%／6.5%，取 0.06）到沒點的部位 */
+            const cs = cards || [], flak = cs.includes('FlakShot'), spread = (cs.includes('Swarm') ? 0.1 : 0) + (cs.includes('PlagueAttack') ? 0.06 : 0);
+            const limbs = Object.keys(B).filter(k => !RAID_CORE_PARTS.includes(k) && B[k] && (B[k].layer === 'armor' || B[k].layer === 'body') && (hp[k] || 0) > 0);
+            const breaks = (p) => { const armorHit = flak && p.tg.some(x => B[x] && B[x].layer === 'armor');
+                return limbs.some(k => { let x = p.tg.includes(k) ? d / p.tg.length : spread * d; if (armorHit && B[k].layer === 'body') x += 0.2 * d; return hp[k] <= x; }); };
+            const out = plans.filter(p => !breaks(p));
+            return out;   // 這組牌每種打法都會打爆四肢：整組先不排（排不滿時 raidSimPlayerPick 會放寬重排）
         }
+        function raidLimbGuardOn(env) { const F = env && env.armorFirst, B = env && env.board, hpA = (env && env.hpA) || {}; return !!(F && B && !window.RAID_LIMB_GUARD_OFF && RAID_CORE_PARTS.some(k => B[k] && B[k].layer === 'armor' && (hpA[k] || 0) > 0)); }
         const raidArmorFirstPlans = (env, cards, plans) => raidKeepPlans(env, cards, raidLimbGuardPlans(env, cards, raidLayerPlans(env, cards, plans)));
         function raidKeepPlans(env, cards, plans) {
             const F = env && env.armorFirst; if (!F || !plans.length) return plans;

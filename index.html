@@ -7404,8 +7404,8 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_HTML_VER = '156';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
-        const RAID_RECO_VER = 160;
+        const RAID_RECO_HTML_VER = '157';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
+        const RAID_RECO_VER = 161;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -13112,16 +13112,18 @@
            禁打的盔甲＋骨架 3 個以上（湊不到 6 肉體）→ 打肉體（禁打的盔甲一直在，盔甲一直 ≥5 個，打任何肉體都 +75%）：已經有肉體就現在打（肉體最多的那個）；
              還沒有就等打王順序第一個要拆的部位破甲（詛咒甲先拆，例如 Terro 的頭：破甲後很長一段時間是唯一的肉體）
            2 個以下 → 打盔甲：肉體 ≥5 就現在打，還不到就等 5 肉體（其他能打的部位都變肉體，留盔甲最厚的那塊打）
+             盔甲 5 個以上（禁打的也算）又有剩血 2B 以上的頭、肚肉體 → 現在就打
+           打肉體只打頭、肚，不打四肢
            湊不到 5 個就回傳 null（按鈕顯示不能用） */
         function raidMorningPlan(B, hpA, hpB, order) {
-            const keys = Object.keys(B), real = (b) => b.layer === 'banned' ? (b.under || 'armor') : b.layer;
+            const core = (k) => k === 'Head' || k === 'ChestUpper', keys = Object.keys(B), real = (b) => b.layer === 'banned' ? (b.under || 'armor') : b.layer;
             const banN = keys.filter(k => real(B[k]) === 'skeleton' || (B[k].layer === 'banned' && real(B[k]) !== 'body')).length;   // 變不成肉體的部位：禁打的盔甲＋骨架（3 個以上就湊不到 6 肉體、5 肉體＋盔甲）
             const open = keys.filter(k => B[k].layer === 'armor' || B[k].layer === 'body'); if (!open.length) return null;
             const board = { ...B }; let tg, now, mode;
             if (banN >= 3) {
                 mode = 'body';
-                const bodies = open.filter(k => B[k].layer === 'body').sort((a, b) => ((hpB || {})[b] || 0) - ((hpB || {})[a] || 0));
-                const arm0 = open.filter(k => B[k].layer === 'armor');
+                const bodies = open.filter(k => core(k) && B[k].layer === 'body').sort((a, b) => ((hpB || {})[b] || 0) - ((hpB || {})[a] || 0));
+                const arm0 = open.filter(k => core(k) && B[k].layer === 'armor'); if (!bodies.length && !arm0.length) return null;   // 肉體只打頭、肚
                 const big = bodies[0] || (order || []).find(k => arm0.includes(k)) || arm0.slice().sort((a, b) => (!!B[b].cursed - !!B[a].cursed) || ((hpA[a] || 0) - (hpA[b] || 0)))[0];   // 打王順序第一個拆的（沒有就詛咒甲、薄的先）
                 now = bodies.length > 0; if (!now) board[big] = { layer: 'body' };
                 if (keys.filter(k => real(board[k]) === 'armor').length < 5) return null;
@@ -13129,6 +13131,8 @@
             } else {
                 mode = 'armor'; const arm = open.filter(k => B[k].layer === 'armor'); if (!arm.length) return null;
                 now = keys.filter(k => real(B[k]) === 'body').length >= 5;
+                /* 還沒 5 肉體，但盔甲有 5 個以上、又有夠厚的肉體（跟 raidLayerPlans 同一條）：現在打肉體就吃滿，不用等 */
+                if (!now && keys.filter(k => real(B[k]) === 'armor').length >= 5) { const thick = open.filter(k => core(k) && B[k].layer === 'body' && ((hpB || {})[k] || 0) >= 2e9).sort((a, b) => hpB[b] - hpB[a]); if (thick.length) return { mode: 'body', now: true, board, tg: thick }; }
                 if (now) tg = arm; else { const big = arm.slice().sort((a, b) => (hpA[b] || 0) - (hpA[a] || 0))[0]; arm.forEach(k => { if (k !== big) board[k] = { layer: 'body' }; }); tg = [big]; }
                 if (keys.filter(k => real(board[k]) === 'body').length < 5) return null;
             }
@@ -15482,6 +15486,7 @@
                     const id = key(o.cards);
                     if ((exact && !o.final) || !(o.avg > (best.get(id)?.avg || 0))) continue;
                     const reserve = types[o.cards.find(c => types[c])];
+                    if (reserve === 'morning' && o.tg.every(k => env.board[k].layer === 'body')) continue;   // 晨星打現在就是肉體的部位：等下去盔甲只會變少，不用等
                     best.set(id, {...o, fk: raidBodyFocus(E, o.cards, o.tg).map(p => '@' + p), provisional: !exact, alts:[], reserve, peakBoard:E.board, peakCount:count, peakPart:k});
                 }
             }
@@ -16809,12 +16814,15 @@
         /* 出刀當下的部位狀態要符合牌組：帶「肉體」卡（撕裂風刃、衝擊…）的不排去打還有盔甲的部位，帶「盔甲」卡的不排去打已經是肉體的部位。
            就算盔甲剩一點點、一刀內會破甲也一樣（使用者 12/25 決定）。一次打 3 個部位以上：至少一半符合就可以
            帶刺的晨星（使用者 12/27 決定）：還湊得到 6 肉體（瘋狂無效）、5 肉體＋盔甲（晨星最高）時只排盔甲部位（打肉體一下就爆成骨架）。
-             禁打的盔甲＋骨架 3 個以上：兩個都等不到，盔甲、肉體都可以打，哪個高交給傷害決定（見 raidMorningPlan） */
+             禁打的盔甲＋骨架 3 個以上：兩個都等不到，盔甲、肉體都可以打，哪個高交給傷害決定（見 raidMorningPlan）。
+             盔甲還有 5 個以上（禁打的也算）：現在打肉體就吃滿 +75%，剩血 2B 以上的頭、肚肉體也可以打；要留給瘋狂無效的肉體照 raidKeepPlans 擋。
+             不管哪種情況，肉體只打頭、肚，不打四肢（四肢薄，打一下就去掉一半） */
         function raidLayerPlans(env, cards, plans) {
             const kinds = [...new Set((cards || []).map(c => CARD_LIMITS[c] && CARD_LIMITS[c].kind).filter(k => k === 'armor' || k === 'body'))], B = env && env.board;
-            const msArmor = !!B && (cards || []).includes('BarbedMorningstar') && Object.values(B).filter(b => b.layer === 'skeleton' || (b.layer === 'banned' && b.under !== 'body')).length < 3;
-            if ((!kinds.length && !msArmor) || !B || !plans.length) return plans;
-            const out = plans.filter(p => (!msArmor || p.tg.every(x => B[x] && B[x].layer === 'armor')) && kinds.every(k => { const n = p.tg.filter(x => B[x] && B[x].layer === k).length; return p.tg.length > 2 ? n * 2 >= p.tg.length : n === p.tg.length; }));
+            const ms = !!B && (cards || []).includes('BarbedMorningstar'), msArmor = ms && Object.values(B).filter(b => b.layer === 'skeleton' || (b.layer === 'banned' && b.under !== 'body')).length < 3;
+            const msFull = msArmor && Object.values(B).filter(b => b.layer === 'armor' || (b.layer === 'banned' && (b.under || 'armor') === 'armor')).length >= 5;
+            if ((!kinds.length && !ms) || !B || !plans.length) return plans;
+            const out = plans.filter(p => (!ms || p.tg.every(x => B[x] && (B[x].layer === 'armor' || (B[x].layer === 'body' && (x === 'Head' || x === 'ChestUpper') && (!msArmor || (msFull && ((env.hp || {})[x] || 0) >= 2e9)))))) && kinds.every(k => { const n = p.tg.filter(x => B[x] && B[x].layer === k).length; return p.tg.length > 2 ? n * 2 >= p.tg.length : n === p.tg.length; }));
             return out.length === plans.length ? plans : out;
         }
         const raidArmorFirstPlans = (env, cards, plans) => raidKeepPlans(env, cards, raidLayerPlans(env, cards, plans));

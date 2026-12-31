@@ -7346,7 +7346,7 @@
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
         const RAID_RECO_HTML_VER = '162';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
-        const RAID_RECO_VER = 180;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
+        const RAID_RECO_VER = 181;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -15585,7 +15585,10 @@
                 const leftAt = {}; best.a.tg.forEach(k => { leftAt[k] = left[k] || 0; }); o.leftAt = leftAt;
                 // 前面的組先打過這個部位、剩的盔甲／肉體這一刀會打破：照剩下的血重新模擬（破甲後改打肉體、打成骨架就沒傷害）
                 { const per0 = best.est / best.a.tg.length, hit0 = best.a.tg.filter(k => ((leftA[k] || 0) < ((env.hpA || {})[k] || 0) || (left[k] || 0) < (env.hp[k] || 0)) && ((((env.hpA || {})[k] || 0) > 0 && per0 > (leftA[k] || 0)) || per0 > (left[k] || 0)));
-                  if (hit0.length && !o.flakLater) { o.hpAt = {}; Object.keys(env.hp).forEach(k => { o.hpAt[k] = [leftA[k] || 0, Math.max(0, (left[k] || 0) - (leftA[k] || 0))]; }); o.leftAll = { ...left }; o.reFinal = true; o.rePlan = true; } }   // 整個盤面（前面的組打完後）：重新挑部位、重新模擬
+                  // 腐敗突擊依每一層缺血比例計算；即使沒有破甲，前刀削血也會改變這組傷害及最佳部位。
+                  const decayChanged = o.cards.includes('DecayingAttack') && Object.keys(env.hp).some(k =>
+                      ['armor', 'body'].includes(env.board?.[k]?.layer) && (left[k] !== env.hp[k] || leftA[k] !== ((env.hpA || {})[k] || 0)));
+                  if ((hit0.length || decayChanged) && !o.flakLater) { o.hpAt = {}; Object.keys(env.hp).forEach(k => { o.hpAt[k] = [leftA[k] || 0, Math.max(0, (left[k] || 0) - (leftA[k] || 0))]; }); o.leftAll = { ...left }; o.reFinal = true; o.rePlan = true; } }   // 整個盤面（前面的組打完後）：重新挑部位、重新模擬
                 o.cap = best.a.tg.reduce((t, k) => t + leftAt[k], 0);   // 精算的上限：部位剩的血（不是這組的傷害）
                 o.avg = raidSimCapParts(best.est, leftAt); if (o.lo != null) o.lo = raidSimCapParts(o.lo * f, leftAt); if (o.hi != null) o.hi = raidSimCapParts(o.hi * f, leftAt);
                 const per = best.est / o.tg.length; o.tg.forEach(k => { left[k] = Math.max(0, (left[k] || 0) - per); leftA[k] = Math.max(0, (leftA[k] || 0) - per); });   // 先扣盔甲
@@ -16068,7 +16071,7 @@
             if (raidLogRecoRows.get(name) !== rows) return;
             const selected = raidJointTargets(current.map(x => x.results), env.hp);
             // 聯合搜尋用輪打估算分配部位，顯示時依出刀順序用剩血重新精算。
-            const after = { ...env, board: { ...env.board }, hp: { ...env.hp }, hpSim: { ...env.hpSim }, miss: { ...env.miss } };
+            const after = { ...env, board: { ...env.board }, hp: { ...env.hp }, hpA: { ...env.hpA }, hpSim: { ...env.hpSim }, miss: { ...env.miss } };
             for (const [j, { i, cards, plansAt }] of current.entries()) {
                 let res = selected[j];
                 // 每組正式應打使用前一組打完後的實際預定盤面。完全相同的輸入由精算快取處理。
@@ -16089,6 +16092,7 @@
                     after.hp[k] -= d;
                     const armor = Math.max(0, env.hpA[k] - (env.hp[k] - after.hp[k]));
                     const body = Math.max(0, after.hp[k] - armor);
+                    after.hpA[k] = armor;
                     after.hpSim[k] = [armor, body];
                     if (!armor) after.board[k] = { layer: body ? 'body' : 'skeleton', cursed: false };
                     const pt = raidState.parts[k];

@@ -1,0 +1,22 @@
+'use strict';
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const D=path.resolve(__dirname,'../raid-sim');
+const S=require(D+'/raidsim.js'),F=require(D+'/fastsim.js'),SK=require(D+'/skills.json'),cal=require(D+'/calibration.json');
+const p={...S.P0,...cal,deckK:{},tapK:1};
+const board=Object.fromEntries(S.LOCS.map(l=>[l,{layer:'armor',cursed:false}]));
+assert.deepEqual(fs.readFileSync(D+'/raidsim.js'),fs.readFileSync(path.resolve(D,'../raid-relay/sim/raidsim.js')));
+const calculate=(deck,buff,P=p)=>{
+  const opt={deck,buff,board,targets:['Head'],tau:1000,taps:600,dur:30,seed:.999};
+  const fast=F.compile(opt,P,SK);assert.ok(fast,'fast engine exists');
+  for(let seed=1000;seed<1010;seed++)assert.deepEqual(fast(seed),S.simAttack({...opt,seed},P));
+  return S.simMean(opt,100,P).total;
+};
+const deck=[['TotemFairySkill',50],['MoonBeam',50],['SkullBash',50]];
+const normal=calculate(deck,{}),buffed=calculate(deck,{supportEffect:.15});
+assert.ok(buffed>normal*1.1 && buffed<normal*1.15,'full support effect increases totem contribution, not the base damage');
+assert.ok(calculate(deck,{supportEffect:.15},{...p,totemExtra:false})>calculate(deck,{},{...p,totemExtra:false}));
+const noSupport=[['MoonBeam',50],['SkullBash',50],['Fragmentize',50]];
+assert.equal(calculate(noSupport,{}),calculate(noSupport,{supportEffect:.15}),'no support card: exact same result');
+console.log('PASS: mirrored simulator, 100-run seed range, fast/slow parity, support effect scope');

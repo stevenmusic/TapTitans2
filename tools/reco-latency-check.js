@@ -1,0 +1,24 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),{performance}=require('node:perf_hooks');
+const root=path.resolve(process.argv[2]||path.join(__dirname,'..')),html=fs.readFileSync(root+'/index.html','utf8');
+const cut=(a,b)=>html.slice(html.indexOf(a),html.indexOf(b,html.indexOf(a)));
+const plain=x=>JSON.parse(JSON.stringify(x));
+const opened=new Set(['auto','manual']),dirty=new Set();
+const qctx=vm.createContext({raidLogRecoOpen:opened,raidRecoDirty:dirty,raidRecoBoxVisible:()=>true,raidRecoIdleBox:null});
+vm.runInContext(cut('const raidRecoQ =','// 進度文字只在這裡組'),qctx);
+const calctx=vm.createContext({Date,setTimeout,raidSimLoad:async()=>{},serverSessionsSummary:[{attackCount:100}],raidSimExpFullAt:0,raidDeckCalAt:0,sessionAttacksCache:new Map(),raidSimExpMap:new Map(),raidSimExpAt:0,serverAttackLogCache:[],raidRecoLogAdd(){},raidLogRecoBox:()=>null,raidSimExpLoad(){}});
+vm.runInContext(cut('const RAID_RECO_CAL_WAIT_S =','const RAID_RECO_QUICK_ON'),calctx);
+const S=require('../raid-sim/raidsim'),ctx=vm.createContext({RaidSim:S,RAID_SIM_FINAL_RUNS:100,RAID_SIM_SCREEN_RUNS:16,raidSimJobMemo:new Map(),raidSimMemoIdbMark(){},structuredClone});
+vm.runInContext(cut('function raidSimClone(','/* 模擬參數的識別碼'),ctx);
+let count=0;
+Object.assign(ctx,{raidSimPoolGet:()=>({}),RAID_SIM_MEMO_ON:true,window:{RAID_SIM_MEMO_NOIDB:true},raidSimMemoIdb:{db:{}},raidSimParamKey:()=> 'test',raidSimMemoStat:{hit:0,miss:0},raidSimParallelRun:async(P,js)=>{count+=js.length;return js.map(j=>({cards:j.cards,plan:j.plans[0].label,tg:j.plans[0].tg,raw:50,avg:50,mx:60,mxp:{},alts:j.plans.map(p=>({plan:p.label,tg:p.tg,raw:50})),per:Object.fromEntries(j.plans.map(p=>[p.tg.join(),{raw:50,mx:60,mxp:{}}]))}));}});
+vm.runInContext(cut('async function raidSimParallel(P, jobs','async function raidSimParallelRun('),ctx);
+(async()=>{
+ const a=await qctx.raidRecoAcquire('auto');qctx.raidRecoPrioritize('manual');assert(a.cancelled);assert(dirty.has('auto'));const m=qctx.raidRecoAcquire('manual');qctx.raidRecoRelease(a);const b=await m;assert.equal(b.name,'manual');qctx.raidRecoRelease(b);
+ let t=performance.now();await calctx.raidRecoCalWait({player:'member'});let ms=performance.now()-t;assert(ms<1800);
+ const j={kind:'s',base:{deck:[['A',60]],board:{Head:{layer:'body'}}},cards:['A'],plans:[{tg:['Head'],cap:100,label:'head'}]};
+ const out=await ctx.raidSimParallel({},Array.from({length:100},()=>structuredClone(j)));assert.equal(count,1);assert.equal(out.length,100);for(const o of out)assert.deepEqual(plain(o),plain(out[0]));out[1].tg.push('test');assert.equal(out[0].tg.length,1);
+ const out2=await ctx.raidSimParallel({},[j,j]);assert.equal(count,1);assert.equal(out2[1].avg,50);
+ const next={...j,base:{...j.base,deck:[['A',61]]}};await ctx.raidSimParallel({},[next]);assert.equal(count,2);
+ console.log(JSON.stringify({calibrationWaitMs:Math.round(ms),oldWaitLimitMs:90000,duplicateJobs:100,dispatched:1,isolatedResults:true,cardUpgradeInvalidates:true,priority:'PASS'}));
+})().catch(e=>{console.error(e);process.exitCode=1});

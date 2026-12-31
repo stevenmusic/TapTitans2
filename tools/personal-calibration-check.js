@@ -14,7 +14,7 @@ const rows = Array.from({length:64},(_,i)=>({player:players[i%4],playerCode:play
 const key=a=> a.attackDatetime+'_'+a.player;
 const idx = process.argv.indexOf('--snapshot'), snapshot=idx>=0 ? JSON.parse(fs.readFileSync(process.argv[idx+1],'utf8')) : null;
 const realRows = snapshot ? Object.values(snapshot.attacks).flat() : rows;
-const sim = snapshot ? snapshot.sim.sim : Object.fromEntries(rows.map(a=>[key(a),{v:22,t:40e6,by:{Haymaker:200e6},tg:['Head'],cap:1e12}]));
+const sim = snapshot ? snapshot.sim.sim : Object.fromEntries(rows.map(a=>[key(a),{v:23,t:40e6,by:{Haymaker:200e6},tg:['Head'],cap:1e12}]));
 const C = vm.createContext({console, window:{}, raidPreview:null, raidCardCal:{}, raidDeckCal:null, raidDeckCalBase:{}, raidTapCal:1, raidLogCal:null, raidCalBuff:'', raidCalSpread:[.96,1.04], raidCalSpreadFromData:false, raidCalSpreadSave(v){C.raidCalSpread=v;}, raidCsExpBy:new Map(Object.entries(sim).map(([k,s])=>[k,{t:s.t,b:s.by}])), raidSimExpMap:new Map(Object.entries(sim)), sessionAttacksCache:new Map(), serverAttackLogCache:realRows,
   serverSessionsSummary:snapshot?snapshot.sessions:[{startedAt:sa,buffType:'support',attackCount:64}], sessionBuffFor:s=>s.buffType, raidSimPickStore:{}, raidSimHash:JSON.stringify, raidSimStable:v=>v,
   // Poison legacy state deliberately: even if present, none may affect current calculations.

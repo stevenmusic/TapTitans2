@@ -31,10 +31,12 @@ function group(rows, fn) {
 }
 function audit(rows) {
   const byDeck=group(rows,r=>r.deck);
-  const byContext=group(rows,r=>[r.deck,r.buff,r.parts].join('|'));
+  const byContext=group(rows,r=>[r.deck,r.buff,r.parts,r.layers].join('|'));
   const byCard=group(rows.flatMap(r=>r.cards.map(card=>({...r,card}))),r=>r.card);
   const byCardBuff=group(rows.flatMap(r=>r.cards.map(card=>({...r,card}))),r=>r.card+'|'+r.buff);
-  return {thresholds:LIMIT,all:summarize(rows),byDeck,byContext,byCard,byCardBuff};
+  const components=rows.flatMap(r=>(r.components||[]).map(c=>({...r,...c})));
+  const byComponent=group(components,r=>r.card), byComponentContext=group(components,r=>[r.card,r.deck,r.buff,r.parts,r.layers].join('|'));
+  return {byComponent,byComponentContext,thresholds:LIMIT,all:summarize(rows),byDeck,byContext,byCard,byCardBuff};
 }
 function hit(a,layer) {return uniq((a.parts||[]).filter(p=>p.damage>0&&LOCS.includes(p.part)&&(!layer||p.layer===layer)).map(p=>p.part));}
 function targets(a) {
@@ -56,7 +58,10 @@ function normalize(a,e,sessions,minVersion) {
   const sums={};for(const p of a.parts)if(tg.includes(p.part))sums[p.part]=(sums[p.part]||0)+p.damage;
   const top=Math.max(...Object.values(sums));const parts=Object.values(sums).filter(x=>x>=top*.25).length;
   if(!(parts>0))return null;
-  return {player:a.playerCode,session:a.raidStartedAt,deck:cards.join('+'),cards,buff:sessions.get(a.raidStartedAt)||'unknown',parts,actual:a.totalDamage,expected:e.exp};
+  const layers=uniq(a.parts.filter(p=>p.damage>0).map(p=>p.layer)).sort().join('+');
+  const components=cards.map(card=>({card,actual:a.cardDamage?.[card],expected:e.by[card]}))
+    .filter(c=>Number.isFinite(c.actual)&&c.actual>0&&Number.isFinite(c.expected)&&c.expected>0);
+  return {layers,components,player:a.playerCode,session:a.raidStartedAt,deck:cards.join('+'),cards,buff:sessions.get(a.raidStartedAt)||'unknown',parts,actual:a.totalDamage,expected:e.exp};
 }
 function main(args) {
   if(args[0]==='--self-test'){
@@ -75,10 +80,11 @@ function main(args) {
   if(args[0]==='--min-version'){minVersion=Number(args[1]);args=args.slice(2);}
   if(args.length<3||!Number.isInteger(minVersion)||minVersion<22)throw Error('Usage: node tools/raid-formula-audit.js [--min-version 22] sessions.json sim.json attacks*.json (default v23; v22 for pre-change baseline)');
   const read=f=>JSON.parse(fs.readFileSync(f,'utf8'));
-  const sessions=new Map(read(args[0]).map(s=>[s.startedAt,s.buffType]));
+  const unwrap=(f,key)=>{const data=read(f);return data[key]??data;};
+  const sessions=new Map(unwrap(args[0],'sessions').map(s=>[s.startedAt,s.buffType]));
   const data=read(args[1]),sim=data.sim||data;
   const rows=[],seen=new Set();let excluded=0;
-  for(const f of args.slice(2))for(const a of read(f)){
+  for(const f of args.slice(2))for(const a of unwrap(f,'attacks')){
     const k=(a.attackDatetime||a.ts)+'_'+a.player;if(seen.has(k))continue;seen.add(k);
     const r=normalize(a,sim[k],sessions,minVersion);if(r)rows.push(r);else excluded++;
   }

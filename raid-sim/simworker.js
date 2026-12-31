@@ -75,13 +75,16 @@ async function screen(P, base, cards, plans, lite, known, nr, prefix) {   // lit
   return { cards, ...best, alts };
 }
 async function final(P, base, o, n) {
-  const batch = RaidSim.finalBatch(n || FINAL_RUNS, RaidSim.attackCap(base,o.tg,o.cap,P),base.hpLimits);
+  const cap=RaidSim.attackCap(base,o.tg,o.cap,P), batch = RaidSim.finalBatch(n || FINAL_RUNS, cap,base.hpLimits);
+  const maxPart={}; let uncapped=true;
   const run = engine({ ...base, targets: o.tg, trackPart: true, trackDamage: true }, P, true);
   do {
     if (BUSY_MS < 1e9) await tick();
-    batch.add(trk(run(batch.seed())));
+    const sample=trk(run(batch.seed())); batch.add(sample);
+    if(sample.total>cap) uncapped=false;
+    for(const [k,d] of Object.entries(sample.partDamage||{})) {if(d>(maxPart[k]||0))maxPart[k]=d; if(d>RaidSim.capLimit(base.hpLimits?.[k]))uncapped=false;}
   } while (!batch.done());
-  return RaidSim.finalEstimate(o, batch.result(), P.rangeQ);
+  return {...RaidSim.finalEstimate(o, batch.result(), P.rangeQ), uncapped, maxPart};
 }
 // 配卡用：每種打法各跑 1 次挑最好的（不超過部位剩下的血）
 async function quickPick(P, base, plans, caps) {

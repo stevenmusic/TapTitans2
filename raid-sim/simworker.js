@@ -45,12 +45,27 @@ async function simMeanT(opt, runs, P, run = engine({ ...opt, trackPart: true }, 
 }
 // cap：目標部位剩下的血，傷害算到那裡為止；alts：每種打法的粗算結果（推薦好幾組時重新分配部位用）
 // known：主畫面已經有的打法結果（{ 部位清單: raw }，同樣的種子、次數算的，一模一樣），不用再跑；per：每種打法的 raw、單刀最多扣多少（主畫面存起來沿用）
-async function screen(P, base, cards, plans, lite, known, nr) {   // lite：配卡用的輕量版（粗算 1 次、細算 4 次）
+async function screen(P, base, cards, plans, lite, known, nr, prefix) {   // lite：配卡用的輕量版（粗算 1 次、細算 4 次）
   const capOf = (pl) => RaidSim.attackCap(base,pl.tg,pl.cap,P);
   const per = {}, eng = engineOf(P, base);
   let rough = []; for (const pl of plans) { const kk = pl.tg.join(); let raw;
     if (!lite && known && known[kk] != null) raw = known[kk];
-    else { const J0 = JM, P0j = JMP; JM = 0; JMP = {}; raw = (await simMeanT({ ...base, targets: pl.tg, seed: 7 }, lite ? 1 : nr || SCREEN_RUNS, P, eng(pl.tg))).total; per[kk] = { raw, mx: JM, mxp: JMP }; JM = Math.max(J0, JM); for (const l in JMP) if (!(P0j[l] >= JMP[l])) P0j[l] = JMP[l]; JMP = P0j; }
+    else if (per[kk]) raw = per[kk].raw; // 同一目標序列，傷害與標籤／上限無關
+    else {
+      const J0 = JM, P0j = JMP; JM = 0; JMP = {};
+      const runs = lite ? 1 : nr || SCREEN_RUNS, prev = !lite && runs === 16 ? prefix?.[kk] : null;
+      // 4/16 是二進位精確比例：保留相同的加總順序與第 5～16 次種子。
+      const reuse = prev && Number.isFinite(prev.raw) && prev.mx >= 0 && prev.mxp;
+      raw = reuse ? prev.raw * .25 : 0;
+      if (reuse) { JM = prev.mx; JMP = {...prev.mxp}; }
+      const run = eng(pl.tg);
+      for (let r = reuse ? 4 : 0; r < runs; r++) {
+        if (BUSY_MS < 1e9) await tick();
+        raw += trk(run(7001+r)).total / runs;
+      }
+      per[kk] = { raw, mx: JM, mxp: JMP }; JM = Math.max(J0, JM);
+      for (const l in JMP) if (!(P0j[l] >= JMP[l])) P0j[l] = JMP[l]; JMP = P0j;
+    }
     rough.push({ plan: pl.label, tg: pl.tg, cap: pl.cap, raw, avg: Math.min(raw, capOf(pl)) }); }
   const alts = rough.map(x => ({ plan: x.plan, tg: x.tg, raw: x.raw }));
   if (rough.length > 2) rough = rough.sort((a, b) => b.avg - a.avg).slice(0, 2);
@@ -88,7 +103,7 @@ onmessage = async (e) => {
   try {
     if (!P) throw new Error('缺模擬參數');
     await ready;
-    const out = []; for (const j of jobs) { JM = 0; JMP = {}; const r = await (j.kind === 's' ? screen(P, j.base, j.cards, j.plans, j.lite, j.known, j.runs) : j.kind === 'q' ? quickPick(P, j.base, j.plans, j.caps) : j.kind === 'm' ? meanOf(P, j) : j.kind === 'e' ? simMeanT(j.opt, j.runs, P) : j.kind === 'r' ? rough1(P, j.base, j.cards, j.plans) : final(P, j.base, j.o, j.runs)); if (r && typeof r === 'object' && (j.kind === 's' || j.kind === 'f')) { r.mx = JM; r.mxp = JMP; } out.push(r); }
+    const out = []; for (const j of jobs) { JM = 0; JMP = {}; const r = await (j.kind === 's' ? screen(P, j.base, j.cards, j.plans, j.lite, j.known, j.runs, j.prefix) : j.kind === 'q' ? quickPick(P, j.base, j.plans, j.caps) : j.kind === 'm' ? meanOf(P, j) : j.kind === 'e' ? simMeanT(j.opt, j.runs, P) : j.kind === 'r' ? rough1(P, j.base, j.cards, j.plans) : final(P, j.base, j.o, j.runs)); if (r && typeof r === 'object' && (j.kind === 's' || j.kind === 'f')) { r.mx = JM; r.mxp = JMP; } out.push(r); }
     postMessage({ id, out });
   } catch (err) { postMessage({ id, error: String(err && err.message || err) }); }
 };

@@ -7820,7 +7820,7 @@
                 if (!list?.length || !Number(j.at) || (raidClanData && Number(j.at) < Number(raidClanData.at))) { raidClanDataCheckFailed = true; raidClanDataNextCheck = Date.now() + RAID_CLAN_RETRY_MS; return raidClanData; }
                 const memberKey = rows => JSON.stringify((rows || []).map(p => [p.playerCode || p.player_code, p.name]).sort((a,b) => String(a[0]).localeCompare(String(b[0]))));
                 const changed = !raidClanData || Number(j.at) !== Number(raidClanData.at) || memberKey(members) !== memberKey(raidClanData.members);
-                if (!offline) { raidClanDataCheckFailed = false; raidClanDataNextCheck = Date.now() + RAID_CLAN_CHECK_MS; }
+                if (!offline) { raidClanDataCheckFailed = false; raidClanDataNextCheck = Math.min(Date.now() + RAID_CLAN_CHECK_MS, cc && j === cc.j ? cc.at + RAID_CLAN_CHECK_MS : Infinity); }
                 if (changed) {
                     const m = new Map();
                     list.forEach(p => {
@@ -7838,6 +7838,7 @@
                     raidCrystalOvApply();
                     // 新快照只使卡片資料失效；不用重新抓取／改寫攻擊紀錄。
                     allCardLevelsAt = 0;
+                    cardUpMem.clear(); cardUpOddsMem.k = '';
                     if (allCardLevels) cardLevelsApplyClan(allCardLevels);
                     if (typeof renderRaidLogQueryResult === 'function' && raidLogPanelShown()) renderRaidLogQueryResult();
                     const cardModal = document.getElementById('cardlv-modal');
@@ -16217,7 +16218,7 @@
         function cardUpLikely() {
             const k = raidClanData.at + '|' + attackCacheVersion; if (cardUpOddsMem.k === k) return cardUpOddsMem.v;
             const n = {}, real = {}, pick = {}, sea = raidSimSeasonBonus() || {}, inc = (o, id) => { o[id] = (o[id] || 0) + 1; };
-            [...raidClanData.byCode.values()].map(v => v.raw).filter(p => p && p.cards && p.cards.length).forEach(p => {
+            [...raidClanData.byCode.values()].filter(raidClanActive).map(v => v.raw).filter(p => p && p.cards && p.cards.length).forEach(p => {
                 const own = {}; p.cards.forEach(c => { if (Number(c.level) > 0) own[c.skill_name] = Number(c.level); });
                 const slots = crystalSlotsOf(p), on = new Set((p.boosted_cards || []).map(b => b.skill_name)), X = cardUpCrystal(p, own, slots, on);
                 Object.keys(own).forEach(id => { const c = crystalSkills[id] && crystalSkills[id].cat; if (!c || !slots[c] || !slots[c].n || !cardUpGap(id, own[id], slots[c].L, sea)) return; inc(n, id); if (on.has(id)) inc(real, id); if (X[c] && X[c].has(id)) inc(pick, id); }); });
@@ -16270,7 +16271,7 @@
                 if (!cardUpWait && !bad) cardUpPrep().then(cardUpDraw); return; }
             const U = cardUpUse(), tabs = [['all', '綜合'], ...CARD_UP_GROUPS.filter(([k]) => U[k])]; if (!tabs.some(x => x[0] === cardUpSel)) cardUpSel = 'all';
             const chips = `<div style="display:grid; grid-template-columns:repeat(${tabs.length}, 1fr); gap:2px; padding:2px; background:rgba(118,118,128,0.12); border-radius:9px; margin-bottom:7px;">${tabs.map(([k, l]) => `<button onclick="cardUpPick('${k}')" style="border:none; border-radius:7px; padding:6px 0; font:inherit; font-size:12.5px; white-space:nowrap; font-weight:${k === cardUpSel ? 800 : 600}; background:${k === cardUpSel ? '#fff' : 'transparent'}; color:${k === cardUpSel ? '#8b263e' : '#4a3728'}; box-shadow:${k === cardUpSel ? '0 1px 3px rgba(0,0,0,0.12)' : 'none'};">${l}</button>`).join('')}</div>`;
-            const P = [...raidClanData.byCode.values()].map(v => v.raw).filter(p => p && p.cards && p.cards.length);
+            const P = [...raidClanData.byCode.values()].filter(raidClanActive).map(v => v.raw).filter(p => p && p.cards && p.cards.length);
             if (g) {
                 const rows = P.map(p => ({ p, up: cardUpFor(p, cardUpSel).slice(0, 3) })).filter(r => r.up.length).sort((a, b) => b.up[0].cp - a.up[0].cp);
                 let me = null; try { me = localStorage.getItem(CARDLV_ME_KEY); } catch (e) {}
@@ -17109,10 +17110,15 @@
                     !a.cards || a.cards.some(c => c.name === 'MagicPotion')) continue;
                 const ts = Number(a.ts) || Date.parse(a.attackDatetime) || 0;
                 const snapshotAt = Number(v.at || raidClanData?.at) || 0;
-                if (!(ts > 0) || ts <= snapshotAt) continue; // 舊刀不能覆蓋較新的官方等級
+                if (!(ts > 0)) continue;
                 for (const c of a.cards) {
-                    const level = Number(c.level);
+                    let level = Number(c.level);
                     if (c.name && level > 0 && ts >= (seen.get(c.name) || 0)) {
+                        // 水晶效果在本場固定：保留實際出刀的水晶等級，但較新的官方「原始卡等」不能被舊刀壓低。
+                        if (ts <= snapshotAt) {
+                            const base = Number((v.raw.cards || []).find(x => x.skill_name === c.name)?.level) || 0;
+                            if (base > 0) level = Math.max(level, base + (Number(env.season?.[c.name]) || 0));
+                        }
                         seen.set(c.name, ts);
                         me.lv[c.name] = level;
                     }

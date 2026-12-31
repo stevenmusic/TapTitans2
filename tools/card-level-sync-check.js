@@ -3,7 +3,7 @@
 const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
 const src = fs.readFileSync(require('node:path').join(__dirname, '..', 'index.html'), 'utf8');
 const extract = (a,b) => { const first = src.indexOf(a), last = src.indexOf(b,first+1); assert.ok(first>=0 && last>first, a); return src.slice(first,last); };
-const C = vm.createContext({ console, setInterval(){}, document:{hidden:false,addEventListener(){},getElementById(){return null}}, localStorage:{getItem(){return null}}, RAID_DEFAULT_RELAY_URL:'mock', RAID_ENEMY_INDEX:{}, RAID_LOYALTY_MULT:Array(13).fill(1), raidLogDemoActive:false, raidState:null, raidPreview:false, allCardLevels:null, allCardLevelsAt:0, raidCrystalOv:null, raidCrystalOvApply(){}, raidLogPanelShown(){return false}, ncGet:async()=>null, ncPut(){}, raidAccountInfo(){}, raidPlayerTauOf(){return 1}, serverSessionsSummary:[{startedAt:'raid'}], serverAttackLogCache:[], fetch:null });
+const C = vm.createContext({ console, setInterval(){}, document:{hidden:false,addEventListener(){},getElementById(){return null}}, localStorage:{getItem(){return null}}, RAID_DEFAULT_RELAY_URL:'mock', RAID_ENEMY_INDEX:{}, RAID_LOYALTY_MULT:Array(13).fill(1), raidLogDemoActive:false, raidState:null, raidPreview:false, allCardLevels:null, allCardLevelsAt:0, raidCrystalOv:null, cardUpMem:new Map(), cardUpOddsMem:{}, raidCrystalOvApply(){}, raidLogPanelShown(){return false}, ncGet:async()=>null, ncPut(){}, raidAccountInfo(){}, raidPlayerTauOf(){return 1}, serverSessionsSummary:[{startedAt:'raid'}], serverAttackLogCache:[], fetch:null });
 const code = extract('        let raidClanData = null,','        /* 換了突襲水晶') +
  extract('        function raidLoadClanData(force','        // 最小平方法')+
  extract('        function raidCardLevelsEqual(', '        function raidRecoReuse(')+
@@ -22,6 +22,10 @@ C.fetch=async url=>{calls++;if(fail)throw Error('offline');return {ok:true,json:
  await run('raidLoadClanData()');assert.equal(calls,2,'5-min cache');
  C.serverAttackLogCache=[{playerCode:'P',raidStartedAt:'raid',ts:now-20000,cards:[{name:'A',level:30}]}];
  assert.equal(run("currentCardLevels(raidClanData.byCode.get('P')).A"),32,'new official snapshot beats old attack');
+ run("raidClanData.byCode.get('P').raw.boosted_cards = [{skill_name:'A',boost_level:50}]");
+ C.serverAttackLogCache.push({playerCode:'P',raidStartedAt:'raid',ts:now-15000,cards:[{name:'A',level:45}]});
+ assert.equal(run("currentCardLevels(raidClanData.byCode.get('P')).A"),45,'respect crystal locked in current raid');
+ run("raidClanData.byCode.get('P').raw.boosted_cards = []");
  C.serverAttackLogCache.push({playerCode:'P',raidStartedAt:'raid',ts:now-1000,cards:[{name:'A',level:33},{name:'NewCard',level:1}]});
  assert.equal(run("currentCardLevels(raidClanData.byCode.get('P')).A"),33,'newer attack beats snapshot');
  assert.equal(run("currentCardLevels(raidClanData.byCode.get('P')).NewCard"),1,'newly unlocked card');

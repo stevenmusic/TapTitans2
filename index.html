@@ -8045,6 +8045,8 @@
                         if (old) raidDeckCalAt = 0;
                         raidCsExpBy.delete(k);
                         raidCsExpMem.delete(k);
+                        raidCsExpPending.delete(k);
+                        raidCsExpRetry.delete(k);
                         raidSimExpMissingTried.delete(k);
                         changed = true;
                     }
@@ -8058,7 +8060,7 @@
                 raidSimExpLoading = false;
                 // 伺服器算應打要一點時間：這場還有刀沒拿到應打，攻擊紀錄又開著，就每分鐘再拿一次，直到補齊（不用等下一刀進來才更新）
                 const latest = serverSessionsSummary && serverSessionsSummary[0] && serverSessionsSummary[0].startedAt;
-                const missing = (Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []).some(a => a && !a.placeholder && a.raidStartedAt === latest && a.cards && !(raidSimExpMap.get(raidSimExpKey(a))?.v >= (a.cards.some(c => c.name === 'DecayingAttack') ? 16 : 15)) && Date.now() - (Number(a.ts) || Date.parse(a.attackDatetime || a.ts) || 0) < 3 * 3600 * 1000);
+                const missing = (Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []).some(a => a && !a.placeholder && a.raidStartedAt === latest && a.cards && (() => { const sx = raidSimExpMap.get(raidSimExpKey(a)); return !(sx?.v >= (a.cards.some(c => c.name === 'DecayingAttack') ? 16 : 15)) || raidReplayStale(a, sx) || (sx.v < 22 && a.cards.some(c => c.name === 'Fuse')); })() && Date.now() - (Number(a.ts) || Date.parse(a.attackDatetime || a.ts) || 0) < 3 * 3600 * 1000);
                 clearTimeout(raidSimExpTimer);
                 if (missing && raidLogPanelShown() && document.visibilityState === 'visible') raidSimExpTimer = setTimeout(raidSimExpLoad, 61 * 1000);
             }
@@ -8511,8 +8513,11 @@
             }
             return b === sx.b ? sx : { ...sx, b, h, ha };
         }
+        function raidTotemReplayStale(a, sx) {
+            return !!sx && !(sx.v >= 23) && a.cards?.some(c => c.name === 'TotemFairySkill');
+        }
         function raidReplayStale(a, sx) {
-            if (sx && sx.v < 23 && a.cards?.some(c => c.name === "TotemFairySkill")) return true;
+            if (raidTotemReplayStale(a, sx)) return true;
             if (raidTargetMismatch(a, sx)) return true;
             if (raidFuseStale(a, sx)) return true;
             if (!sx || sx.v >= 20 || !a.parts?.length || raidAttackTargets(a, sx).length < 2) return false;
@@ -8532,16 +8537,29 @@
             const parts = raidAttackTargets(a, sx);
             return parts.length !== sx.tg?.length || parts.some((l,i) => l !== sx.tg[i]);
         }
-        const raidCsExpMem = new Map(), raidCsExpBy = new Map(); let raidCsExpBusy = false, raidCsExpRedraw = null;
+        const raidCsExpMem = new Map(), raidCsExpBy = new Map(), raidCsExpPending = new Map(), raidCsExpRetry = new Map();
+        let raidCsExpBusy = false, raidCsExpRedraw = null, raidCsExpRetryTimer = null;
+        function raidCsExpRetryRender() {
+            if (!raidCsExpRetryTimer && raidLogPanelShown()) raidCsExpRetryTimer = setTimeout(() => {
+                raidCsExpRetryTimer = null;
+                if (raidLogPanelShown() && !document.hidden) raidLogScheduleRender();
+            }, 5000);
+        }
         function raidCsExp(a, sx, restorePast = false) {
             const k = raidSimExpKey(a);
-            if (raidCsExpMem.has(k)) return raidCsExpMem.get(k);
+            const cached = raidCsExpMem.get(k);
+            if (cached > 0) return cached;
+            if (raidCsExpPending.has(k)) return null;
+            if (Date.now() < (raidCsExpRetry.get(k) || 0)) return null;
+            const token = {}; raidCsExpPending.set(k, token);
             raidCsExpMem.set(k, null);
             (async () => {
                 while (raidCsExpBusy) await new Promise(r => setTimeout(r, 200));
+                if (raidCsExpPending.get(k) !== token) return;
                 raidCsExpBusy = true;
                 try {
                     const P = await raidSimLoad(), env0 = await raidSimEnv();
+                    if (!raidClanData) await raidLoadClanData();
                     if (!bossHpSnapshot || !bossHpSnapshot.raid) { raidCsExpMem.delete(k); return; }   // 場次加成、門票還沒載好：先不算（不然少算爆裂傷害加成），下次重畫再算
                     const v = raidClanData && raidClanData.byCode.get(a.playerCode); if (!v || !sx.b) { raidCsExpMem.delete(k); return; }
                     const LOCS = ['Head', 'ChestUpper', 'ArmUpperLeft', 'ArmUpperRight', 'HandLeft', 'HandRight', 'LegUpperLeft', 'LegUpperRight'];
@@ -8560,12 +8578,23 @@
                     // 盤面是這刀打完的狀態（打破的盔甲已經變肉體）：用這刀自己記錄的部位層別修正（追風 左肩盔甲被打破，被當成打肉體，防空高砲沒算到）
                     (a.parts || []).forEach(pp => { if (pp && board[pp.part] && pp.layer === 'armor' && board[pp.part].layer === 'body') board[pp.part] = { layer: 'armor', cursed: false }; });
                     const tgs = raidAttackTargets(a, sx);
-                    const Pe = { ...P, k: raidCardKBase || P.k, deckK: {}, tapK: 1, bg: true }, opt = { ...raidSimBase(env, me, a.cards.map(c => c.name)), targets: tgs, replayParts: a.parts, seed: 0.999 };   // 跟推薦、牌組頁的精算同一組種子（1000～1099）、100 次   // 背景作業：交給 Worker（每分鐘前 30 秒、算 35ms 休息 35ms）
+                    const Pe = { ...P, k: raidCardKBase || P.k, deckK: {}, tapK: 1, fg: true, lowPri: true, bg: false }, opt = { ...raidSimBase(env, me, a.cards.map(c => c.name)), targets: tgs, replayParts: a.parts, seed: 0.999 };   // 100 次、同一組種子；單刀重播讓推薦優先，但不停在背景節流或操作暫停
                     const rr = await raidSimParallel(Pe, [{ kind: 'e', opt, runs: RAID_SIM_FINAL_RUNS }]); const r = rr && rr[0]; if (!r) { raidCsExpMem.delete(k); return; }   // Worker 不能用：這次跳過，不在主畫面算   // 存原始應打（不含牌組滾動校正），顯示時再乘
+                    if (raidCsExpPending.get(k) !== token) return; // 伺服器新版抵達時，舊工作不可覆蓋
                     raidCsExpMem.set(k, r.total > 0 ? r.total : null);
                     if (r.total > 0) raidCsExpBy.set(k, { t: Math.round(r.tap), b: Object.fromEntries(Object.entries(r.by || {}).filter(([, x]) => x > 0).map(([c, x]) => [c, Math.round(x)])) });
                     if (r.total > 0 && typeof renderRaidLogQueryResult === 'function' && raidLogPanelShown() && !raidCsExpRedraw) raidCsExpRedraw = setTimeout(() => { raidCsExpRedraw = null; try { if (raidLogPanelShown()) raidLogScheduleRender(); } catch (e) {} }, 1500);
-                } catch (e) { if (!raidCsExp.warned) { raidCsExp.warned = 1; console.error('raidCsExp', e && e.stack || e); } } finally { raidCsExpBusy = false; }
+                } catch (e) { if (!raidCsExp.warned) { raidCsExp.warned = 1; console.error('raidCsExp', e && e.stack || e); } } finally {
+                    if (raidCsExpPending.get(k) === token) {
+                        raidCsExpPending.delete(k);
+                        if (!(raidCsExpMem.get(k) > 0)) {
+                            raidCsExpMem.delete(k);
+                            raidCsExpRetry.set(k, Date.now() + 4500);
+                            raidCsExpRetryRender();
+                        } else raidCsExpRetry.delete(k);
+                    }
+                    raidCsExpBusy = false;
+                }
             })();
             return null;
         }
@@ -8638,13 +8667,14 @@
                     const needsUpdate = sx && (sx !== saved || raidReplayStale(a, sx) || (sx.v < 15 && latest && sessionBuffFor(latest) === 'afflictionDuration')
                         || (sx.v < 22 && a.cards?.some(c => c.name === 'Fuse'))
                         || (sx.v < 16 && a.cards?.some(c => c.name === 'DecayingAttack')));
-                    const restorePast = sx !== saved && !!serverSessionsSummary?.some(s => s.startedAt === a.raidStartedAt && s.buffType);
+                    const restorePast = (sx !== saved || raidTotemReplayStale(a, sx)) && !!serverSessionsSummary?.some(s => s.startedAt === a.raidStartedAt && s.buffType);
                     if ((armMis || needsUpdate) && sx.b && raidAttackTargets(a, sx).length && latest && (a.raidStartedAt === latest.startedAt || restorePast)) { const w = raidCsExp(a, sx, restorePast); a.simExp = w ? raidExpAdjusted(a, w) : null; }
-                    else if (raidTargetMismatch(a, sx)) { a.simExp = null; }
+                    else if (raidTargetMismatch(a, sx) || raidTotemReplayStale(a, sx)) { a.simExp = null; }
                     else if (sx && sx.v >= 3 && sx.by && sx.exp) {   // 伺服器新版（v3）：模擬器跟網頁同一版，帶每張卡的傷害——直接套網頁最新的校正，跟推薦同一套算法，不用再背景重算
                         const k = raidSimExpKey(a); raidCsExpBy.set(k, { t: sx.t || 0, b: sx.by });
                         a.simExp = raidExpAdjusted(a, sx.exp);
                     } else { const w = sx && sx.exp && sx.b ? raidCsExp(a, sx) : null; a.simExp = sx && sx.exp ? (w ? raidExpAdjusted(a, w) : csAtk ? null : raidSimExpFix(a, sx)) : null; } a.simTg = sx ? sx.tg : null; a.simB = sx ? sx.b : null; a.simU = sx ? sx.u : null; a.simHA = sx ? sx.ha : null; a.simC = sx ? sx.c : null; a.simH = sx ? sx.h : null; a.simMs = sx ? sx.ms : null;
+                    a.simExpPending = !a.placeholder && !(a.simExp > 0) && !!a.cards?.some(c => c.name === 'TotemFairySkill');
                     if (a.simExp) { simAct += a.totalDamage; simExp += a.simExp; simN++; }
                     const base = a.simExp || baseDmg;
                     a.expectedRatio = base > 0 ? a.totalDamage / base : null;
@@ -18542,7 +18572,7 @@
                         // 傷害 %：實際 ÷ 應打（這一刀用的牌組、出刀前的部位狀態、他的等級模擬的平均）；應打和高低範圍展開才看
                         const r = a.totalDamage / a.simExp;
                         return `<div style="justify-self:end; text-align:center; background:#fbf2e2; border-radius:6px; padding:1px clamp(3px, 1cqw, 6px); line-height:1.2; white-space:nowrap; font-size:clamp(12px, 3.3cqw, 13.5px); font-weight:700; color:${r < 0.8 ? '#c0392b' : r >= 1.2 ? '#2e7d32' : '#5a4a3a'};">${(() => { const d = Math.round((r - 1) * 100); return d > 0 ? '+' + d + '%' : d < 0 ? '−' + (-d) + '%' : '±0%'; })()}</div>`;
-                    })() : ''}
+                    })() : a.simExpPending ? '<div style="justify-self:end;font-size:11px;color:#8a7a6a;white-space:nowrap;">待補算</div>' : ''}
                 </div></div>
             `;
 

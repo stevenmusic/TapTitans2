@@ -1,0 +1,40 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
+const root=path.resolve(process.argv[2]||path.join(__dirname,'..'));
+const html=fs.readFileSync(root+'/index.html','utf8');
+const cut=(a,b)=>html.slice(html.indexOf(a),html.indexOf(b,html.indexOf(a)));
+const state={raidTargetMismatch:()=>false,raidFuseStale:()=>false,raidAttackTargets:()=>['Head']};
+vm.createContext(state);
+vm.runInContext(cut('        function raidTotemReplayStale','        // v21：核融'),state);
+const totem={cards:[{name:'TotemFairySkill'}]},other={cards:[{name:'MoonBeam'}]};
+assert.equal(state.raidReplayStale(totem,{v:22}),true);
+assert.equal(state.raidReplayStale(totem,{v:23}),false);
+assert.equal(state.raidReplayStale(other,{v:22}),false);
+assert.match(html,/raidReplayStale\(a, sx\).*a.cards.some\(c => c.name === 'Fuse'\)/);
+assert.match(html,/a.simExpPending = !a.placeholder && !\(a.simExp > 0\)/);
+assert.match(html,/a.simExpPending \? '<div[^']*待補算/);
+const sim=path.join(__dirname,'../raid-relay/simexp.js');
+if(fs.existsSync(sim)){
+ const s=fs.readFileSync(sim,'utf8');
+ vm.runInContext(s.slice(s.indexOf('const SIM_VER'),s.indexOf('const yieldLoop')),state);
+ assert.equal(state.simFresh({v:22},totem),false);
+ assert.equal(state.simFresh({v:22},other),true);
+ assert.equal(state.simFresh({v:23},totem),true);
+}
+let attempts=0;
+Object.assign(state,{console:{error(){}},setTimeout,raidLogPanelShown:()=>false,document:{hidden:false},raidSimExpKey:()=> 'key',raidSimLoad:async()=>({}),raidSimEnv:async()=>({}),bossHpSnapshot:{raid:{}},raidClanData:{byCode:new Map([['p',{}]])},serverSessionsSummary:[{startedAt:'s'}],raidSimEnvForAttack:async()=>({}),raidSimPlayer:()=>({lv:{}}),raidDecayHistory:()=>null,raidMissOfAttack:()=>null,raidCardKBase:null,raidSimBase:()=>({}),RAID_SIM_FINAL_RUNS:100,raidSimParallel:async(P,j)=>{assert.equal(P.bg,false);assert.equal(P.lowPri,true);assert.equal(j[0].runs,100);if(++attempts===1)throw Error('worker dead');return [{total:100,tap:10,by:{MoonBeam:90}}]}});
+vm.runInContext(cut('        const raidCsExpMem =','        function buildRaidLogRanking'),state);
+(async()=>{
+ const a={playerCode:'p',raidStartedAt:'s',cards:totem.cards},sx={b:'BBBBBBBB'};
+ assert.equal(state.raidCsExp(a,sx),null);
+ await new Promise(r=>setTimeout(r,30));
+ assert.equal(vm.runInContext("raidCsExpMem.has('key')",state),false);
+ assert.equal(vm.runInContext("raidCsExpPending.has('key')",state),false);
+ assert.equal(state.raidCsExp(a,sx),null);assert.equal(attempts,1);
+ vm.runInContext('raidCsExpRetry.clear()',state);
+ assert.equal(state.raidCsExp(a,sx),null);
+ await new Promise(r=>setTimeout(r,30));
+ assert.equal(state.raidCsExp(a,sx),100);
+ assert.equal(attempts,2);
+ console.log('PASS: Totem v22→23 selective migration, retry, pending badge, 100 runs');
+})().catch(e=>{console.error(e);process.exitCode=1});

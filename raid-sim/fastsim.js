@@ -62,7 +62,7 @@ const FastSim = (() => {
       if (buff.supportEffect) for (let i = 0; i < parts.length; i++) parts[i] *= 1 + buff.supportEffect;
       if (wk) parts.push(1.439 * a('Weaken'));
       if (rn > 0) parts.push(3.421 * a('RuneAttack') * rn);
-      if (totemHere && P.totemExtra) { const ta = a('TotemFairySkill'); parts.push((((P.totemC0 != null ? P.totemC0 : 0.55) + (P.totemC1 != null ? P.totemC1 : 0.25) * ta) * (1 + ta) * (P.totemAddC || 1) + ta) * totemLuck - ta); }
+      if (totemHere && P.totemExtra) { const ta = a('TotemFairySkill'); parts.push(((((P.totemC0 != null ? P.totemC0 : 0.55) + (P.totemC1 != null ? P.totemC1 : 0.25) * ta) * (1 + ta) * (P.totemAddC || 1) + ta) * totemLuck - ta) * (1 + (buff.supportEffect || 0))); }
       let m = 1 + parts.reduce((x, y) => x + y, 0);
       if (kind === BURST && buff.burstDamage) m *= 1 + buff.burstDamage;
       if (kind === AFF && buff.affDamage) m *= 1 + buff.affDamage;

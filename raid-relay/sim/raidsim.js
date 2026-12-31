@@ -33,6 +33,7 @@ function simAttack(opt, P = P0, batch) {
       total += result.by[id];
     }
     result.total = total;
+    normalizeParts(result);
     return result;
   };
   const result = simRawAttack(opt, { ...P, k: cal.k, tapK: 1, deckK: null }, batch);
@@ -179,7 +180,7 @@ function simRawAttack(opt, P, batch) {
     if (has.has('RuneAttack')) { const n = liveCount(loc, 'RuneAttack', t) - (self === 'RuneAttack' && !P.runeSelf ? 1 : 0); if (n > 0) addB(3.421 * A('RuneAttack', effLv('RuneAttack', t, loc)) * n); }
     const totemA = totemHere ? A('TotemFairySkill', effLv('TotemFairySkill', t, loc)) : 0;
     const totemX = totemHere && P.totemExtra && P.totemMode !== 'add' ? 1.55 + 0.25 * totemA : 1;
-    if (totemHere && P.totemExtra && P.totemMode === 'add') parts.push((((P.totemC0 != null ? P.totemC0 : 0.55) + (P.totemC1 != null ? P.totemC1 : 0.25) * totemA) * (1 + totemA) * (P.totemAddC || 1) + totemA) * totemLuck - totemA);   // 精靈隨機出現：這一刀的圖騰效果×(精靈數／平均)
+    if (totemHere && P.totemExtra && P.totemMode === 'add') parts.push(((((P.totemC0 != null ? P.totemC0 : 0.55) + (P.totemC1 != null ? P.totemC1 : 0.25) * totemA) * (1 + totemA) * (P.totemAddC || 1) + totemA) * totemLuck - totemA) * (1 + (buff.supportEffect || 0)));   // 精靈隨機出現：這一刀的圖騰效果×(精靈數／平均)
     let m = totemX * (P.additive ? 1 + parts.reduce((a, b) => a + b, 0) : parts.reduce((a, b) => a * (1 + b), 1)) * boost;
     // 場次加成
     if (kind === 'burst' && buff.burstDamage) m *= 1 + buff.burstDamage;
@@ -211,7 +212,7 @@ function simRawAttack(opt, P, batch) {
   // 傷害打到部位上：扣這個部位剩的血；盔甲打完變肉體、肉體打完變骨架（倍率、部位數重算）。回傳實際算進去的傷害（骨架、打不到的部分是 0）
   // opt.trackPart：記每個部位扣了多少血（out.pd，推薦沿用舊結果用：扣的血比剩血少，剩血多少都不影響結果）；不影響任何結果
   const pd = opt.trackPart ? {} : null;
-  const hit = (loc, d) => {
+  const rawHit = (loc, d) => {
     if (!hpL || !hpL[loc] || !(d > 0)) return board[loc] && board[loc].layer === 'skeleton' && hpL ? 0 : d;
     const h = hpL[loc], b = board[loc];
     if (b.layer === 'skeleton') return 0;
@@ -229,6 +230,14 @@ function simRawAttack(opt, P, batch) {
     if (fixed) { fixed.tap = {}; fixed.burst = {}; fixed.aff = {}; }
     return got;
   };
+  // 精算專用：真正造成的傷害（非快取用的預扣 pd），各卡共用校正各自加權。
+  const dealt = opt.trackDamage ? {} : null, cal = opt.logCal;
+  const hit = dealt ? (loc, d, id) => {
+    const got = rawHit(loc, d);
+    const weight = cal ? (id ? cal.card[id] || 1 : cal.tap) : 1;
+    dealt[loc] = (dealt[loc] || 0) + got * weight;
+    return got;
+  } : rawHit;
   let burstChanceMult = (has.has('BurstBoost') ? 1.3 : 1) * (has.has('ExecutionersAxe') ? 1.1 : 1) * (1 + (buff.burstChance || 0));
   // 苦痛觸發機率加成：變質氣體 ×1.3、靈魂之火 ×1.1 同時帶時只取最高（P.affChanceMax；攻擊紀錄：兩張都帶時毀了雨、電擊都比只帶變質氣體少約 9%＝1.3÷1.43）
   let affChanceMult = (P.affChanceMax ? Math.max(has.has('MentalFocus') ? 1.3 : 1, has.has('InnerTruth') ? 1.1 : 1) : (has.has('MentalFocus') ? 1.3 : 1) * (has.has('InnerTruth') ? 1.1 : 1)) * (1 + (buff.affChance || 0));
@@ -273,7 +282,7 @@ function simRawAttack(opt, P, batch) {
     }
     stacks[loc][id] = arr;
     if (id === 'PowerBubble' && arr.length >= 5) { // 爆開
-      out.by.PowerBubble += hit(loc, 26 * P.aff * A(id, effLv(id, t, loc)) * opt.tau * mult('aff', loc, t));
+      out.by.PowerBubble += hit(loc, 26 * P.aff * A(id, effLv(id, t, loc)) * opt.tau * mult('aff', loc, t), id);
       stacks[loc][id] = [];
     }
   };
@@ -296,7 +305,7 @@ function simRawAttack(opt, P, batch) {
       return m;
   };
   // 同一打法的整批種子共用固定傷害表。每次仍依點擊、牌序抽取亂數並依原順序累加。
-  if (!opt.replayParts && batch && staticTap && !affDeck.length && !hasAstral && !has.has('TotemFairySkill') &&
+  if (!opt.trackDamage && !opt.replayParts && batch && staticTap && !affDeck.length && !hasAstral && !has.has('TotemFairySkill') &&
       burstDeck.every(b => ['MoonBeam','SkullBash','RazorWind','LimbBurst','Fragmentize','BarbedMorningstar','MirrorForce','Haymaker','CelestialStatic'].includes(b.id))) {
     const taps = targets.map(l => staticTap[l]);
     let tap = 0;
@@ -335,7 +344,7 @@ function simRawAttack(opt, P, batch) {
     const t = i * dt;
     const layer = layerOf(loc);
     if (hpL && board[loc] && board[loc].layer === 'skeleton') return;   // 打到骨架：沒傷害、也不會觸發卡片
-    out.tap += staticTap ? staticTap[loc] : hit(loc, opt.tau * mult('tap', loc, t) * (P.tapK || 1));   // tapK：網頁用攻擊紀錄滾動校正的點擊傷害係數
+    out.tap += staticTap ? (dealt ? hit(loc, staticTap[loc]) : staticTap[loc]) : hit(loc, opt.tau * mult('tap', loc, t) * (P.tapK || 1));   // tapK：網頁用攻擊紀錄滾動校正的點擊傷害係數
     tapCount++;
     if (!bonus) { if (hasAstral) hitHistory.push(loc); if (hasChain) hitSet.add(loc); }
     const chMul = bonus ? 0.5 : 1;
@@ -363,11 +372,11 @@ function simRawAttack(opt, P, batch) {
       if (id === 'ChainLightning') { const n = Math.min(6, hitSet.size || 1); m = Math.pow(1.027, n - 1); }
       if (id === 'Purify') { let n = 0; for (const c in stacks[loc]) { n += liveCount(loc, c, t); stacks[loc][c] = []; } m = 1 + n; }
       const d0 = P.burst * (P.k[id] || 1) * A(id, lv) * opt.tau * m * mult('burst', loc, t, id);
-      if (!(id === 'FlakShot' && P.flakRedirect && layer === 'armor')) out.by[id] += hit(loc, d0);
+      if (!(id === 'FlakShot' && P.flakRedirect && layer === 'armor')) out.by[id] += hit(loc, d0, id);
       // 防空高砲：打到盔甲時再彈射一次（×1）到隨機部位
       // 防空高砲：打到盔甲時再彈射一次（×1），只會彈到肉體部位；盤面沒有肉體就沒有彈射
       // （攻擊紀錄 230 刀：單打一個盔甲部位時，彈射到肉體 39B、到盔甲 0；0 肉體的刀原本實際÷應打 0.77）
-      if (id === 'FlakShot' && layer === 'armor' && P.flakRicochet !== false) { const o = LOCS.filter(x => board[x] && board[x].layer === 'body'); if (o.length) { const rl = o[Math.floor(R() * o.length)]; out.by[id] += hit(rl, P.burst * (P.k[id] || 1) * A(id, lv) * opt.tau * mult('burst', rl, t, id)); } }
+      if (id === 'FlakShot' && layer === 'armor' && P.flakRicochet !== false) { const o = LOCS.filter(x => board[x] && board[x].layer === 'body'); if (o.length) { const rl = o[Math.floor(R() * o.length)]; out.by[id] += hit(rl, P.burst * (P.k[id] || 1) * A(id, lv) * opt.tau * mult('burst', rl, t, id), id); } }
       if (id === 'Weaken') weakenEnd[loc] = t + P.weakenDur;
     }
     // 苦痛：加層
@@ -413,7 +422,7 @@ function simRawAttack(opt, P, batch) {
       if (!x || x.end > t + 1e-9) continue;
       bombs.length = 0;
       const other = P.fuseStack ? Object.keys(stacks[l]).filter(c => c !== 'Fuse').reduce((n, c) => n + liveCount(l, c, t), 0) : 0;
-      out.by.Fuse += hit(l, P.aff * (P.k.Fuse || 1) * A('Fuse', effLv('Fuse', t, l)) * opt.tau * (1 + 0.5 * (x.end - x.start) * (1 + (P.fuseDurX ?? 1) * (buff.affDuration || 0))) * (1 + (P.fuseStack || 0) * other) * mult('aff', l, t, 'Fuse') * fuseEven);
+      out.by.Fuse += hit(l, P.aff * (P.k.Fuse || 1) * A('Fuse', effLv('Fuse', t, l)) * opt.tau * (1 + 0.5 * (x.end - x.start) * (1 + (P.fuseDurX ?? 1) * (buff.affDuration || 0))) * (1 + (P.fuseStack || 0) * other) * mult('aff', l, t, 'Fuse') * fuseEven, 'Fuse');
     }
     const target = pickReplay ? pickReplay(i) : targets[i % targets.length];
     if (!target) break;
@@ -443,7 +452,8 @@ function simRawAttack(opt, P, batch) {
         if (e.id === 'Shadow') m = Math.pow(1.2, n);
         if (e.id === 'PlagueAttack') m = 1 + 0.1467 * Math.min(P.plagueCap || 6, P.plagueOpen ? Math.max(affected, openN) : affected);
         const dmg = e.id === 'Disease' ? n * (1 + 0.13 * (t - (diseaseSince[e.loc] ?? t))) : n;
-        out.by[e.id] += e.strength * dmg * m * dt * e.factor;
+        const damage = e.strength * dmg * m * dt * e.factor;
+        out.by[e.id] += dealt ? hit(e.loc, damage, e.id) : damage;
       }
       continue;
     }
@@ -469,7 +479,7 @@ function simRawAttack(opt, P, batch) {
         let dmg = 0;
         if (id === 'Disease') dmg = liveN * (1 + 0.13 * (t - (diseaseSince[l] != null ? diseaseSince[l] : t))); else dmg = liveN;
         if (hpL && board[l] && board[l].layer === 'skeleton') continue;   // 變骨架的部位：苦痛沒傷害
-        out.by[id] += hit(l, strength * dmg * m * dt * mult('aff', l, t, id));
+        out.by[id] += hit(l, strength * dmg * m * dt * mult('aff', l, t, id), id);
       }
     }
   }
@@ -496,7 +506,13 @@ function simRawAttack(opt, P, batch) {
     const f = deckKf(P.deckK[opt.deck.map(d => d[0]).slice().sort().join('+')], targets.length);
     if (f !== 1) { out.tap *= f; out.total *= f; for (const id in out.by) out.by[id] *= f; }
   }
+  if (dealt) { out.partDamage = dealt; normalizeParts(out); }
   return out;
+}
+function normalizeParts(out) {
+  const p = out.partDamage; if (!p) return;
+  const sum = Object.values(p).reduce((a,b) => a+b,0);
+  if (sum > 0) for (const l in p) p[l] *= out.total / sum;
 }
 function deckKf(v, n) {   // 網頁 index.html 的 raidDeckKf 一模一樣
   if (Array.isArray(v)) return v[0] * Math.exp(v[1] * (Math.log(Math.max(1, Math.min(8, n || 1))) - v[2]));
@@ -511,5 +527,75 @@ function simMean(opt, runs = 30, P) {
   }
   return acc;
 }
-const RaidSimApi = { simAttack, simMean, deckKf, A, get SK() { return SK; }, P0, LOCS, init(skills) { SK = skills; } };
+// Undefined/null means unknown cap, but zero is a real exhausted part.
+function capLimit(v) { return Number.isFinite(v) ? Math.max(0,v) : Infinity; }
+// A tapped part is not always the only damage recipient. Limit to reachable HP,
+// not just clicked HP. Keep the provided target cap unchanged on the plan.
+function attackCap(base, targets, cap, P = P0) {
+  const limit = capLimit(cap), hp = base.hpLimits;
+  if (!hp || !targets?.length || !targets.every(l => Number.isFinite(hp[l]))) return limit;
+  const active = l => ['armor','body'].includes(base.board?.[l]?.layer);
+  const tapped = new Set(targets.filter(active));
+  const selected = [...tapped].reduce((t,l)=>t+Math.max(0,hp[l]),0);
+  const clicked = Math.min(limit,selected);
+  if (!(clicked>0)) return 0;
+  const ids = new Set((base.deck||[]).map(d=>d[0]));
+  const wide = ids.has('Swarm') || (ids.has('PlagueAttack') && P.plagueSpread) || (ids.has('CosmicBarb') && P.cbAffected);
+  const ricochet = ids.has('FlakShot') && P.flakRicochet!==false && [...tapped].some(l=>base.board[l].layer==='armor');
+  let extra=0; for(const l of LOCS) if(!tapped.has(l) && active(l) && (wide || (ricochet && base.board[l].layer==='body'))) {
+    if(!Number.isFinite(hp[l])) return Infinity;
+    extra += Math.max(0,hp[l]);
+  }
+  return clicked+extra;
+}
+// Cap each sample, rather than capping the sample average. Keep raw damage for
+// comparison and the effective part distribution for sequential depletion.
+function limitSample(o, cap, hp) {
+  const c=capLimit(cap), entries=Object.entries(o.partDamage||{}).filter(([,d])=>d>0 && Number.isFinite(d));
+  if(!entries.length) return { total:Math.min(o.total,c), parts:{} };
+  const parts={}; let sum=0, clipped=false;
+  for(const [l,d] of entries) { const v=Math.min(d,capLimit(hp?.[l])); parts[l]=v; sum+=v; if(v<d)clipped=true; }
+  const total=clipped?Math.min(o.total,c,sum):Math.min(o.total,c), scale=sum>0?total/sum:0;
+  for(const l in parts) parts[l]*=scale;
+  return {total,parts};
+}
+// Formal expected damage: identical seed sequence and stopping rule in UI and Worker.
+const FINAL_RUNS = 100, FINAL_MAX_RUNS = 400, FINAL_REL_SE = 0.005;
+function finalBatch(n = FINAL_RUNS, cap, hp) {
+  const totals = [], by = {}, partDamage = {}; let tap = 0, mean = 0, m2 = 0, cappedAvg = 0;
+  const min = n, max = n === FINAL_RUNS ? FINAL_MAX_RUNS : n;
+  return {
+    seed: () => 1000 + totals.length,
+    add(o) {
+      totals.push(o.total); tap += o.tap;
+      for (const id in o.by) by[id] = (by[id] || 0) + o.by[id];
+      const limited = limitSample(o,cap,hp); cappedAvg += (limited.total-cappedAvg)/totals.length;
+      for (const l in limited.parts) partDamage[l] = (partDamage[l] || 0) + limited.parts[l];
+      const d = o.total - mean; mean += d / totals.length; m2 += d * (o.total - mean);
+    },
+    done() {
+      const k = totals.length;
+      return k >= max || (k >= min && k % 100 === 0 &&
+        Math.sqrt(Math.max(0, m2) / (k - 1) / k) <= Math.abs(mean) * FINAL_REL_SE);
+    },
+    result() {
+      const n = totals.length, sorted = totals.slice().sort((a,b) => a-b);
+      return { raw: mean, cappedAvg, capApplied: cap != null, effectiveCap: Number.isFinite(cap) ? capLimit(cap) : null, q25: sorted[Math.floor(n * .25)], q75: sorted[Math.floor(n * .75)],
+        samples: n, partDamage: Object.fromEntries(Object.entries(partDamage).map(([l,v]) => [l,v/n])), se: Math.sqrt(Math.max(0, m2) / Math.max(1, n-1) / n),
+        breakdown: { tap: tap / n, by: Object.fromEntries(Object.entries(by).map(([id,v]) => [id,v/n])) } };
+    }
+  };
+}
+function finalEstimate(o, stats, Q = [0.96, 1.04]) {
+  const c = stats.capApplied ? capLimit(stats.effectiveCap) : capLimit(o.cap), avg = Math.min(stats.cappedAvg ?? stats.raw, c);
+  return { ...o, ...stats, avg, lo: Math.min(avg * Q[0], c), hi: Math.min(avg * Q[1], c), final: true };
+}
+function simFinal(opt, P, n = FINAL_RUNS, cap) {
+  const c = cap == null && !opt.hpLimits ? undefined : attackCap(opt,opt.targets,cap,P);
+  if (opt.hpLimits) opt = {...opt,trackDamage:true};
+  const b = finalBatch(n,c,opt.hpLimits), batch = {};
+  do { const seed = b.seed(); b.add(batch.run ? batch.run(seed) : simAttack({ ...opt, seed }, P, batch)); } while (!b.done());
+  return b.result();
+}
+const RaidSimApi = { simAttack, simMean, simFinal, finalBatch, finalEstimate, capLimit, attackCap, limitSample, FINAL_RUNS, deckKf, A, get SK() { return SK; }, P0, LOCS, init(skills) { SK = skills; } };
 if (typeof module !== 'undefined' && module.exports) module.exports = RaidSimApi; else (typeof window !== 'undefined' ? window : self).RaidSim = RaidSimApi;   // 網頁或 Web Worker 都能用

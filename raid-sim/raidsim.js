@@ -527,17 +527,50 @@ function simMean(opt, runs = 30, P) {
   }
   return acc;
 }
+// Undefined/null means unknown cap, but zero is a real exhausted part.
+function capLimit(v) { return Number.isFinite(v) ? Math.max(0,v) : Infinity; }
+// A tapped part is not always the only damage recipient. Limit to reachable HP,
+// not just clicked HP. Keep the provided target cap unchanged on the plan.
+function attackCap(base, targets, cap, P = P0) {
+  const limit = capLimit(cap), hp = base.hpLimits;
+  if (!hp || !targets?.length || !targets.every(l => Number.isFinite(hp[l]))) return limit;
+  const active = l => ['armor','body'].includes(base.board?.[l]?.layer);
+  const tapped = new Set(targets.filter(active));
+  const selected = [...tapped].reduce((t,l)=>t+Math.max(0,hp[l]),0);
+  const clicked = Math.min(limit,selected);
+  if (!(clicked>0)) return 0;
+  const ids = new Set((base.deck||[]).map(d=>d[0]));
+  const wide = ids.has('Swarm') || (ids.has('PlagueAttack') && P.plagueSpread) || (ids.has('CosmicBarb') && P.cbAffected);
+  const ricochet = ids.has('FlakShot') && P.flakRicochet!==false && [...tapped].some(l=>base.board[l].layer==='armor');
+  let extra=0; for(const l of LOCS) if(!tapped.has(l) && active(l) && (wide || (ricochet && base.board[l].layer==='body'))) {
+    if(!Number.isFinite(hp[l])) return Infinity;
+    extra += Math.max(0,hp[l]);
+  }
+  return clicked+extra;
+}
+// Cap each sample, rather than capping the sample average. Keep raw damage for
+// comparison and the effective part distribution for sequential depletion.
+function limitSample(o, cap, hp) {
+  const c=capLimit(cap), entries=Object.entries(o.partDamage||{}).filter(([,d])=>d>0 && Number.isFinite(d));
+  if(!entries.length) return { total:Math.min(o.total,c), parts:{} };
+  const parts={}; let sum=0, clipped=false;
+  for(const [l,d] of entries) { const v=Math.min(d,capLimit(hp?.[l])); parts[l]=v; sum+=v; if(v<d)clipped=true; }
+  const total=clipped?Math.min(o.total,c,sum):Math.min(o.total,c), scale=sum>0?total/sum:0;
+  for(const l in parts) parts[l]*=scale;
+  return {total,parts};
+}
 // Formal expected damage: identical seed sequence and stopping rule in UI and Worker.
 const FINAL_RUNS = 100, FINAL_MAX_RUNS = 400, FINAL_REL_SE = 0.005;
-function finalBatch(n = FINAL_RUNS) {
-  const totals = [], by = {}, partDamage = {}; let tap = 0, mean = 0, m2 = 0;
+function finalBatch(n = FINAL_RUNS, cap, hp) {
+  const totals = [], by = {}, partDamage = {}; let tap = 0, mean = 0, m2 = 0, cappedAvg = 0;
   const min = n, max = n === FINAL_RUNS ? FINAL_MAX_RUNS : n;
   return {
     seed: () => 1000 + totals.length,
     add(o) {
       totals.push(o.total); tap += o.tap;
       for (const id in o.by) by[id] = (by[id] || 0) + o.by[id];
-      for (const l in o.partDamage || {}) partDamage[l] = (partDamage[l] || 0) + o.partDamage[l];
+      const limited = limitSample(o,cap,hp); cappedAvg += (limited.total-cappedAvg)/totals.length;
+      for (const l in limited.parts) partDamage[l] = (partDamage[l] || 0) + limited.parts[l];
       const d = o.total - mean; mean += d / totals.length; m2 += d * (o.total - mean);
     },
     done() {
@@ -547,20 +580,22 @@ function finalBatch(n = FINAL_RUNS) {
     },
     result() {
       const n = totals.length, sorted = totals.slice().sort((a,b) => a-b);
-      return { raw: mean, q25: sorted[Math.floor(n * .25)], q75: sorted[Math.floor(n * .75)],
+      return { raw: mean, cappedAvg, capApplied: cap != null, effectiveCap: Number.isFinite(cap) ? capLimit(cap) : null, q25: sorted[Math.floor(n * .25)], q75: sorted[Math.floor(n * .75)],
         samples: n, partDamage: Object.fromEntries(Object.entries(partDamage).map(([l,v]) => [l,v/n])), se: Math.sqrt(Math.max(0, m2) / Math.max(1, n-1) / n),
         breakdown: { tap: tap / n, by: Object.fromEntries(Object.entries(by).map(([id,v]) => [id,v/n])) } };
     }
   };
 }
 function finalEstimate(o, stats, Q = [0.96, 1.04]) {
-  const c = o.cap > 0 ? o.cap : Infinity, avg = Math.min(stats.raw, c);
+  const c = stats.capApplied ? capLimit(stats.effectiveCap) : capLimit(o.cap), avg = Math.min(stats.cappedAvg ?? stats.raw, c);
   return { ...o, ...stats, avg, lo: Math.min(avg * Q[0], c), hi: Math.min(avg * Q[1], c), final: true };
 }
-function simFinal(opt, P, n = FINAL_RUNS) {
-  const b = finalBatch(n), batch = {};
+function simFinal(opt, P, n = FINAL_RUNS, cap) {
+  const c = cap == null && !opt.hpLimits ? undefined : attackCap(opt,opt.targets,cap,P);
+  if (opt.hpLimits) opt = {...opt,trackDamage:true};
+  const b = finalBatch(n,c,opt.hpLimits), batch = {};
   do { const seed = b.seed(); b.add(batch.run ? batch.run(seed) : simAttack({ ...opt, seed }, P, batch)); } while (!b.done());
   return b.result();
 }
-const RaidSimApi = { simAttack, simMean, simFinal, finalBatch, finalEstimate, FINAL_RUNS, deckKf, A, get SK() { return SK; }, P0, LOCS, init(skills) { SK = skills; } };
+const RaidSimApi = { simAttack, simMean, simFinal, finalBatch, finalEstimate, capLimit, attackCap, limitSample, FINAL_RUNS, deckKf, A, get SK() { return SK; }, P0, LOCS, init(skills) { SK = skills; } };
 if (typeof module !== 'undefined' && module.exports) module.exports = RaidSimApi; else (typeof window !== 'undefined' ? window : self).RaidSim = RaidSimApi;   // 網頁或 Web Worker 都能用

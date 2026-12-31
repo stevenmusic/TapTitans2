@@ -63,13 +63,13 @@ async function main(){
   for(const [key,opt] of cases){
     const run=F.compile(opt,P,SK)||(++fallback,seed=>S.simAttack({...opt,seed},P));
     for(let i=0;i<2;i++){const r=run(1000+i);assert(Number.isFinite(r.total),key);assert.deepEqual(r,S.simAttack({...opt,seed:1000+i},P),key);}
-    const o={tg:opt.targets,cap:testCap(tested)}, b=S.finalBatch();
+    const o={tg:opt.targets,cap:testCap(tested)}, b=S.finalBatch(S.FINAL_RUNS,S.attackCap(opt,o.tg,o.cap,P),opt.hpLimits);
     do{b.add(run(b.seed()));}while(!b.done());
     const reference=S.finalEstimate(o,b.result(),P.rangeQ);
     const actual=await final(P,opt,o);
     assert.equal(actual.avg,reference.avg,key); assert.equal(actual.samples,reference.samples,key);
     // Confirm standalone fallback on a rotating subset of contexts.
-    if(tested%25===0||key.startsWith('board:')){const slow=S.finalEstimate(o,S.simFinal(opt,P),P.rangeQ);assert.equal(actual.avg,slow.avg,key);exact.push(key);}
+    if(tested%25===0||key.startsWith('board:')){const slow=S.finalEstimate(o,S.simFinal(opt,P,S.FINAL_RUNS,o.cap),P.rangeQ);assert.equal(actual.avg,slow.avg,key);exact.push(key);}
     const n=400; let sum=0; for(let i=0;i<n;i++)sum+=run(20000+i).total/n;
     const err=Math.abs(actual.raw-sum)/Math.max(1,sum); errors.push({key,err,se:actual.se/Math.max(1,actual.raw)});
     counts[actual.samples]=(counts[actual.samples]||0)+1;

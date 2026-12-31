@@ -1,0 +1,48 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const S=require('../raid-sim/raidsim'),F=require('../raid-sim/fastsim'),SK=require('../raid-sim/skills.json');
+const P={...S.P0,...require('../raid-sim/calibration.json'),deckK:{},rangeQ:[.95,1.05]};
+const near=(a,b)=>assert(Math.abs(a-b)<1e-8*Math.max(1,Math.abs(a),Math.abs(b)),a+' vs '+b);
+assert.equal(S.capLimit(0),0);assert.equal(S.capLimit(null),Infinity);
+const b=S.finalBatch(2,100);b.add({total:50,tap:50,by:{}});b.add({total:150,tap:150,by:{}});
+assert.equal(b.result().raw,100);assert.equal(b.result().cappedAvg,75);
+assert.deepEqual(S.limitSample({total:100,partDamage:{Head:80,ChestUpper:20}},100,{Head:10,ChestUpper:100}),{total:30,parts:{Head:10,ChestUpper:20}});
+const board=Object.fromEntries(S.LOCS.map((l,i)=>[l,{layer:i===0?'armor':i===6?'banned':i===7?'skeleton':'body'}]));
+const hpLimits=Object.fromEntries(S.LOCS.map((l,i)=>[l,i===0?1e7:2e7]));
+const base={board,hpLimits,deck:[['FlakShot',60],['BurstBoost',60],['TotemFairySkill',60]],targets:['Head'],tau:1500,taps:600,dur:30,trackDamage:true};
+assert.equal(S.attackCap(base,['Head'],1e7,P),110e6);
+assert.equal(S.attackCap({...base,deck:[['MoonBeam',60]]},['Head'],1e7,P),1e7);
+assert.equal(S.attackCap(base,['Head'],0,P),0);
+const html=fs.readFileSync(require('node:path').join(__dirname,'../index.html'),'utf8');
+const ctx=vm.createContext({RaidSim:S,RAID_SIM_FINAL_RUNS:100,raidSimPoolMemo:new Map(),raidSimEvalPool:async()=>[{avg:75,raw:100,cap:100}]});
+const extract=(start,end)=>vm.runInContext(html.slice(html.indexOf(start),html.indexOf(end,html.indexOf(start))),ctx);
+extract('function raidSimHash(','function raidSimMemoKeyS(');
+const j={base,kind:'s',o:{tg:['Head'],cap:10}};
+const screen=ctx.raidSimMemoBH(j);j.kind='f';const final=ctx.raidSimMemoBH(j);
+assert.notEqual(screen,final);assert.notEqual(ctx.raidSimMemoKeyF('x',j),ctx.raidSimMemoKeyF('x',{...j,o:{...j.o,cap:11}}));
+assert.notEqual(final,ctx.raidSimMemoBH({...j,base:{...base,hpLimits:{...hpLimits,Head:1}}}));
+extract('function raidSimProjectedEnv(','function raidSimDeplete(');
+const env={board,hp:{Head:100,ChestUpper:100},hpA:{Head:50,ChestUpper:0},open:['Head','ChestUpper'],decayMax:{Head:[100,100],ChestUpper:[0,100]}};
+const next=ctx.raidSimProjectedEnv(env,{Head:[0,25],ChestUpper:[0,0]});
+assert.equal(next.board.Head.layer,'body');assert.equal(next.board.ChestUpper.layer,'skeleton');assert.equal(next.miss.Head[1],.75);assert.equal(env.board.Head.layer,'armor');
+extract('function raidProjectedHits(','function raidJointTargets(');
+assert.equal(ctx.raidProjectedHits({avg:100,partDamage:{Head:20,ChestUpper:80}},{Head:100})[0][1],20);
+extract('async function raidSimPoolGetOrEval(','function raidSimStandardAccount(');
+(async()=>{
+ let calls=0;ctx.raidSimEvalPool=async()=>{calls++;return [{avg:75,raw:100,cap:100}]};
+ const p=()=>ctx.raidSimPoolGetOrEval('a',P,env,{},[],1);
+ assert.equal((await p()).pool[0].avg,75);await p();
+ await ctx.raidSimPoolGetOrEval('a',P,next,{},[],1);assert.equal(calls,2);
+ const w=vm.createContext({RaidSim:S,FastSim:F,fetch:async()=>({json:async()=>SK}),importScripts(){},console,performance,setTimeout,postMessage(){}});
+ vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../raid-sim/simworker.js'),'utf8'),w);
+ await vm.runInContext('ready',w);vm.runInContext('BUSY_MS=1e9',w);
+ for(const deck of [base.deck,[['PlagueAttack',60],['MentalFocus',60],['SandsOfTime',60]]]){
+ const opt={...base,deck},o={tg:base.targets,cap:1e7};
+ const a=await w.final(P,opt,o,100),z=S.finalEstimate(o,S.simFinal(opt,P,100,o.cap),P.rangeQ);
+ near(a.avg,z.avg);near(Object.values(a.partDamage).reduce((t,d)=>t+d,0),a.avg);
+ for(const [l,d] of Object.entries(a.partDamage))assert(d<=hpLimits[l]+1e-6);
+ assert(a.avg<=a.raw);assert(a.avg>0);
+ console.log(deck[0][0],Math.round(a.avg),Math.round(a.raw),a.samples);
+ }
+ console.log('PASS near-cap, spread, sample clipping, projected state, cache separation and worker parity');
+})().catch(e=>{console.error(e);process.exitCode=1});

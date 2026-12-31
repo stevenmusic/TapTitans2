@@ -1,6 +1,6 @@
 // 推薦牌組的計算：主畫面把「快速篩選」「精算 100 次」的工作丟給 1 個 Worker，算 50ms 休息 50ms（單核最多約 50%）
 // 算法跟 index.html 的 raidSimScreen／raidSimFinal 完全一樣（同樣的亂數種子），結果不變，只是比較快
-importScripts('raidsim.js?v=53');
+importScripts('raidsim.js?v=54');
 let fastOn = true, SKILLS = null; try { importScripts('fastsim.js?v=4'); } catch (e) { fastOn = false; }   // 快速引擎：結果跟 raidsim.js 逐位元相同；載不到就用原本的
 const ready = fetch('skills.json?v=1').then(r => r.json()).then(sk => { SKILLS = sk; RaidSim.init(sk); });
 // 回傳 run(seed)，run.aim(部位) 換打法。check：每個 Worker 每副牌第一次精算時拿原模擬器核對一刀，有任何不同就整個退回原模擬器（挑中的牌一定都經過精算）
@@ -46,7 +46,7 @@ async function simMeanT(opt, runs, P, run = engine({ ...opt, trackPart: true }, 
 // cap：目標部位剩下的血，傷害算到那裡為止；alts：每種打法的粗算結果（推薦好幾組時重新分配部位用）
 // known：主畫面已經有的打法結果（{ 部位清單: raw }，同樣的種子、次數算的，一模一樣），不用再跑；per：每種打法的 raw、單刀最多扣多少（主畫面存起來沿用）
 async function screen(P, base, cards, plans, lite, known, nr) {   // lite：配卡用的輕量版（粗算 1 次、細算 4 次）
-  const capOf = (pl) => pl.cap > 0 ? pl.cap : Infinity;
+  const capOf = (pl) => RaidSim.attackCap(base,pl.tg,pl.cap,P);
   const per = {}, eng = engineOf(P, base);
   let rough = []; for (const pl of plans) { const kk = pl.tg.join(); let raw;
     if (!lite && known && known[kk] != null) raw = known[kk];
@@ -60,7 +60,7 @@ async function screen(P, base, cards, plans, lite, known, nr) {   // lite：配�
   return { cards, ...best, alts };
 }
 async function final(P, base, o, n) {
-  const batch = RaidSim.finalBatch(n || FINAL_RUNS);
+  const batch = RaidSim.finalBatch(n || FINAL_RUNS, RaidSim.attackCap(base,o.tg,o.cap,P),base.hpLimits);
   const run = engine({ ...base, targets: o.tg, trackPart: true, trackDamage: true }, P, true);
   do {
     if (BUSY_MS < 1e9) await tick();
@@ -71,16 +71,16 @@ async function final(P, base, o, n) {
 // 配卡用：每種打法各跑 1 次挑最好的（不超過部位剩下的血）
 async function quickPick(P, base, plans, caps) {
   let b = null; const eng = engineOf(P, base);
-  for (let i = 0; i < plans.length; i++) { const tg = plans[i]; await tick(); const x = Math.min(eng(tg)(3).total, caps[i] == null ? Infinity : caps[i]); if (!b || x > b.x) b = { x, tg }; }
+  for (let i = 0; i < plans.length; i++) { const tg = plans[i]; await tick(); const x = Math.min(eng(tg)(3).total, RaidSim.attackCap(base,tg,caps[i],P)); if (!b || x > b.x) b = { x, tg }; }
   return b;
 }
 // 極速初篩：每種打法只跑 1 次（跟 screen 第一段一樣的種子），回傳最好的打法
 async function rough1(P, base, cards, plans) {
-  const capOf = (pl) => pl.cap > 0 ? pl.cap : Infinity, eng = engineOf(P, base); let best = null;
+  const capOf = (pl) => RaidSim.attackCap(base,pl.tg,pl.cap,P), eng = engineOf(P, base); let best = null;
   for (const pl of plans) { const raw = (await simMeanT({ ...base, targets: pl.tg, seed: 7 }, 1, P, eng(pl.tg))).total; const v = Math.min(raw, capOf(pl)); if (!best || v > best.avg) best = { cards, plan: pl.label, tg: pl.tg, cap: pl.cap, raw, avg: v }; }
   return best;
 }
-async function meanOf(P, j) { return Math.min((await simMeanT({ ...j.base, targets: j.tg, seed: j.seed }, j.runs, P)).total, j.cap == null ? Infinity : j.cap); }
+async function meanOf(P, j) { return Math.min((await simMeanT({ ...j.base, targets: j.tg, seed: j.seed }, j.runs, P)).total, RaidSim.attackCap(j.base,j.tg,j.cap,P)); }
 const params = new Map();
 onmessage = async (e) => {
   const { id, jobs, pk } = e.data; let P = e.data.P; if (e.data.busy > 0) BUSY_MS = e.data.busy; if (e.data.rest > 0) REST_MS = e.data.rest;

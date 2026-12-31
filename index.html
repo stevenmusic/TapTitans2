@@ -7346,7 +7346,7 @@
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
         const RAID_RECO_HTML_VER = '162';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
-        const RAID_RECO_VER = 182;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
+        const RAID_RECO_VER = 183;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -13411,7 +13411,7 @@
             if (!pick || !pick.length || !E || !E.hp) return pick;
             const isWait = o => !!(o.voidLater || o.msLater || o.flakLater), wait = pick.filter(isWait);   // 等時機再打的組：照那時的盤面算好了，不照開場的盤面重算
             const dep = pick.filter(o => !isWait(o)).map(o => ({ ...o })); raidSimDeplete(dep, E);
-            const envOf = (o) => o.hpAt ? { ...E, hpSim: o.hpAt } : E, re = dep.filter(o => o.reFinal);
+            const envOf = (o) => o.hpAt ? raidSimProjectedEnv(E,o.hpAt) : E, re = dep.filter(o => o.reFinal);
             for (const o of re.filter(x => x.rePlan)) {
                 const it = (items || []).find(x => x.cards.join() === o.cards.join()); if (!it || !it.plans || it.plans.length < 2) continue;
                 const sc = await raidSimParallel(P, [{ kind: 's', base: raidSimBase(envOf(o), me, o.cards), cards: o.cards, plans: it.plans.filter(pl => raidSimMulti(o, envOf(o)) || pl.tg.length <= 2).map(pl => ({ ...pl, cap: pl.tg.reduce((t, k) => t + (o.leftAll[k] || 0), 0) })) }]);
@@ -14337,11 +14337,12 @@
         let RAID_SIM_SWAP_K = 10, RAID_SIM_SWAP_TOP = 24, RAID_SIM_SWAP_LITE = false;   // 換卡：前幾組、精算幾組、初篩用輕量
         const raidSimPoolMemo = new Map();
         async function raidSimPoolGetOrEval(pk, P, env, me, all, n, progress, topN, post) {   // post：算完再擴充候選（換卡），回傳 { pool, add }
-            // pk 不含血量：盤面（盔甲／肉體／禁打）、加成、等級一樣就沿用上次的初篩和精算，只照現在的血量重算「打到部位剩血為止」
+            // 精算含逐刀血量截斷與部位傷害；血量變動不能只改總上限。粗篩仍可沿用安全的個別快取。
+            pk += "|hp:" + raidSimHash(raidSimStable([env.hp,env.hpA,env.board,env.miss,env.decayMax]));
             let m = raidSimPoolMemo.get(pk);   // 存的是 Promise：兩種模式同時在算也只算一次
             if (!m) { m = raidSimEvalPool(P, env, me, all, n, progress, topN, false, true).then(pool => post ? post(pool) : { pool, add: [] }); raidSimPoolMemo.set(pk, m); m.catch(() => raidSimPoolMemo.delete(pk)); if (raidSimPoolMemo.size > 12) raidSimPoolMemo.delete(raidSimPoolMemo.keys().next().value); }
             const r = await m;
-            return { pool: r.pool.map(o => raidSimRecap(o, env)), add: r.add };
+            return { pool: r.pool.map(o => ({...o})), add: r.add };
         }
         // 首頁推薦用的「標準玩家」：卡片等級、死靈熊研究、突襲等級都取全公會中位數（卡片只算有這張卡的人，一半以上的人有才算），忠誠度 12 級
         // 首頁推薦用的「標準玩家」（虛擬玩家）：卡片等級、死靈熊研究、突襲等級都用「突襲均傷加權平均」——
@@ -14836,7 +14837,7 @@
                     pend.forEach(q => { q.decks = []; q.all.forEach((a, i) => {
                         if (!uni.has(dk(a.cards))) return;
                         const o0 = q.s1[i] && q.s1[i].tg ? q.s1[i] : q.s0[i]; if (!o0 || !o0.tg) return;
-                        const o = o0.alts ? o0 : { ...o0, avg: Math.min(o0.raw || o0.avg, o0.cap > 0 ? o0.cap : Infinity) };   // 只有初算的：分數不要打折
+                        const o = o0.alts ? o0 : { ...o0, avg: Math.min(o0.raw || o0.avg, RaidSim.capLimit(o0.cap)) };   // 只有初算的：分數不要打折
                         // 相乘估算：候選卡 3 張以上，只算「都不升」和「單升一張」，其他組合用單升的倍數相乘（不用跑全部 2^n 種）
                         const kc = a.cards.filter(c => isCand.has(c) && (CRYSTAL_MULT || q.topC.has(c)));
                         const d = { cards: a.cards, kc, val: {}, o, mult: CRYSTAL_MULT && kc.length >= CRYSTAL_MULT_K }; q.decks.push(d);
@@ -15562,6 +15563,16 @@
             if (sum > 0) return ps.reduce((t,[k,d])=>t+Math.min(x*d/sum, leftAt[k] ?? Infinity),0);
             const per = x / ks.length; return ks.reduce((t, k) => t + Math.min(per, leftAt[k]), 0);
         }
+        function raidSimProjectedEnv(env, hpAt) {
+            const board={...env.board}, hp={...env.hp}, hpA={...env.hpA};
+            for (const [k,h] of Object.entries(hpAt||{})) {
+                hpA[k]=Math.max(0,h[0]||0); hp[k]=hpA[k]+Math.max(0,h[1]||0);
+                if (board[k] && ['armor','body'].includes(board[k].layer) && !hpA[k])
+                    board[k]={layer:hp[k]>0?'body':'skeleton',cursed:false};
+            }
+            const miss={...env.miss}; for(const k of Object.keys(hpAt||{})) { const mx=env.decayMax?.[k]; if(mx) miss[k]=[hpA[k],hp[k]-hpA[k]].map((v,i)=>mx[i]>0?Math.max(0,Math.min(1,1-v/mx[i])):0); }
+            return {...env,board,hp,hpA,miss:Object.keys(miss).length?miss:null,hpSim:hpAt,open:(env.open||Object.keys(board)).filter(k=>['armor','body'].includes(board[k]?.layer))};
+        }
         function raidSimDeplete(pick, env) {
             if (!env || !env.hp || !pick.length) return;
             // 不為了部位平衡犧牲傷害：每組照自己最好的打法，只有「部位剩的血不夠打」時才換部位。
@@ -15575,7 +15586,7 @@
                 const original = o.tg.join(), parts = o.partDamage;
                 const hasParts = Object.values(parts || {}).some(d => d > 0);
                 const project = (tg, est) => tg.join() === original && hasParts
-                    ? raidProjectedHits({tg, avg:Math.min(est,tg.reduce((t,k)=>t+(left[k]||0),0)), partDamage:parts}, left)
+                    ? raidProjectedHits({tg, avg:Math.min(est,Object.values(parts).reduce((t,d)=>t+d,0)), partDamage:parts}, left)
                     : tg.map(k=>[k,Math.min(est/tg.length,left[k]||0)]);
                 const capOf = (tg,est) => project(tg,est).reduce((t,[,d])=>t+d,0);
                 const alts = (o.alts && o.alts.length ? o.alts : [{ plan: o.plan, tg: o.tg, raw: raw0 }]).filter(a => raidTargetPlanAllowed(o.cards, a.tg));
@@ -15864,7 +15875,7 @@
             // 換過部位的組：在新部位重新跑 200 次精算，顯示的應打一定是精算的（算到部位剩下的血為止）
             const re = pick.filter(o => o.reFinal);
             if (re.length) {
-                const envOf = (o) => o.hpAt ? { ...env, hpSim: o.hpAt } : env;   // 前面的組打過的部位：照剩下的血模擬
+                const envOf = (o) => o.hpAt ? raidSimProjectedEnv(env,o.hpAt) : env;   // 前面的組打過的部位：照剩下的血模擬
                 // 前面的組把這組要打的部位打掉了（盔甲打光、血不夠）：用打完後的盤面把這組每個能打的部位都粗算一次，挑傷害最高的部位
                 for (const o of re.filter(x => x.rePlan)) {
                     const it = items.find(x => x.cards === o.cards || x.cards.join() === o.cards.join()); if (!it || !it.plans || it.plans.length < 2) continue;
@@ -15978,9 +15989,9 @@
         // 依同一批精算樣本的各部位傷害扣血：包含瘟疫擴散、防空高砲彈射等未點擊的部位。
         // 校正後的傷害總額照正式應打縮放，不把打不進去的傷害挪到其他部位。
         function raidProjectedHits(o, hp) {
-            const p = Object.entries(o.partDamage || {}).filter(([k,d]) => Number.isFinite(hp[k]) && d > 0);
+            const p = Object.entries(o.partDamage || {}).filter(([,d]) => Number.isFinite(d) && d > 0);
             const sum = p.reduce((t,[,d]) => t+d,0);
-            if (sum > 0) return p.map(([k,d]) => [k, Math.min(Math.max(0,hp[k]), d * Math.max(0,o.avg) / sum)]);
+            if (sum > 0) return p.filter(([k])=>Number.isFinite(hp[k])).map(([k,d]) => [k, Math.min(Math.max(0,hp[k]), d * Math.max(0,o.avg) / sum)]);
             // 僅限沒有部位明細的舊資料／測試候選：沿用原先平均分配。
             let rest = o.avg;
             return o.tg.slice().sort((a,b) => hp[a]-hp[b]).map((k,i) => {
@@ -17385,13 +17396,14 @@
                     }
                 }
             }
-            return { deck, logCal, hpMax, board: env.board, taps: (drums ? 400 : 600) + env.extraSec * 20, dur: (drums ? 20 : 30) + env.extraSec, tau: logCal ? me.baseTau : me.tau, mirror: env.mirror || 0, curse: env.curse, buff: env.buff, necro: me.necro, hp: hp && Object.keys(hp).length ? hp : undefined, miss: env.miss || undefined };   // miss：腐敗突擊照部位目前這一層缺血比例算（沒有血量資料就不給，照舊）   // hp：剩不多的部位，模擬照實際破甲／打成骨架
+            const hpLimits = !me.fromAttack && env.hp ? {...env.hp} : undefined;
+            return { deck, logCal, hpMax, hpLimits, board: env.board, taps: (drums ? 400 : 600) + env.extraSec * 20, dur: (drums ? 20 : 30) + env.extraSec, tau: logCal ? me.baseTau : me.tau, mirror: env.mirror || 0, curse: env.curse, buff: env.buff, necro: me.necro, hp: hp && Object.keys(hp).length ? hp : undefined, miss: env.miss || undefined };   // miss：腐敗突擊照部位目前這一層缺血比例算（沒有血量資料就不給，照舊）   // hp：剩不多的部位，模擬照實際破甲／打成骨架
         }
         function raidSimScreen(P, env, me, cards, plans) {
             const base = raidSimBase(env, me, cards);
             // 每種打法跑 RAID_SIM_SCREEN_RUNS 次，取最好的（跟 simworker.js 一樣）
             // 傷害超過目標部位剩下的血就算到剩下的血為止（cap）；每種打法的結果留著（alts），推薦好幾組時重新分配部位用
-            const capOf = (pl) => pl.cap > 0 ? pl.cap : Infinity;
+            const capOf = (pl) => RaidSim.attackCap(base,pl.tg,pl.cap,P);
             let rough = plans.map(pl => { const raw = RaidSim.simMean({ ...base, targets: pl.tg, seed: 7 }, RAID_SIM_SCREEN_RUNS, P).total; return { plan: pl.label, tg: pl.tg, cap: pl.cap, raw, avg: Math.min(raw, capOf(pl)) }; });
             const alts = rough.map(x => ({ plan: x.plan, tg: x.tg, raw: x.raw }));
             const best = rough.reduce((x, y) => !x || y.avg > x.avg ? y : x, null);
@@ -17399,7 +17411,7 @@
         }
         function raidSimFinal(P, env, me, o) {
             const base = raidSimBase(env, me, o.cards);
-            const stats = RaidSim.simFinal({ ...base, targets: o.tg, trackPart: true, trackDamage: true }, P, RAID_SIM_FINAL_RUNS);
+            const stats = RaidSim.simFinal({ ...base, targets: o.tg, trackPart: true, trackDamage: true }, P, RAID_SIM_FINAL_RUNS, o.cap);
             return RaidSim.finalEstimate(o, stats, P.rangeQ);
         }
         // 牌組頁與推薦都比較精算後、扣除剩血上限的平均傷害。
@@ -17410,7 +17422,7 @@
             // 正式應打只合併完全相同的目標序列，避免不同部位或隨機擴散被近似替代。
             const seen = new Map(), jobs = [];
             const indices = plans.map(({ tg, cap }) => {
-                const key = tg.join('|');
+                const key = JSON.stringify([tg,cap ?? null]);
                 if (!seen.has(key)) {
                     seen.set(key, jobs.length);
                     jobs.push({ kind: 'f', base, o: { cards, tg, cap }, runs: RAID_SIM_FINAL_RUNS });
@@ -17428,14 +17440,8 @@
                 }
                 ranked.push(result);
             }
-            // 還原全部位置，讓聯合搜尋仍可將各組分配到不同部位。
-            const Q = P.rangeQ || [0.96, 1.04];
-            const expanded = plans.map(({ tg, cap }, i) => {
-                const r = ranked[indices[i]];
-                if (r.cap === cap) return r.tg === tg ? r : { ...r, tg };
-                const limit = cap > 0 ? cap : Infinity, avg = Math.min(r.raw, limit);
-                return { ...r, tg, cap, avg, lo: Math.min(avg * Q[0], limit), hi: Math.min(avg * Q[1], limit) };
-            });
+            // 不重用另一種血量上限的逐刀截斷結果。
+            const expanded = plans.map(({ tg }, i) => ({ ...ranked[indices[i]], tg }));
             expanded.sort((a,b) => b.avg - a.avg);
             return all ? expanded : expanded[0];
         }
@@ -17506,7 +17512,7 @@
         const RAID_SIM_MEMO_ON = !window.RAID_SIM_MEMO_OFF, raidSimJobMemo = new Map(), raidSimMemoStat = { hit: 0, miss: 0 };
         /* 存在本機（IndexedDB）：重新整理、手機切回來也能沿用。結果只由 key（校正參數 P、玩家／盤面參數、牌組、打法、固定種子）和程式決定，
            所以模擬器、Worker、推薦版本、skills.json、瀏覽器（數學函式最後幾位可能不同）任何一個換了就整包清掉；6 小時沒用到的丟掉 */
-        const RAID_SIM_JS_V = 53, RAID_SIM_WORKER_V = 65;   // raid-sim/raidsim.js、simworker.js 的版本（改了模擬器一定要換，本機快取靠這個作廢）
+        const RAID_SIM_JS_V = 54, RAID_SIM_WORKER_V = 66;   // raid-sim/raidsim.js、simworker.js 的版本（改了模擬器一定要換，本機快取靠這個作廢）
         const RAID_SIM_MEMO_DB = 'tt2_simmemo', RAID_SIM_MEMO_TTL = 6 * 3600e3;
         function raidSimMemoTag() { return ['rs' + RAID_SIM_JS_V, 'w' + RAID_SIM_WORKER_V, 'r' + RAID_RECO_VER, 'sk1', (navigator && navigator.userAgent) || ''].join('|'); }
         const raidSimMemoIdb = { db: null, loadP: null, dirty: new Set(), timer: 0, at: new Map() };
@@ -17545,12 +17551,12 @@
         function raidSimClone(x) { try { return structuredClone(x); } catch (e) { return JSON.parse(JSON.stringify(x)); } }
         function raidSimHash(str) { let h1 = 0x811c9dc5, h2 = 0x01000193; for (let i = 0; i < str.length; i++) { const c = str.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619); h2 = Math.imul(h2 + c, 2246822519) ^ (h2 >>> 13); } return (h1 >>> 0).toString(36) + (h2 >>> 0).toString(36) + str.length.toString(36); }
         function raidSimStable(v) { return JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.keys(x).sort().reduce((a, kk) => (a[kk] = x[kk], a), {}) : x); }
-        function raidSimMemoBase(j) { const b = { ...j.base }; if (j.kind !== 'f' && !(b.deck || []).some(d => (d[0] || d) === 'DecayingAttack')) { delete b.hp; delete b.miss; } return b; }
+        function raidSimMemoBase(j) { const b = { ...j.base }; if (j.kind !== 'f') { delete b.hpLimits; if (!(b.deck || []).some(d => (d[0] || d) === 'DecayingAttack')) { delete b.hp; delete b.miss; } } return b; }
         // 精算（f）：一種打法一筆；初篩（s，非輕量）：每種打法一筆（同樣的種子、次數）；輕量初篩：整個工作一筆
         // 參數（不含剩血）每個 base 物件只雜湊一次（一個工作上萬種打法共用；base 建好後不會再改）
         const raidSimMemoBHs = new WeakMap();
-        function raidSimMemoBH(j) { let h = raidSimMemoBHs.get(j.base); if (h === undefined) { h = raidSimHash(raidSimStable(raidSimMemoBase(j))); raidSimMemoBHs.set(j.base, h); } return h; }
-        function raidSimMemoKeyF(pk, j) { return pk + '|f|' + raidSimMemoBH(j) + '|' + raidSimStable([j.o && j.o.tg, j.runs || RAID_SIM_FINAL_RUNS]); }
+        function raidSimMemoBH(j) { let m = raidSimMemoBHs.get(j.base); if (!m) raidSimMemoBHs.set(j.base,m={}); const k=j.kind==='f'?'f':'s'; if (m[k]===undefined) m[k]=raidSimHash(raidSimStable(raidSimMemoBase(j))); return m[k]; }
+        function raidSimMemoKeyF(pk, j) { return pk + '|f|' + raidSimMemoBH(j) + '|' + raidSimStable([j.o && j.o.tg, j.o?.cap ?? null, j.runs || RAID_SIM_FINAL_RUNS]); }
         function raidSimMemoKeyS(pk, j, tg, ch) { return pk + '|s' + (j.runs || RAID_SIM_SCREEN_RUNS) + '|' + raidSimMemoBH(j) + '|' + (ch || JSON.stringify(j.cards)) + '|' + tg.join(); }
         function raidSimMemoKeyL(pk, j) { return pk + '|l|' + raidSimMemoBH(j) + '|' + raidSimHash(raidSimStable([j.cards, (j.plans || []).map(pl => [pl.label, pl.tg])])); }
         // 剩血換了還能不能用：每個部位剩血一樣，或新舊兩次這一層都比「上次單刀最多扣的血」多（mxp；沒有就用 3×單刀最高總傷）
@@ -17573,9 +17579,9 @@
             if (raidSimJobMemo.size > 60000) { let n = raidSimJobMemo.size - 45000; for (const k of raidSimJobMemo.keys()) { if (n-- <= 0) break; raidSimJobMemo.delete(k); raidSimMemoIdbMark(k); } }
         }
         // 跟 simworker.js 的 final()、screen() 最後一段一模一樣的算法（剩血上限 cap 用這次的）
-        function raidSimMemoFinal(P, j, e) { const { raw, q25, q75, samples, se, breakdown, partDamage } = e; return { ...RaidSim.finalEstimate(j.o, { raw, q25, q75, samples, se, breakdown, partDamage }, P.rangeQ), memo: true }; }
-        function raidSimMemoScreen(j, known) {
-            const capOf = (pl) => pl.cap > 0 ? pl.cap : Infinity;
+        function raidSimMemoFinal(P, j, e) { const { raw, q25, q75, samples, se, breakdown, partDamage, cappedAvg, effectiveCap, capApplied } = e; return { ...RaidSim.finalEstimate(j.o, { raw, q25, q75, samples, se, breakdown, partDamage, cappedAvg, effectiveCap, capApplied }, P.rangeQ), memo: true }; }
+        function raidSimMemoScreen(j, known, P) {
+            const capOf = (pl) => RaidSim.attackCap(j.base,pl.tg,pl.cap,P);
             let rough = j.plans.map(pl => { const raw = known[pl.tg.join()]; return { plan: pl.label, tg: pl.tg, cap: pl.cap, raw, avg: Math.min(raw, capOf(pl)) }; });
             const alts = rough.map(x => ({ plan: x.plan, tg: x.tg, raw: x.raw }));
             if (rough.length > 2) rough = rough.sort((a, b) => b.avg - a.avg).slice(0, 2);
@@ -17616,7 +17622,7 @@
                 else if (j && j.kind === 's' && j.base && !j.lite && Array.isArray(j.plans) && j.plans.length) {
                     const known = {}, ch = JSON.stringify(j.cards); let n = 0; j.plans.forEach(pl => { const e = raidSimMemoFind(raidSimMemoKeyS(pk, j, pl.tg, ch), j); if (e) { known[pl.tg.join()] = e.raw; n++; } });
                     st.hit += n; st.miss += j.plans.length - n;
-                    if (n === j.plans.length) { res[i] = raidSimMemoScreen(j, known); return; }
+                    if (n === j.plans.length) { res[i] = raidSimMemoScreen(j, known, P); return; }
                     if (n) { send.push({ ...j, known }); sendIdx.push(i); return; }
                 }
                 else if (j && j.kind === 's' && j.base && j.lite) { const L = raidSimJobMemo.get(raidSimMemoKeyL(pk, j)); const e = L && L.find(x => raidSimMemoHpOk(x, j) && JSON.stringify(x.caps) === JSON.stringify((j.plans || []).map(pl => pl.cap))); if (e) { res[i] = { ...raidSimClone(e.out), memo: true }; st.hit++; return; } st.miss++; }
@@ -17626,7 +17632,7 @@
             const r = await raidSimParallelRun(P, send, onProgress ? (f) => onProgress((jobs.length - send.length + f * send.length) / jobs.length) : null, pool, pk);
             if (!Array.isArray(r)) return r;
             send.forEach((j, k) => { const i = sendIdx[k], o = r[k]; res[i] = o; if (!o || typeof o !== 'object' || !(o.mx >= 0)) return;
-                if (j.kind === 'f') raidSimMemoAdd(raidSimMemoKeyF(pk, j), j, { mx: o.mx, mxp: o.mxp || null, raw: o.raw, q25: o.q25, q75: o.q75, samples: o.samples, se: o.se, breakdown: o.breakdown, partDamage: o.partDamage });
+                if (j.kind === 'f') raidSimMemoAdd(raidSimMemoKeyF(pk, j), j, { mx: o.mx, mxp: o.mxp || null, raw: o.raw, q25: o.q25, q75: o.q75, samples: o.samples, se: o.se, breakdown: o.breakdown, partDamage: o.partDamage, cappedAvg: o.cappedAvg, effectiveCap: o.effectiveCap, capApplied: o.capApplied });
                 else if (j.kind === 's' && !j.lite) { const hp = j.base.hp ? raidSimClone(j.base.hp) : null, ch = JSON.stringify(j.cards); Object.entries(o.per || {}).forEach(([kk, x]) => { const pl = j.plans.find(p2 => p2.tg.join() === kk); if (pl) raidSimMemoAdd(raidSimMemoKeyS(pk, j, pl.tg, ch), j, { mx: x.mx, mxp: x.mxp || null, raw: x.raw }, hp); }); }
                 else if (j.kind === 's' && j.lite) raidSimMemoAdd(raidSimMemoKeyL(pk, j), j, { mx: o.mx, mxp: o.mxp || null, caps: (j.plans || []).map(pl => pl.cap), out: raidSimClone(o) });
             });
@@ -17734,7 +17740,7 @@
             const r1 = await raidSimParallel(P, jobs.map(j => ({ ...j, runs: RAID_SIM_RACE_RUNS })), f => onProgress && onProgress(f * 0.6));
             if (!Array.isArray(r1) || r1.some(x => !x || !Array.isArray(x.alts))) return r1 && raidSimParallel(P, jobs, onProgress);
             const line = r1.map(x => x.avg).sort((a, b) => b - a)[Math.min(r1.length, nTop) - 1] * RAID_SIM_RACE_DECK;
-            const idx = [], j2 = [], val = (j, x) => { const p = j.plans.find(q => q.tg.join() === x.tg.join()); return Math.min(x.raw, p && p.cap > 0 ? p.cap : Infinity); };
+            const idx = [], j2 = [], val = (j, x) => { const p = j.plans.find(q => q.tg.join() === x.tg.join()); return Math.min(x.raw, RaidSim.attackCap(j.base,x.tg,p?.cap,P)); };
             jobs.forEach((j, i) => { const r = r1[i]; if (r.avg < line) return;
                 const ok = new Set(r.alts.filter(x => val(j, x) >= r.avg * RAID_SIM_RACE_PLAN).map(x => x.tg.join()));
                 idx.push(i); j2.push({ ...j, plans: j.plans.filter(p => ok.has(p.tg.join())) }); });
@@ -17757,8 +17763,8 @@
             const B0 = env && env.board || {}, HS0 = env && env.hpSim || {};
             const pcls = (k) => { const b = B0[k] || {}; if (HS0[k]) return k; return (k === 'Head' ? 'H' : k === 'ChestUpper' ? 'C' : /^Arm|^Hand/.test(k) ? 'R' : /^Leg/.test(k) ? 'L' : k) + (b.layer || '?') + (b.cursed ? '*' : ''); };
             const psig = (tg) => tg.map(pcls).join(',');
-            const capV = (p) => p.cap > 0 ? p.cap : Infinity;
-            const allS = all.map(a => { if (a.cards.includes('DecayingAttack') || window.RAID_NO_PDEDUP || !Array.isArray(a.plans) || a.plans.length < 2) return a; const rep = new Map(); a.plans.forEach(p => { const k = psig(p.tg), r = rep.get(k); if (!r || capV(p) > capV(r)) rep.set(k, p); }); return rep.size < a.plans.length ? { ...a, plans: [...rep.values()], plansFull: a.plans } : a; });
+            const capV = (p) => RaidSim.capLimit(p.cap);
+            const allS = all.map(a => { if (a.cards.some(c=>['DecayingAttack','FlakShot','PlagueAttack','Swarm','CosmicBarb'].includes(c)) || window.RAID_NO_PDEDUP || !Array.isArray(a.plans) || a.plans.length < 2) return a; const rep = new Map(); a.plans.forEach(p => { const k = psig(p.tg), r = rep.get(k); if (!r || capV(p) > capV(r)) rep.set(k, p); }); return rep.size < a.plans.length ? { ...a, plans: [...rep.values()], plansFull: a.plans } : a; });
             const nTop = Math.min(all.length, topN || (window.RAID_NTOP_OLD ? Math.max(80, n * 12) : Math.max(30, n * 13)));   // 精算幾組照剩幾刀：6 刀 78 組、3 刀 39 組、1 刀 30 組（刀少時最佳組合都在前面）   // 精算前 40 組（24 組時粗算誤差偶爾會刷掉好牌，Steven 少 0.7%）   // topN：配卡只精算前幾組（挑中但沒精算的，挑的時候會再補算）
             let quick = await (lite || screenOnly || window.RAID_RACE_OFF ? raidSimParallel : raidSimScreenRace)(P, allS.map(a => ({ kind: 's', base: raidSimBase(env, me, a.cards), cards: a.cards, plans: a.plans, lite })), (f) => progress ? progress(`計算中 ${Math.round(f * 60)}%`) : undefined, nTop);
             if (!quick) {
@@ -17780,7 +17786,7 @@
                    第二名的打法差不到 RAID_SIM_RUNNER_UP（5%）也精算 100 次，取精算比較高的 */
                 const byC = new Map(allS.map(a => [a.cards.slice().sort().join('+'), a])), jobs2 = [], idx2 = [];
                 for (let i = 0; i < nTop; i++) { const o = quick[i]; if (!o || !Array.isArray(o.alts) || !(scr0[i] > 0)) continue;
-                    const a = byC.get(o.cards.slice().sort().join('+')), pls = (a && (a.plansFull || a.plans)) || [], capOf = (tg) => { const pl = pls.find(p => p.tg.join() === tg.join()); return pl && pl.cap > 0 ? pl.cap : Infinity; };
+                    const a = byC.get(o.cards.slice().sort().join('+')), pls = (a && (a.plansFull || a.plans)) || [], capOf = (tg) => { const pl = pls.find(p => p.tg.join() === tg.join()); return RaidSim.attackCap(raidSimBase(env,me,o.cards),tg,pl?.cap,P); };
                     const best = o.alts.find(x => x.tg.join() === (o.tg || []).join()), bRaw = best ? best.raw : null;
                     const x = o.alts.filter(x => x.tg.join() !== (o.tg || []).join() && x.raw !== bRaw).map(x => ({ x, v: Math.min(x.raw, capOf(x.tg)) })).sort((p, q) => q.v - p.v)[0];
                     if (!x || !(x.v >= scr0[i] * (1 - RAID_SIM_RUNNER_UP))) continue;
@@ -17976,7 +17982,7 @@
             if (RAID_SIM_PART_W && env && env.hp && !pool._wDone) { pool._wDone = true; const hpL = env.hp, add = [];
                 pool.forEach(o => { if (!o || o._single || o._wvar || !(o.alts && o.alts.length > 1)) return; const curA = o.alts.find(a => a.tg.join() === (o.tg || []).join()); const sc = curA && curA.raw > 0 ? (o.raw || o.avg) / curA.raw : 1;
                     const cv = (a) => { const per = a.raw * sc / a.tg.length; return a.tg.reduce((t, k) => t + Math.min(per, hpL[k] != null ? hpL[k] : Infinity), 0); };
-                    const base = Math.min(o.avg, o.cap || Infinity) * raidSimPartShareW(env, o.tg, o.cards), top = Math.min(o.avg, o.cap || Infinity);
+                    const base = Math.min(o.avg, RaidSim.capLimit(o.cap)) * raidSimPartShareW(env, o.tg, o.cards), top = Math.min(o.avg, RaidSim.capLimit(o.cap));
                     const b = o.alts.filter(a => a.tg.join() !== (o.tg || []).join() && !(multi({ ...o, tg: a.tg }) && !multi(o))).filter(a => cv(a) >= top * (1 - RAID_SIM_PART_TOL)).map(a => ({ a, v: cv(a), w: cv(a) * raidSimPartShareW(env, a.tg, o.cards) })).sort((x, y) => y.w - x.w)[0];
                     if (!b || !(b.v > 0) || b.w <= base * 1.005) return;
                     const cap = b.a.tg.reduce((t, k) => t + (hpL[k] || 0), 0);

@@ -7346,7 +7346,7 @@
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
         const RAID_RECO_HTML_VER = '162';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
-        const RAID_RECO_VER = 184;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
+        const RAID_RECO_VER = 185;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -13233,35 +13233,34 @@
             } catch (e) { console.error(e); body = '<div style="font-size:12px; color:#c0392b;">算不出來，請稍後再試。</div>'; }
             if (document.getElementById('raid-void-top') === ov) ov.innerHTML = card(body);
         }
-        /* 帶刺的晨星：另一種狀態的部位越多加成越高（一個部位 +15%，5 個以上 +75%，禁打的部位照實際狀態算）
-           禁打的盔甲＋骨架 3 個以上（湊不到 6 肉體）→ 打肉體（禁打的盔甲一直在，盔甲一直 ≥5 個，打任何肉體都 +75%）：已經有肉體就現在打（肉體最多的那個）；
-             還沒有就等打王順序第一個要拆的部位破甲（詛咒甲先拆，例如 Terro 的頭：破甲後很長一段時間是唯一的肉體）
-           2 個以下 → 打盔甲：肉體 ≥5 就現在打，還不到就等 5 肉體（其他能打的部位都變肉體，留盔甲最厚的那塊打）
-             盔甲 5 個以上（禁打的也算）又有剩血 2B 以上的頭、肚肉體 → 現在就打
-           打肉體只打頭、肚，不打四肢
-           湊不到 5 個就回傳 null（按鈕顯示不能用） */
+        /* 晨星每個相反層別 +15%，5 個達 +75%。禁打按實際層別算；
+           推薦必須吃滿加成，照拆甲順序找到最早有效盤面。肉體仍限頭、肚。 */
+        function raidMorningCounts(B) {
+            const count={armor:0,body:0};
+            for(const b of Object.values(B||{})) {const l=b.layer==='banned'?(b.under||'armor'):b.layer;if(l in count)count[l]++;}
+            return count;
+        }
+        function raidMorningFull(B,tg) {
+            const n=raidMorningCounts(B);
+            return !!tg?.length && tg.every(k=>B[k]?.layer==='armor'?n.body>=5:B[k]?.layer==='body'&&n.armor>=5&&(k==='Head'||k==='ChestUpper'));
+        }
         function raidMorningPlan(B, hpA, hpB, order) {
-            const core = (k) => k === 'Head' || k === 'ChestUpper', keys = Object.keys(B), real = (b) => b.layer === 'banned' ? (b.under || 'armor') : b.layer;
-            const banN = keys.filter(k => real(B[k]) === 'skeleton' || (B[k].layer === 'banned' && real(B[k]) !== 'body')).length;   // 變不成肉體的部位：禁打的盔甲＋骨架（3 個以上就湊不到 6 肉體、5 肉體＋盔甲）
-            const open = keys.filter(k => B[k].layer === 'armor' || B[k].layer === 'body'); if (!open.length) return null;
-            const board = { ...B }; let tg, now, mode;
-            if (banN >= 3) {
-                mode = 'body';
-                const bodies = open.filter(k => core(k) && B[k].layer === 'body').sort((a, b) => ((hpB || {})[b] || 0) - ((hpB || {})[a] || 0));
-                const arm0 = open.filter(k => core(k) && B[k].layer === 'armor'); if (!bodies.length && !arm0.length) return null;   // 肉體只打頭、肚
-                const big = bodies[0] || (order || []).find(k => arm0.includes(k)) || arm0.slice().sort((a, b) => (!!B[b].cursed - !!B[a].cursed) || ((hpA[a] || 0) - (hpA[b] || 0)))[0];   // 打王順序第一個拆的（沒有就詛咒甲、薄的先）
-                now = bodies.length > 0; if (!now) board[big] = { layer: 'body' };
-                if (keys.filter(k => real(board[k]) === 'armor').length < 5) return null;
-                tg = [big];
-            } else {
-                mode = 'armor'; const arm = open.filter(k => B[k].layer === 'armor'); if (!arm.length) return null;
-                now = keys.filter(k => real(B[k]) === 'body').length >= 5;
-                /* 還沒 5 肉體，但盔甲有 5 個以上、又有夠厚的肉體（跟 raidLayerPlans 同一條）：現在打肉體就吃滿，不用等 */
-                if (!now && keys.filter(k => real(B[k]) === 'armor').length >= 5) { const thick = open.filter(k => core(k) && B[k].layer === 'body' && ((hpB || {})[k] || 0) >= 2e9).sort((a, b) => hpB[b] - hpB[a]); if (thick.length) return { mode: 'body', now: true, board, tg: thick }; }
-                if (now) tg = arm; else { const big = arm.slice().sort((a, b) => (hpA[b] || 0) - (hpA[a] || 0))[0]; arm.forEach(k => { if (k !== big) board[k] = { layer: 'body' }; }); tg = [big]; }
-                if (keys.filter(k => real(board[k]) === 'body').length < 5) return null;
+            const core=k=>k==='Head'||k==='ChestUpper', keys=Object.keys(B), armor=keys.filter(k=>B[k].layer==='armor' && (hpA[k]||0)>0);
+            const bodies=keys.filter(k=>core(k)&&B[k].layer==='body'&&(hpB[k]||0)>0).sort((a,b)=>hpB[b]-hpB[a]);
+            const n=raidMorningCounts(B), board={...B};
+            // 現在能吃滿 +75% 就使用，不必等拆甲；肉體仍沿用頭肚限制。
+            if(n.body>=5&&armor.length) return {mode:'armor',now:true,board,tg:armor};
+            if(n.armor>=5&&bodies.length) return {mode:'body',now:true,board,tg:bodies};
+            // 照拆甲順序推進到最早能打滿加成的盤面，不把所有盔甲都提前拆掉。
+            const seq=[...new Set([...(order||[]),...armor.slice().sort((a,b)=>(!!B[b].cursed-!!B[a].cursed)||(hpA[a]-hpA[b]))])].filter(k=>armor.includes(k)&&hpB[k]>0);
+            for(const k of seq) {
+                board[k]={layer:'body',cursed:false};
+                const targets=armor.filter(x=>board[x].layer==='armor'), m=raidMorningCounts(board);
+                if(m.body>=5&&targets.length) return {mode:'armor',now:false,board,tg:targets};
+                const bodyTargets=keys.filter(x=>core(x)&&board[x].layer==='body'&&hpB[x]>0).sort((a,b)=>hpB[b]-hpB[a]);
+                if(m.armor>=5&&bodyTargets.length) return {mode:'body',now:false,board,tg:bodyTargets};
             }
-            return { mode, now, board, tg };
+            return null;
         }
         function raidMorningNow() {   // 現在的盤面就是晨星的時機（照部位剩的血、打王順序）
             if (!raidState || !raidState.parts) return false;
@@ -13447,7 +13446,7 @@
             // 同一次推薦（同一個人、同一隻下一隻王）的候選只算一次：兩種排法共用，挑的時候再扣掉另一邊用掉的卡
             if (split.pool && split.poolUsed) { const ex = [...used].filter(c => !split.poolUsed.has(c)); const P0 = split.poolP, E0 = split.envN, me0 = split.poolMe;
                 const pick0 = await raidSimNextDeplete(P0, E0, me0, await raidSimPickPool(P0, E0, me0, split.pool.filter(o => o.avg > 0 && !o.cards.some(c => ex.includes(c))), k), split.items, split.pool.filter(o => o.avg > 0 && !o.cards.some(c => ex.includes(c))), used);
-                return pick0.map(o => ({ cards: byPartOrderCards(o.cards), rawCards: o.cards, targets: (o.tg || []).map(x => ({ part: x, layer: (o.msLater && o.msMode === 'body') || o.voidLater ? 'body' : E0.board[x].layer === 'armor' ? 'armor' : 'body', cursed: !((o.msLater && o.msMode === 'body') || o.voidLater) && !!E0.board[x].cursed })), allParts: false, simDmg: o, nextBoss: split.name, nbEta: split.eta, nbWait: o.voidLater ? `瘋狂無效・${o.voidN || 6} 肉體再打` : o.flakLater ? '1 個肉體再打' : o.msLater ? (o.msMode === 'body' ? raidPartLabel((o.tg || [])[0] || '') + '破甲再打' : '5 肉體再打盔甲') : '' })); }
+                return pick0.map(o => ({ cards: byPartOrderCards(o.cards), rawCards: o.cards, targets: (o.tg || []).map(x => ({ part: x, layer: (o.msLater && o.msMode === 'body') || o.voidLater ? 'body' : E0.board[x].layer === 'armor' ? 'armor' : 'body', cursed: !((o.msLater && o.msMode === 'body') || o.voidLater) && !!E0.board[x].cursed })), allParts: false, simDmg: o, nextBoss: split.name, nbEta: split.eta, nbWait: o.voidLater ? `瘋狂無效・${o.voidN || 6} 肉體再打` : o.flakLater ? '1 個肉體再打' : o.msLater ? (o.msMode === 'body' ? '5 盔甲再打肉體' : '5 肉體再打盔甲') : '' })); }
             let P = raidPlayerP(await raidSimLoad(), r.player); P = { ...P, fg: true };
             const E = split.envN, me = raidSimPlayerNow(v, E);
             const scene = {}; Object.keys(E.board).forEach(x => { const b = E.board[x]; scene[x] = b.layer === 'armor' ? (b.cursed ? 'cursed' : 'armor') : b.layer; });
@@ -13480,8 +13479,8 @@
             { const hpB = {}; Object.keys(E.board).forEach(x => { hpB[x] = Math.max(0, ((E.hp || {})[x] || 0) - ((E.hpA || {})[x] || 0)); });
               const plan = raidMorningPlan(E.board, E.hpA || {}, hpB, firstBreak ? [firstBreak] : null);
               const msNeedN = plan ? Object.keys(plan.board).filter(x => E.board[x] && E.board[x].layer === 'armor' && plan.board[x].layer === 'body').reduce((t, x) => t + ((E.hpA || {})[x] || 0), 0) : 0;
-              if (plan && !plan.now && !(split.after >= 0 && msNeedN > split.after)) { const envMs = { ...E, board: plan.board }, sc = {}; Object.keys(plan.board).forEach(x => { const b = plan.board[x]; sc[x] = b.layer === 'armor' ? (b.cursed ? 'cursed' : 'armor') : b.layer; }); const fM = raidSimPartFns(sc);
-                await reEval((c) => c.includes('BarbedMorningstar'), envMs, (c) => { const hp = fM.hitParts(c); return plan.tg.every(x => hp.includes(x)) ? [{ tg: plan.tg, label: '' }] : []; }, { msLater: true, msMode: plan.mode }); } }
+              if (plan && !plan.now && !(split.after >= 0 && msNeedN > split.after)) { const hpAt=Object.fromEntries(Object.keys(E.board).map(k=>[k,[plan.board[k].layer==='body'?0:(E.hpA[k]||0),Math.max(0,(E.hp[k]||0)-(E.hpA[k]||0))]])); const envMs = {...raidSimProjectedEnv(E,hpAt),board:plan.board}, sc = {}; Object.keys(plan.board).forEach(x => { const b = plan.board[x]; sc[x] = b.layer === 'armor' ? (b.cursed ? 'cursed' : 'armor') : b.layer; }); const fM = raidSimPartFns(sc);
+                await reEval((c) => c.includes('BarbedMorningstar'), envMs, (c) => { const hp = fM.hitParts(c); return plan.tg.every(x => hp.includes(x)) ? [{ tg: plan.tg, label: '', cap:plan.tg.reduce((t,k)=>t+(envMs.hp[k]||0),0) }] : []; }, { msLater: true, msMode: plan.mode }); } }
             /* 瘋狂無效：這輪換王後公會還打得到的傷害，夠把下一隻王能打的部位盔甲全拆完（全部變肉體），瘋狂組就照那時的盤面算、標「N 肉體再打」，跟其他組比傷害 */
             { const openV = Object.keys(E.board).filter(x => E.board[x].layer === 'armor' || E.board[x].layer === 'body'), needV = openV.reduce((t, x) => t + (E.board[x].layer === 'armor' ? ((E.hpA || {})[x] || 0) : 0), 0);
               if (openV.length && openV.some(x => E.board[x].layer === 'armor') && split.after >= needV) {
@@ -13490,7 +13489,7 @@
             split.pool = pool; split.poolUsed = used; split.poolP = P; split.poolMe = me;
             split.items = items;
             const pick = await raidSimNextDeplete(P, E, me, await raidSimPickPool(P, E, me, pool.filter(o => o.avg > 0), k), items, pool.filter(o => o.avg > 0), used);   // 從全部候選挑（只用精算過的前幾名會共用同幾張強卡，湊不滿 k 組）
-            return pick.map(o => ({ cards: byPartOrderCards(o.cards), rawCards: o.cards, targets: (o.tg || []).map(x => ({ part: x, layer: (o.msLater && o.msMode === 'body') || o.voidLater ? 'body' : E.board[x].layer === 'armor' ? 'armor' : 'body', cursed: !((o.msLater && o.msMode === 'body') || o.voidLater) && !!E.board[x].cursed })), allParts: (o.tg || []).length >= 2 && deckTargetAll(o.tg, E.board), simDmg: o, nextBoss: split.name, nbEta: split.eta, nbWait: o.voidLater ? `瘋狂無效・${o.voidN || 6} 肉體再打` : o.flakLater ? '1 個肉體再打' : o.msLater ? (o.msMode === 'body' ? raidPartLabel((o.tg || [])[0] || '') + '破甲再打' : '5 肉體再打盔甲') : '' }));
+            return pick.map(o => ({ cards: byPartOrderCards(o.cards), rawCards: o.cards, targets: (o.tg || []).map(x => ({ part: x, layer: (o.msLater && o.msMode === 'body') || o.voidLater ? 'body' : E.board[x].layer === 'armor' ? 'armor' : 'body', cursed: !((o.msLater && o.msMode === 'body') || o.voidLater) && !!E.board[x].cursed })), allParts: (o.tg || []).length >= 2 && deckTargetAll(o.tg, E.board), simDmg: o, nextBoss: split.name, nbEta: split.eta, nbWait: o.voidLater ? `瘋狂無效・${o.voidN || 6} 肉體再打` : o.flakLater ? '1 個肉體再打' : o.msLater ? (o.msMode === 'body' ? '5 盔甲再打肉體' : '5 肉體再打盔甲') : '' }));
         }
         // 同一個人、同樣的盤面（各部位層別）、同樣用過的卡和等級：晨星組、全部組合算過就直接用（盤面小變化、別人出刀不重算）
         const raidSimMemo = new Map();
@@ -14001,7 +14000,7 @@
                 ${rows.map((x, i) => {
                     // 超過一輪刀數（6 刀）的組：打到那時王的狀態已經不一樣了，只列牌組、標「之後」，不標部位
                     const later = i >= Math.max(RAID_ATTACKS_PER_CYCLE, Math.min(info.remaining || 0, RAID_ATTACKS_MAX)) && !x.voidLater && !x.finLater && !x.flakLater && !x.msLater && !x.msNow && !x.nextBoss;
-                    return `<div data-reco-deck="${escapeHtml([...(x.rawCards || x.cards || [])].sort().join('+') + '@' + (x.targets || []).map(t => t.part).join())}" style="padding:4px 2px 6px; border-radius:7px; background:${x.nextBoss ? '#e6eaf2' : x.msLater || x.msNow ? '#fbe3e0' : x.finLater ? '#f6ecd2' : x.flakLater ? '#e3eef9' : x.voidLater || x.voidTag ? '#ede3f7' : later ? '#f4efe6' : '#fbf2e2'};${later ? ' opacity:0.75;' : ''}${x.nextBoss ? ' box-shadow:inset 0 0 0 1.5px #4a5f86;' : x.msLater || x.msNow ? ' box-shadow:inset 0 0 0 1.5px #b0453a;' : x.finLater ? ' box-shadow:inset 0 0 0 1.5px #b08a2e;' : x.flakLater ? ' box-shadow:inset 0 0 0 1.5px #1565c0;' : x.voidLater || x.voidTag ? ' box-shadow:inset 0 0 0 1.5px #8e5cc0;' : ''}"><div style="font-size:12px; font-weight:800; color:${x.nextBoss ? '#34496e' : x.msLater || x.msNow ? '#a0352b' : x.finLater ? '#8a6414' : x.flakLater ? '#1565c0' : x.voidLater || x.voidTag ? '#5e35b1' : '#8a7a6a'}; margin:0 0 4px 4px;">${x.nextBoss ? `下一隻 ${escapeHtml(x.nextBoss)}丨${x.nbEta ? `約 ${x.nbEta >= 10 ? Math.round(x.nbEta / 5) * 5 : x.nbEta} 分後換王` : '換王再打'}${x.nbWait ? '・' + x.nbWait : ''}` : x.peakCount ? (x.flakLater ? '防空高砲' : x.msLater ? '帶刺的晨星' : '瘋狂無效') + '丨' + x.peakCount + '肉體（' + escapeHtml(raidPartLabel(x.peakPart)) + '破甲）' : x.msNow ? '帶刺的晨星丨現在打' : x.msLater ? (x.msMode === 'armor' ? '帶刺的晨星丨盤面滿 5 肉體再打盔甲' : `帶刺的晨星丨${escapeHtml(raidPartLabel(((x.targets || [])[0] || {}).part || ''))}破甲再打`) : x.finLater ? '凱旋行軍丨6 骨架再打' : x.flakLater ? '防空高砲丨1肉體再打' : x.voidTag ? '瘋狂無效丨現在打' : x.voidLater ? (x.voidNow ? '瘋狂無效丨現在打' : '瘋狂無效丨預留') : `第 ${i + 1} 組${later ? '丨之後' : ''}`}</div>${renderByPartRow(x)}<div class="rl-reco-dmg" data-i="${i}" style="text-align:center; margin-top:7px; font-size:12px; font-weight:800; color:#2e5d32; line-height:1.25;"></div></div>`;
+                    return `<div data-reco-deck="${escapeHtml([...(x.rawCards || x.cards || [])].sort().join('+') + '@' + (x.targets || []).map(t => t.part).join())}" style="padding:4px 2px 6px; border-radius:7px; background:${x.nextBoss ? '#e6eaf2' : x.msLater || x.msNow ? '#fbe3e0' : x.finLater ? '#f6ecd2' : x.flakLater ? '#e3eef9' : x.voidLater || x.voidTag ? '#ede3f7' : later ? '#f4efe6' : '#fbf2e2'};${later ? ' opacity:0.75;' : ''}${x.nextBoss ? ' box-shadow:inset 0 0 0 1.5px #4a5f86;' : x.msLater || x.msNow ? ' box-shadow:inset 0 0 0 1.5px #b0453a;' : x.finLater ? ' box-shadow:inset 0 0 0 1.5px #b08a2e;' : x.flakLater ? ' box-shadow:inset 0 0 0 1.5px #1565c0;' : x.voidLater || x.voidTag ? ' box-shadow:inset 0 0 0 1.5px #8e5cc0;' : ''}"><div style="font-size:12px; font-weight:800; color:${x.nextBoss ? '#34496e' : x.msLater || x.msNow ? '#a0352b' : x.finLater ? '#8a6414' : x.flakLater ? '#1565c0' : x.voidLater || x.voidTag ? '#5e35b1' : '#8a7a6a'}; margin:0 0 4px 4px;">${x.nextBoss ? `下一隻 ${escapeHtml(x.nextBoss)}丨${x.nbEta ? `約 ${x.nbEta >= 10 ? Math.round(x.nbEta / 5) * 5 : x.nbEta} 分後換王` : '換王再打'}${x.nbWait ? '・' + x.nbWait : ''}` : x.msLater ? (x.msMode === 'armor' ? '帶刺的晨星丨5 肉體再打盔甲' : '帶刺的晨星丨5 盔甲再打肉體') + (x.peakPart ? '（' + escapeHtml(raidPartLabel(x.peakPart)) + '破甲）' : '') : x.peakCount ? (x.flakLater ? '防空高砲' : '瘋狂無效') + '丨' + x.peakCount + '肉體（' + escapeHtml(raidPartLabel(x.peakPart)) + '破甲）' : x.msNow ? '帶刺的晨星丨現在打'  : x.finLater ? '凱旋行軍丨6 骨架再打' : x.flakLater ? '防空高砲丨1肉體再打' : x.voidTag ? '瘋狂無效丨現在打' : x.voidLater ? (x.voidNow ? '瘋狂無效丨現在打' : '瘋狂無效丨預留') : `第 ${i + 1} 組${later ? '丨之後' : ''}`}</div>${renderByPartRow(x)}<div class="rl-reco-dmg" data-i="${i}" style="text-align:center; margin-top:7px; font-size:12px; font-weight:800; color:#2e5d32; line-height:1.25;"></div></div>`;
                 }).join('')}
             </div>`;
             let html;
@@ -15502,7 +15501,7 @@
             // 詛咒甲只給帶撼地破甲或毀了雨的牌組打（這兩張打詛咒甲有加成，其他牌組留給一般部位）
             // （舊規則「詛咒甲只給撼地破甲、毀了雨」拿掉：改由打王四階段決定，所有牌組都能改打詛咒甲，傷害掉不到容忍值才改）
             // 毀了雨：任何部位都能打（只是打詛咒盔甲有加成，模擬器照部位算），不套「只能打詛咒盔甲」
-            // 帶刺的晨星不套「其中一種只剩 1～2 個才能用」的使用規則：模擬器照部位數算加成，攻擊紀錄各種盤面都準（1.01～1.04），划不划算交給傷害決定
+            // 牌組頁／歷史可自由模擬晨星；正式推薦的 5 個相反層別門檻由 raidLayerPlans 統一檢查
             const hitParts = (cards) => attackable.filter(k => raidTargetAllowed(cards, k));
             const playable = (cards) => !raidSimDeckBanned(cards) && cards.every(n => !RAID_SIM_EXCLUDE.has(n)) && hitParts(cards).length > 0;
             return { hitParts, playable };
@@ -15594,7 +15593,8 @@
             // 照傷害高到低依序扣掉部位真正剩下的血（前面的組打掉的，後面的組就打不到），後面的組改挑扣完之後傷害最高的打法
             const left = {}; Object.keys(env.hp).forEach(k => { left[k] = env.hp[k] || 0; });
             const leftA = {}; Object.keys(env.hp).forEach(k => { leftA[k] = (env.hpA || {})[k] || 0; });
-            pick.sort((a, b) => (!!a.flakLater - !!b.flakLater) || (b.raw || b.avg || 0) - (a.raw || a.avg || 0)); pick.forEach((o, j) => { o.depOrder = j; });   // 防空高砲等肉體的組排最後打（跟瘋狂無效一樣放後面）   // 打的順序：強的先打（前面的組先扣部位的血），畫面也照這個順序列
+            const morningNow=o=>o.cards?.includes('BarbedMorningstar')&&typeof raidMorningFull==='function'&&raidMorningFull(env.board,o.tg);
+            pick.sort((a, b) => (!!a.flakLater - !!b.flakLater) || (Number(morningNow(b))-Number(morningNow(a))) || (b.raw || b.avg || 0) - (a.raw || a.avg || 0)); pick.forEach((o, j) => { o.depOrder = j; });   // 防空高砲等肉體的組排最後打（跟瘋狂無效一樣放後面）   // 打的順序：強的先打（前面的組先扣部位的血），畫面也照這個順序列
             pick.forEach(o => {
                 if (o.flakLater) return; // 預留牌組不參與當前盤面扣血
                 const raw0 = o.raw || o.avg; o.preAvg = o.avg;
@@ -15678,8 +15678,8 @@
                     const id = key(o.cards);
                     if ((exact && !o.final) || !(o.avg > (best.get(id)?.avg || 0))) continue;
                     const reserve = types[o.cards.find(c => types[c])];
-                    if (reserve === 'morning' && o.tg.every(k => env.board[k].layer === 'body')) continue;   // 晨星打現在就是肉體的部位：等下去盔甲只會變少，不用等
-                    best.set(id, {...o, fk: raidBodyFocus(E, o.cards, o.tg).map(p => '@' + p), provisional: !exact, alts:[], reserve, peakBoard:E.board, peakCount:count, peakPart:k});
+                    if (reserve === 'morning' && (!raidMorningFull(E.board,o.tg) || o.tg.every(k => env.board[k].layer === 'body'))) continue;   // 晨星打現在就是肉體的部位：等下去盔甲只會變少，不用等
+                    best.set(id, {...o, fk: raidBodyFocus(E, o.cards, o.tg).map(p => '@' + p), provisional: !exact, alts:[], reserve, peakBoard:E.board, peakCount:reserve==='morning'?raidMorningCounts(E.board).body:count, peakPart:k});
                 }
             }
             return [...best.values()];
@@ -15698,7 +15698,7 @@
             const phaseK = fast ? null : raidPhaseInfo(env), phaseSig = phaseK ? '|ph' + phaseK.phase + ':' + phaseK.order.join(',') : '', afSig = info.noArmorFirst === true ? 'af0' : 'af' + (info.noArmorFirst || '') + Object.entries(raidBodyKeep(env)).join(';');   // 階段變了（例如瘋狂無效都用完）推薦要重算
             const dataSig = 'd' + (data && Array.isArray(data.decks) ? data.decks.length : 0) + 'u' + ((() => { try { const m = raidDeckUsesMap(); return m ? m.size : 0; } catch (e) { return 0; } })());   // 候選牌組資料不同（沒載完、比較舊）算出的推薦不能共用
             const lvSig = 'L' + Object.keys(me.lv || {}).sort().map(c => c + (Math.round((me.lv[c] || 0) * 10) / 10)).join(',');   // 卡片等級（換突襲水晶、升級）變了：暫存的推薦不能用
-            const key = phaseSig + '|' + afSig + dataSig + '|' + lvSig + '|' + (info.extraDecks || []).map(c => c.slice().sort().join('+')).join(',') + '|' + (info.msCand ? 'ms' + (info.msCand.alts || [info.msCand]).map(o => o.cards.slice().sort().join('+')).join(',') : '') + '|' + (info.voidMode ? (info.voidNow ? 'voidnow|' : 'void|') : '') + 'r62|' + (raidLimbGuardOn(env) ? 'lg|' : '') + raidRecoModeKey() + JSON.stringify([env.hp, env.hpA]) + JSON.stringify(env.miss || {}) + '|' + raidCalSig() + '|' + name + '|' + [...used].sort().join() + '|' + n + '|' + (fast ? 'fast|' : '') + JSON.stringify([env.board, env.morale, raidState.bossName, env.mirror, env.strategy, env.curse, env.season, env.buff, env.extraSec, raidHpBuckets(env), Object.entries(me.lv).filter(([, l]) => l > 0).map(([c, l]) => c + l).sort().join()]) + (info.quick ? '|quick' : '');   // 卡片等級也算進去（換了水晶就重算）
+            const key = phaseSig + '|' + afSig + dataSig + '|' + lvSig + '|' + (info.extraDecks || []).map(c => c.slice().sort().join('+')).join(',') + '|' + (info.msCand ? 'ms' + (info.msCand.alts || [info.msCand]).map(o => o.cards.slice().sort().join('+')).join(',') : '') + '|' + (info.voidMode ? (info.voidNow ? 'voidnow|' : 'void|') : '') + 'r63|' + (raidLimbGuardOn(env) ? 'lg|' : '') + raidRecoModeKey() + JSON.stringify([env.hp, env.hpA]) + JSON.stringify(env.miss || {}) + '|' + raidCalSig() + '|' + name + '|' + [...used].sort().join() + '|' + n + '|' + (fast ? 'fast|' : '') + JSON.stringify([env.board, env.morale, raidState.bossName, env.mirror, env.strategy, env.curse, env.season, env.buff, env.extraSec, raidHpBuckets(env), Object.entries(me.lv).filter(([, l]) => l > 0).map(([c, l]) => c + l).sort().join()]) + (info.quick ? '|quick' : '');   // 卡片等級也算進去（換了水晶就重算）
             if (!info.force && !info.poolOut && raidSimPickCache.has(key)) return raidSimPickCache.get(key);   // poolOut：要拿候選表（兩隻王一起窮舉），不能直接回傳暫存的結果
             const poolKey = key.slice(phaseSig.length + 1).replace(/^void(now)?\|/, '').replace(JSON.stringify(raidHpBuckets(env)), '"hp"') + '|' + raidDeckCalAt + '|' + JSON.stringify(env.hpSim || {}) + '|' + JSON.stringify(env.miss || {});   // 剩不多的部位血量（取整）變了：模擬結果會變，要重算   // 傷害表跟模式、血量無關（血量只影響上限，取出時重算）；卡片校正每小時更新後重算
             // 同一個人、同一個狀態正在算：接上那一份（只換成新的進度顯示），不要再從 0% 開一份——兩份同時寫進度會看起來在倒退，也互搶運算
@@ -17085,16 +17085,13 @@
         /* 拿掉不能用的打法。平常只擋 0 組的部位；挑好組合之後（armorFirst.hold＝這組拿到的名額），1 組的部位也只有拿到名額的那組能打 */
         /* 出刀當下的部位狀態要符合牌組：帶「肉體」卡（撕裂風刃、衝擊…）的不排去打還有盔甲的部位，帶「盔甲」卡的不排去打已經是肉體的部位。
            就算盔甲剩一點點、一刀內會破甲也一樣（使用者 12/25 決定）。一次打 3 個部位以上：至少一半符合就可以
-           帶刺的晨星（使用者 12/27 決定）：還湊得到 6 肉體（瘋狂無效）、5 肉體＋盔甲（晨星最高）時只排盔甲部位（打肉體一下就爆成骨架）。
-             禁打的盔甲＋骨架 3 個以上：兩個都等不到，盔甲、肉體都可以打，哪個高交給傷害決定（見 raidMorningPlan）。
-             盔甲還有 5 個以上（禁打的也算）：現在打肉體就吃滿 +75%，剩血 2B 以上的頭、肚肉體也可以打；要留給瘋狂無效的肉體照 raidKeepPlans 擋。
-             不管哪種情況，肉體只打頭、肚，不打四肢（四肢薄，打一下就去掉一半） */
+           帶刺的晨星：只推薦 5 個肉體以上打盔甲，或 5 個盔甲以上打肉體（頭肚）。
+           禁打部位照實際層別計數；骨架不計。 */
         function raidLayerPlans(env, cards, plans) {
             const kinds = [...new Set((cards || []).map(c => CARD_LIMITS[c] && CARD_LIMITS[c].kind).filter(k => k === 'armor' || k === 'body'))], B = env && env.board;
-            const ms = !!B && (cards || []).includes('BarbedMorningstar'), msArmor = ms && Object.values(B).filter(b => b.layer === 'skeleton' || (b.layer === 'banned' && b.under !== 'body')).length < 3;
-            const msFull = msArmor && Object.values(B).filter(b => b.layer === 'armor' || (b.layer === 'banned' && (b.under || 'armor') === 'armor')).length >= 5;
+            const ms = !!B && (cards || []).includes('BarbedMorningstar');
             if ((!kinds.length && !ms) || !B || !plans.length) return plans;
-            const out = plans.filter(p => (!ms || p.tg.every(x => B[x] && (B[x].layer === 'armor' || (B[x].layer === 'body' && (x === 'Head' || x === 'ChestUpper') && (!msArmor || (msFull && ((env.hp || {})[x] || 0) >= 2e9)))))) && kinds.every(k => { const n = p.tg.filter(x => B[x] && B[x].layer === k).length; return p.tg.length > 2 ? n * 2 >= p.tg.length : n === p.tg.length; }));
+            const out = plans.filter(p => (!ms || raidMorningFull(B,p.tg)) && kinds.every(k => { const n = p.tg.filter(x => B[x] && B[x].layer === k).length; return p.tg.length > 2 ? n * 2 >= p.tg.length : n === p.tg.length; }));
             return out.length === plans.length ? plans : out;
         }
         /* 四肢比頭肚晚破（使用者 2026-12-28）：頭或肚還有盔甲時，會把某個四肢打成骨架的打法先不排（防空高砲的彈射、蜂擁和瘟疫的擴散也算；這一刀分到那個部位的傷害＝公會每刀平均 × 1.5 ÷ 打的部位數，比它剩的血多；1.5 倍讓比平均強的人也算進去），

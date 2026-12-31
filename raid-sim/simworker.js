@@ -1,7 +1,7 @@
 // 推薦牌組的計算：主畫面把「快速篩選」「精算 100 次」的工作丟給 1 個 Worker，算 50ms 休息 50ms（單核最多約 50%）
 // 算法跟 index.html 的 raidSimScreen／raidSimFinal 完全一樣（同樣的亂數種子），結果不變，只是比較快
-importScripts('raidsim.js?v=51');
-let fastOn = true, SKILLS = null; try { importScripts('fastsim.js?v=4'); } catch (e) { fastOn = false; }   // 快速引擎：結果跟 raidsim.js 逐位元相同；載不到就用原本的
+importScripts('raidsim.js?v=52');
+let fastOn = true, SKILLS = null; try { importScripts('fastsim.js?v=3'); } catch (e) { fastOn = false; }   // 快速引擎：結果跟 raidsim.js 逐位元相同；載不到就用原本的
 const ready = fetch('skills.json?v=1').then(r => r.json()).then(sk => { SKILLS = sk; RaidSim.init(sk); });
 // 回傳 run(seed)，run.aim(部位) 換打法。check：每個 Worker 每副牌第一次精算時拿原模擬器核對一刀，有任何不同就整個退回原模擬器（挑中的牌一定都經過精算）
 const fastChecked = new Set();
@@ -15,7 +15,7 @@ function engine(opt, P, check) {
 }
 // 同一組牌比好幾種打法：只編譯一次，每種打法換目標部位
 function engineOf(P, base) { let run = null; return tg => run && run.aim(tg) ? run : run = engine({ ...base, targets: tg, trackPart: true }, P); }
-const SCREEN_RUNS = 16, FINAL_RUNS = 100;
+const SCREEN_RUNS = 16, FINAL_RUNS = RaidSim.FINAL_RUNS;
 let JM = 0, JMP = {};   // JMP：每個部位單刀最多扣多少血   // 這個工作裡單刀模擬最高打多少（主畫面判斷剩血會不會影響結果、能不能沿用用）
 // 節流：連續算 50ms 就休息 50ms（單一核心最多約 50%，低階筆電不會滿載）
 let BUSY_MS = 50, REST_MS = 50;   // 每批由主畫面指定：前景 50/50、背景 35/35
@@ -54,17 +54,13 @@ async function screen(P, base, cards, plans, lite, known, nr) {   // lite：配�
   return { cards, ...best, alts };
 }
 async function final(P, base, o, n) {
-  const runs = [];
+  const batch = RaidSim.finalBatch(n || FINAL_RUNS);
   const run = engine({ ...base, targets: o.tg, trackPart: true }, P, true);
-  for (let k = 0; k < (n || FINAL_RUNS); k++) {
+  do {
     if (BUSY_MS < 1e9) await tick();
-    runs.push(trk(run(1000 + k)).total);
-  }
-  runs.sort((x, y) => x - y);
-  const c = o.cap > 0 ? o.cap : Infinity, raw = runs.reduce((x, y) => x + y, 0) / runs.length;
-  // 範圍（八成的刀落在哪）：照攻擊紀錄實測（網頁校正算的，放在 P.rangeQ），不用模擬的亂數（模擬比實際分散很多）
-  const av = Math.min(raw, c), Q = P.rangeQ || [0.96, 1.04];
-  return { ...o, raw, avg: av, q25: runs[Math.floor(runs.length * 0.25)], q75: runs[Math.floor(runs.length * 0.75)], lo: Math.min(av * Q[0], c), hi: Math.min(av * Q[1], c), final: true };
+    batch.add(trk(run(batch.seed())));
+  } while (!batch.done());
+  return RaidSim.finalEstimate(o, batch.result(), P.rangeQ);
 }
 // 配卡用：每種打法各跑 1 次挑最好的（不超過部位剩下的血）
 async function quickPick(P, base, plans, caps) {

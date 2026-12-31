@@ -511,5 +511,39 @@ function simMean(opt, runs = 30, P) {
   }
   return acc;
 }
-const RaidSimApi = { simAttack, simMean, deckKf, A, get SK() { return SK; }, P0, LOCS, init(skills) { SK = skills; } };
+// Formal expected damage: identical seed sequence and stopping rule in UI and Worker.
+const FINAL_RUNS = 100, FINAL_MAX_RUNS = 400, FINAL_REL_SE = 0.005;
+function finalBatch(n = FINAL_RUNS) {
+  const totals = [], by = {}; let tap = 0, mean = 0, m2 = 0;
+  const min = n, max = n === FINAL_RUNS ? FINAL_MAX_RUNS : n;
+  return {
+    seed: () => 1000 + totals.length,
+    add(o) {
+      totals.push(o.total); tap += o.tap;
+      for (const id in o.by) by[id] = (by[id] || 0) + o.by[id];
+      const d = o.total - mean; mean += d / totals.length; m2 += d * (o.total - mean);
+    },
+    done() {
+      const k = totals.length;
+      return k >= max || (k >= min && k % 100 === 0 &&
+        Math.sqrt(Math.max(0, m2) / (k - 1) / k) <= Math.abs(mean) * FINAL_REL_SE);
+    },
+    result() {
+      const n = totals.length, sorted = totals.slice().sort((a,b) => a-b);
+      return { raw: mean, q25: sorted[Math.floor(n * .25)], q75: sorted[Math.floor(n * .75)],
+        samples: n, se: Math.sqrt(Math.max(0, m2) / Math.max(1, n-1) / n),
+        breakdown: { tap: tap / n, by: Object.fromEntries(Object.entries(by).map(([id,v]) => [id,v/n])) } };
+    }
+  };
+}
+function finalEstimate(o, stats, Q = [0.96, 1.04]) {
+  const c = o.cap > 0 ? o.cap : Infinity, avg = Math.min(stats.raw, c);
+  return { ...o, ...stats, avg, lo: Math.min(avg * Q[0], c), hi: Math.min(avg * Q[1], c), final: true };
+}
+function simFinal(opt, P, n = FINAL_RUNS) {
+  const b = finalBatch(n), batch = {};
+  do { const seed = b.seed(); b.add(batch.run ? batch.run(seed) : simAttack({ ...opt, seed }, P, batch)); } while (!b.done());
+  return b.result();
+}
+const RaidSimApi = { simAttack, simMean, simFinal, finalBatch, finalEstimate, FINAL_RUNS, deckKf, A, get SK() { return SK; }, P0, LOCS, init(skills) { SK = skills; } };
 if (typeof module !== 'undefined' && module.exports) module.exports = RaidSimApi; else (typeof window !== 'undefined' ? window : self).RaidSim = RaidSimApi;   // 網頁或 Web Worker 都能用

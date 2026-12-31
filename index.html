@@ -7404,8 +7404,8 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_HTML_VER = '157';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
-        const RAID_RECO_VER = 170;
+        const RAID_RECO_HTML_VER = '158';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
+        const RAID_RECO_VER = 171;
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -7716,7 +7716,9 @@
         const RAID_SIM_PLAY_LOW = 0.9, RAID_SIM_PICK_LOW = 0.85;   // 配卡：比照推薦打少一成五以上標紅（11/10 那場 47 人標 6 人；照推薦打≈100%，中位數 95%）
         const RAID_PICK_MIN_CYCLES = 2;   // 配卡滿 2 整輪才標紅，只有 1 輪顯示灰色「參考」（照推薦打的人單看一輪也有 ±5%）
         const RAID_LOG_OVERALL_LOW = 0.9;      // 同級水準偏低：這場均傷低於同條件應有的 90%（最近 7 場每場 4～8 人，平均 6 人）
-        let raidClanData = null, raidClanDataLoading = false;   // 官方 clan_data：playerCode → { tree（研究樹換算值）, raw }
+        let raidClanData = null, raidClanDataLoading = false;
+        const RAID_CLAN_CHECK_MS = 5 * 60 * 1000, RAID_CLAN_RETRY_MS = 60 * 1000;
+        let raidClanDataPending = null, raidClanDataNextCheck = 0, raidClanDataCheckFailed = false;   // 官方 clan_data：playerCode → { tree（研究樹換算值）, raw }
         /* 換了突襲水晶、伺服器還沒抓到（遊戲限制帳號資料 12 小時才能抓一次）：玩家在突襲水晶頁自己標現在放水晶的卡，
            只存在自己手機（只影響這支手機看到的推薦，誰都改不到別人的）；伺服器之後抓到比這份新的帳號資料，就自動改回伺服器的 */
         const RAID_CRYSTAL_OV_KEY = 'tt2_crystal_ov';
@@ -7784,16 +7786,42 @@
             return `<div style="margin:6px 0; padding:8px; background:#fff; border:1px solid #eadfcc; border-radius:12px;"><div style="font-size:13px; font-weight:900; color:#5b2c83;">點選放水晶的卡</div>${rows}
                 <div style="display:flex; gap:6px; margin-top:8px;">${ok ? btn('儲存', 'crystalOvSave()', '#6a3d9a', '#fff') : '<span style="font-size:12px; color:#c0392b; align-self:center;">每一類要選滿</span>'}${btn('取消', 'crystalOvEdit = null; renderCrystalReco();', '#f3ece2', '#5a4a3a')}</div></div>`;
         }
-        async function raidLoadClanData() {
-            if (raidClanData || raidClanDataLoading || raidLogDemoActive) return raidClanData;
+        function raidLoadClanData(force = false) {
+            if (raidLogDemoActive) return Promise.resolve(raidClanData);
+            if (raidClanDataPending) return raidClanDataPending;
+            if (!force && Date.now() < raidClanDataNextCheck) return Promise.resolve(raidClanData);
             raidClanDataLoading = true;
+            raidClanDataPending = raidLoadClanDataNow(force).finally(() => { raidClanDataLoading = false; raidClanDataPending = null; const el = document.getElementById('raid-clan-sync-status'); if (el) el.innerHTML = raidClanSyncStatus(); });
+            return raidClanDataPending;
+        }
+        async function raidLoadClanDataNow(force) {
             try {
                 const relayUrl = RAID_DEFAULT_RELAY_URL;
-                /* 伺服器 12 小時才跟官方更新一次：手機上存 2 小時內的就直接用（每次打開網頁省約 80KB） */
-                let j = null; const cc = await ncGet('clan-data'); if (cc && cc.j && Date.now() - cc.at < 2 * 3600 * 1000) j = cc.j;
-                if (!j) { j = await (await fetch(`${relayUrl}/clan-data`)).json(); if (j && j.data) ncPut('clan-data', { at: Date.now(), j }); }
+                // 官方快照每 12 小時更新；前端每 5 分鐘檢查，不另外呼叫官方 API。
+                let j = null, members = raidClanData?.members || null, offline = false;
+                const cc = !raidClanData ? await ncGet('clan-data') : null;
+                if (!force && cc?.j && Date.now() - cc.at < RAID_CLAN_CHECK_MS) { j = cc.j; members = cc.members || null; }
+                else {
+                    try {
+                        const [r, cm] = await Promise.all([fetch(`${relayUrl}/clan-data`, { cache: 'no-store' }), fetch(`${relayUrl}/clan-members`, { cache: 'no-store' }).then(r => r.ok ? r.json() : null).catch(() => null)]);
+                        if (!r.ok) throw new Error('clan-data HTTP ' + r.status);
+                        j = await r.json();
+                        if (!Number(j?.at) || !Array.isArray(j?.data?.players_data) || !j.data.players_data.length) throw new Error('沒有有效的公會快照');
+                        if (Array.isArray(cm?.members) && cm.members.length) members = cm.members;
+                        if (!raidClanData || Number(j.at) >= Number(raidClanData.at)) { ncPut('clan-data', { at: Date.now(), j: JSON.parse(JSON.stringify(j)), members }); }
+                    } catch (e) {
+                        offline = true; raidClanDataCheckFailed = true;
+                        raidClanDataNextCheck = Date.now() + RAID_CLAN_RETRY_MS;
+                        if (raidClanData || !cc?.j) return raidClanData;
+                        j = cc.j; members = cc.members || null; // 離線仍可看上一份，不能當成已更新
+                    }
+                }
                 const list = j && j.data && Array.isArray(j.data.players_data) ? j.data.players_data : null;
-                if (list) {
+                if (!list?.length || !Number(j.at) || (raidClanData && Number(j.at) < Number(raidClanData.at))) { raidClanDataCheckFailed = true; raidClanDataNextCheck = Date.now() + RAID_CLAN_RETRY_MS; return raidClanData; }
+                const memberKey = rows => JSON.stringify((rows || []).map(p => [p.playerCode || p.player_code, p.name]).sort((a,b) => String(a[0]).localeCompare(String(b[0]))));
+                const changed = !raidClanData || Number(j.at) !== Number(raidClanData.at) || memberKey(members) !== memberKey(raidClanData.members);
+                if (!offline) { raidClanDataCheckFailed = false; raidClanDataNextCheck = Math.min(Date.now() + RAID_CLAN_CHECK_MS, cc && j === cc.j ? cc.at + RAID_CLAN_CHECK_MS : Infinity); }
+                if (changed) {
                     const m = new Map();
                     list.forEach(p => {
                         const t = p.raid_research_tree || {}, g = (k) => Number(t[k]) || 0;
@@ -7803,15 +7831,41 @@
                             * (1 + (RAID_ENEMY_INDEX[boss] ? g('RaidEnemy' + RAID_ENEMY_INDEX[boss] + 'Damage') : en));
                         const loy = RAID_LOYALTY_MULT[Math.max(0, Math.min(12, Number(p.loyalty_level) || 0))];
                         const necroMult = (1 + (g('ArmorDamage') + g('BodyDamage')) / 2) * (1 + (g('HeadDamage') + g('ChestDamage') + g('LimbDamage')) / 3) * (1 + en);   // 死靈熊研究的突襲加成倍率
-                        m.set(p.player_code, { partMult, loy, necroMult, raw: p });
+                        m.set(p.player_code, { partMult, loy, necroMult, raw: p, at: Number(j.at) });
                     });
-                    raidClanData = { at: j.at, byCode: m };
+                    raidClanData = { at: Number(j.at), byCode: m, members };
                     try { raidCrystalOv = JSON.parse(localStorage.getItem(RAID_CRYSTAL_OV_KEY) || '{}') || {}; } catch (e) { raidCrystalOv = {}; }
                     raidCrystalOvApply();
+                    // 新快照只使卡片資料失效；不用重新抓取／改寫攻擊紀錄。
+                    allCardLevelsAt = 0;
+                    cardUpMem.clear(); cardUpOddsMem.k = '';
+                    if (allCardLevels) cardLevelsApplyClan(allCardLevels);
                     if (typeof renderRaidLogQueryResult === 'function' && raidLogPanelShown()) renderRaidLogQueryResult();
+                    const cardModal = document.getElementById('cardlv-modal');
+                    if (cardModal?.style.display === 'block') {
+                        cardLevelsRefreshOptions();
+                        if (document.getElementById('cardlv-guild')?.style.display !== 'none') cardLevelsGuild();
+                        else { const name = document.getElementById('cardlv-name')?.textContent; if (name) cardLevelsShow(name); }
+                    }
+                    const deckBox = document.getElementById('decksim-box');
+                    if (deckBox?.offsetParent) { if (!deckSimBusy) deckSimRes = null; renderDeckSim(); }
                 }
-            } catch (e) {} finally { raidClanDataLoading = false; }
+            } catch (e) { raidClanDataCheckFailed = true; raidClanDataNextCheck = Date.now() + RAID_CLAN_RETRY_MS; }
             return raidClanData;
+        }
+        // 休眠不下載；回到頁面及定期檢查。單一 promise 防止多頁功能重複請求。
+        setInterval(() => { if (!document.hidden && raidClanData) raidLoadClanData(); }, 60000);
+        document.addEventListener('visibilitychange', () => { if (!document.hidden && raidClanData) raidLoadClanData(); });
+        function raidClanActive(v) {
+            const members = raidClanData?.members;
+            return !Array.isArray(members) || members.some(p => (p.playerCode || p.player_code) === v.raw?.player_code);
+        }
+        function raidClanSyncStatus() {
+            if (!raidClanData) return '尚未取得官方資料';
+            const rows = [...raidClanData.byCode.values()].filter(raidClanActive);
+            const total = raidClanData.members?.length || rows.length, covered = rows.filter(v => v.raw?.cards?.length).length;
+            const stale = Date.now() - Number(raidClanData.at) > (13 * 3600 * 1000);
+            return `官方快照：${new Date(raidClanData.at).toLocaleString()}｜卡片資料 ${covered}/${total} 人${raidClanDataCheckFailed ? '｜連線失敗，保留舊資料' : stale ? '｜官方快照逾期' : ''}${covered < total ? '｜有成員尚無官方卡片資料' : ''}`;
         }
         // 最小平方法：X（每列含常數 1）、y → 係數
         function raidLsq(X, y) {
@@ -13007,6 +13061,8 @@
             const vers = [0, 1, 2, 3, 4, 5].map(d => RAID_RECO_VER - d).filter(v => v >= 132), keys = vers.map(v => k0.replace(`recorun_v${RAID_RECO_VER}_`, `recorun_v${v}_`));
             const got = Object.fromEntries(keys.map(k => [k, recoLocalGet(k)]));
             for (let i = 0; i < keys.length; i++) { const rem = got[keys[i]]; if (rem && Array.isArray(rem.rows) && rem.rows.length) {
+                const acct = raidAccountInfo(r.player);
+                if (!acct || !raidCardLevelsEqual(rem.lv, currentCardLevels(acct))) continue;
                 const ent = { ...rem, used: new Set(rem.used || []), calcAt: rem.calcAt || rem.at };
                 if (rem.rows?.some(x => x.nextBoss)) {
                     const band = raidSplitBand(raidState, raidBannedParts, rem.n);
@@ -13593,6 +13649,9 @@
         /* 帳號整體強度：點擊基礎傷害（突襲等級、忠誠度）、死靈熊研究。沿用上次的推薦前比對，差超過 1%（研究差 0.5%）就重算 */
         function raidRecoPower(me) { if (!me) return null; const nc = me.necro || {}; return { tau: Math.round((me.tau || 0) * 10) / 10, nc: ['armor', 'body', 'head', 'chest', 'limb', 'enemy'].map(k => Math.round((Number(nc[k]) || 0) * 1000) / 1000) }; }
         function raidRecoPowerWhy(a, b) { if (!b) return ''; if (!a || !(a.tau > 0) || !Array.isArray(a.nc)) return '上次的推薦沒記帳號強度（舊版存的）'; if (Math.abs(b.tau / a.tau - 1) > 0.01) return `帳號強度變了（點擊基礎 ${a.tau}→${b.tau}）`; const i = b.nc.findIndex((x, k) => Math.abs(x - (a.nc[k] || 0)) > 0.005); return i >= 0 ? '死靈熊研究變了' : ''; }
+        function raidCardLevelsEqual(a, b) {
+            return !!a && !!b && [...new Set([...Object.keys(a), ...Object.keys(b)])].every(c => (Number(a[c]) || 0) === (Number(b[c]) || 0));
+        }
         function raidRecoReuse(name, sig, used, n, lvNow, pwNow) {
             const L = raidRecoLast.get(name + raidRecoModeKey()); raidRecoReuse.why = '';
             if (!L || !(L.rows && L.rows.length)) { raidRecoReuse.why = '沒有上次的推薦'; return null; }
@@ -13627,7 +13686,7 @@
             // 別人把盔甲打掉：某個部位從「盔甲夠打完整刀」變成「打到一半會破甲」（或反過來），模擬出來的傷害會變
             const shortB = Object.entries(need).find(([k, d]) => { const a0 = (L.armorAt || {})[k] || 0, a1 = Math.max(0, Number((P[k] || {}).armor) || 0), mx = Number((P[k] || {}).armorMax) || a0; return a0 > 0 && (d > a0) !== (d > a1) && raidHpBucket(a0, mx) !== raidHpBucket(a1, mx); });
             if (!hold && (shortHp || shortA || shortB)) { raidRecoReuse.why = shortHp ? `部位剩的血吃不下（${raidPartLabel ? raidPartLabel(shortHp[0]) : shortHp[0]}）` : shortA ? `盔甲不夠盔甲組打（${shortA[0]}）` : `別人把盔甲打掉、破甲時機變了（${shortB[0]}）`; return null; }
-            if (lvNow && rows.some(x => (x.rawCards || x.cards || []).some(c => (lvNow[c] || 0) !== (L.lv[c] || 0)))) { raidRecoReuse.why = '卡片等級變了（換水晶／升級）'; return null; }
+            if (lvNow && !raidCardLevelsEqual(L.lv, lvNow)) { raidRecoReuse.why = '卡片等級變了（換水晶／升級）'; return null; }
             { const pw = raidRecoPowerWhy(L.pw, pwNow); if (pw) { raidRecoReuse.why = pw; return null; } }   // 要沿用的組，卡片等級變了
             return rows;
         }
@@ -13638,7 +13697,7 @@
         /* 這場的加成類型（加成數值＋延長秒數）：換場次時加成不同，上一場加成算的推薦不能先拿出來顯示（Steven：換場後第一次按推薦，先跳出上一場加成的牌組）；加成一樣才沿用 */
         let raidRecoBuffLast = null;
         async function raidRecoBuffReady() { if (raidRecoBuffLast == null) { try { await raidSimEnv(); } catch (e) {} } return raidRecoBuffLast; }
-        function raidRecoSameTurn(sigA, sigB) { const a = String(sigA || '').split('|'), b = String(sigB || '').split('|'); return a.length >= 9 && [0, 1, 3, 4, 5, 6, 8].every(i => a[i] === b[i]); }   // raidRecoStateSig：王、第幾輪、剩幾刀、用過的卡、加成類型
+        function raidRecoSameTurn(sigA, sigB) { const a = String(sigA || '').split('|'), b = String(sigB || '').split('|'); return a.length >= 10 && [0, 1, 3, 4, 5, 6, 8, 9].every(i => a[i] === b[i]); }   // raidRecoStateSig：王、第幾輪、剩幾刀、用過的卡、加成類型
         function raidRecoStaleHtml(name, pct) {
             let h = raidLogRecoStale.get(name); if (!h) return null;
             { const r = (raidLogLastRanked || []).find(x => x && x.player === name), m = h.match(/^<!--([^>]*)-->/); if (r && !(m && raidRecoSameTurn(m[1], raidRecoStateSig(r)))) return null; }
@@ -13739,13 +13798,18 @@
                 raidLogRenderPlayerReco(r);
             });
         }
-        function raidRecoStateSig(r) { const ci = raidPlayerCycleInfo(r.player, r.attacks); return ['s2', raidNextOn() ? raidSplitBand(raidState, raidBannedParts, ci.remaining) : 'off', raidNextRaidPending() ? 'next' : '', raidBossId(), ci.cycle, ci.remaining, [...(ci.used || [])].sort().join('+'), raidRecoFinPref.has(r.player) ? (raidRecoFinPref.get(r.player) ? 'F1' : 'F0') : 'Fa', raidRecoBuffLast || '?'].join('|'); }
+        function raidRecoStateSig(r) { const ci = raidPlayerCycleInfo(r.player, r.attacks); return ['s2', raidNextOn() ? raidSplitBand(raidState, raidBannedParts, ci.remaining) : 'off', raidNextRaidPending() ? 'next' : '', raidBossId(), ci.cycle, ci.remaining, [...(ci.used || [])].sort().join('+'), raidRecoFinPref.has(r.player) ? (raidRecoFinPref.get(r.player) ? 'F1' : 'F0') : 'Fa', raidRecoBuffLast || '?', raidClanCardSignature(r)].join('|'); }
+        function raidClanCardSignature(r) {
+            const p = raidAccountInfo(r.player)?.raw;
+            return p ? JSON.stringify([(p.cards || []).map(c => [c.skill_name, c.level]).sort(), (p.boosted_cards || []).map(c => [c.skill_name, c.boost_level]).sort()]) : '?';
+        }
         const raidRecoGen = new Map();   // 每次重畫推薦加 1：只有最新那一次算完才寫畫面
         // 正在算的時候，畫面因為別人出刀、血量變而重畫：這個人自己的狀態（輪次、剩幾刀、用過的卡、開關）沒變就不從頭重算，
         // 只把目前進度畫回新的框，記一個「待更新」；算完再補一次（血量變的部分沿用快取，很快）
         const raidRecoBusy = new Map();
         const RAID_RECO_MIN_GAP_MS = 20000, raidRecoLastDone = new Map(), raidRecoOwnSig = new Map(), raidRecoDefer = new Map();   // 別人出刀觸發的重算：同一個人 20 秒內最多算一次
         async function raidLogRenderPlayerReco(r) {
+            await raidLoadClanData();
             if (raidRecoBuffLast == null) await raidRecoBuffReady();   // 第一次：先知道這場的加成類型，才知道存的推薦能不能先顯示
             const sig = raidRecoStateSig(r) + '|' + raidRecoVoidOn(r) + '|' + (raidNextOn() ? 'next' : '');   // 開關（含「下一隻」）切了就不是同一次計算
             const b = raidRecoBusy.get(r.player);
@@ -15147,6 +15211,7 @@
             const cards3 = deckSimSel();
             deckSimBusy = true; deckSimRes = { busy: true }; renderDeckSim();
             try {
+                await raidLoadClanData();
                 const P = raidPlayerP(await raidSimLoad(), deckSimPlayer); await raidSimLoadDeckList();
                 const env = await raidSimEnv();
                 const v = raidClanData.byCode.get(deckSimPlayer);
@@ -15171,9 +15236,9 @@
         async function renderDeckSim(keepSearch) {
             const box = document.getElementById('decksim-box'); if (!box) return;
             if (!raidClanData) { box.innerHTML = '<div style="text-align:center; color:#8a7a6a; font-size:12px;">載入公會資料中…</div>'; try { await raidLoadClanData(); } catch (e) {} if (!raidClanData) return; }
-            const players = [...raidClanData.byCode.values()].map(v => v.raw).filter(p => p && p.name).sort((a, b) => raidShortName(a.name).localeCompare(raidShortName(b.name), 'zh-Hant'));
+            const players = [...raidClanData.byCode.values()].filter(raidClanActive).map(v => v.raw).filter(p => p && p.name).sort((a, b) => raidShortName(a.name).localeCompare(raidShortName(b.name), 'zh-Hant'));
             if (!deckSimPlayer) { try { const me = localStorage.getItem(CARDLV_ME_KEY); const hit = players.find(p => p.name === me); deckSimPlayer = hit ? hit.player_code : null; } catch (e) {} }
-            if (!deckSimPlayer && players[0]) deckSimPlayer = players[0].player_code;
+            if (!players.some(p => p.player_code === deckSimPlayer)) deckSimPlayer = players[0]?.player_code || null;
             const v = raidClanData.byCode.get(deckSimPlayer), p = v && v.raw;
             const qEl = document.getElementById('decksim-q'), qVal = keepSearch && qEl ? qEl.value : '';
             const sel = `<select onchange="deckSimPick(this.value)" style="flex:1; min-width:0; font:inherit; font-size:14px; font-weight:700; padding:7px 9px; border:1px solid #e2d7c5; border-radius:8px; background:#fff;">${players.map(x => `<option value="${escapeHtml(x.player_code)}" ${x.player_code === deckSimPlayer ? 'selected' : ''}>${escapeHtml(raidShortName(x.name))}</option>`).join('')}</select>`;
@@ -15181,7 +15246,7 @@
             let env = null; try { if (raidState && raidState.parts) env = await raidSimEnv(); } catch (e) {}
             const me = p && env ? raidSimPlayerNow(v, env) : null;
             const lvOf = (id) => me ? (me.lv[id] || 0) : raidSimBaseLevel(p || {}, id);
-            const owned = p ? (p.cards || []).map(c => c.skill_name).filter(id => lvOf(id) > 0) : [];   // 牌組頁自己挑卡：全部的卡都列（天體靜態、宇宙激光只是推薦不用，這裡照樣能模擬）
+            const owned = p ? (me ? Object.keys(me.lv) : (p.cards || []).map(c => c.skill_name)).filter(id => lvOf(id) > 0) : [];   // 牌組頁自己挑卡：全部的卡都列（天體靜態、宇宙激光只是推薦不用，這裡照樣能模擬）
             if (!crystalSkills) { try { crystalSkills = await (await fetch('raid-sim/skills.json?v=1')).json(); } catch (e) { crystalSkills = {}; } }
             const groups = Object.keys(CRYSTAL_CAT).map(cat => [cat, owned.filter(id => (crystalSkills[id] || {}).cat === cat).sort((a, b) => lvOf(b) - lvOf(a))]);
             const col = { Burst: '#f3dfe3', Affliction: '#e8ddf3', Support: '#dcefdc' };
@@ -15295,7 +15360,7 @@
             if (!crystalSkills) { try { crystalSkills = await (await fetch('raid-sim/skills.json?v=1')).json(); } catch (e) { crystalSkills = {}; } }
             try { await ensureServerRaidDataFresh(true); } catch (e) {}
             if (!raidClanData) { box.innerHTML = '<div style="font-size:12px; color:#c0392b; text-align:center;">拿不到公會資料</div>'; return; }
-            const players = [...raidClanData.byCode.values()].map(v => v.raw).filter(p => p && p.name).sort((a, b) => raidShortName(a.name).localeCompare(raidShortName(b.name), 'zh-Hant'));
+            const players = [...raidClanData.byCode.values()].filter(raidClanActive).map(v => v.raw).filter(p => p && p.name).sort((a, b) => raidShortName(a.name).localeCompare(raidShortName(b.name), 'zh-Hant'));
             if (!crystalPlayer) { try { const me = localStorage.getItem(CARDLV_ME_KEY); const hit = players.find(p => p.name === me); crystalPlayer = hit ? hit.player_code : null; } catch (e) {} }
             if (!crystalPlayer && players[0]) crystalPlayer = players[0].player_code;
             const p = players.find(x => x.player_code === crystalPlayer);
@@ -16074,12 +16139,18 @@
             </div>`;
             m.style.display = 'block';
             await Promise.all([loadAllCardLevels(), cardCsvLoad()]);
+            cardLevelsRefreshOptions();
             const sel = document.getElementById('cardlv-sel');
-            if (sel) sel.innerHTML = '<option value="">選擇玩家</option>' + Object.keys(allCardLevels || {}).sort((a, b) => a.localeCompare(b, 'zh-Hant')).map(n => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
             // 上次選的玩家（存在瀏覽器 localStorage，網頁更新版本也不會清掉）：打開就直接顯示
             let lastMe = null; try { lastMe = localStorage.getItem(CARDLV_ME_KEY); } catch (e) {}
             if (lastMe && allCardLevels && allCardLevels[lastMe]) { if (sel) sel.value = lastMe; cardLevelsShow(lastMe); }
             cardLevelsTab('guild');   // 預設顯示公會總覽（「我的卡片」分頁照樣記著上次選的玩家）
+        }
+        function cardLevelsRefreshOptions() {
+            const sel = document.getElementById('cardlv-sel'); if (!sel) return;
+            const prev = sel.value;
+            sel.innerHTML = '<option value="">選擇玩家</option>' + Object.keys(allCardLevels || {}).sort((a,b) => a.localeCompare(b, 'zh-Hant')).map(n => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
+            if (prev && allCardLevels?.[prev]) sel.value = prev;
         }
         function cardLevelsSuggest(q) {
             const box = document.getElementById('cardlv-sug');
@@ -16147,7 +16218,7 @@
         function cardUpLikely() {
             const k = raidClanData.at + '|' + attackCacheVersion; if (cardUpOddsMem.k === k) return cardUpOddsMem.v;
             const n = {}, real = {}, pick = {}, sea = raidSimSeasonBonus() || {}, inc = (o, id) => { o[id] = (o[id] || 0) + 1; };
-            [...raidClanData.byCode.values()].map(v => v.raw).filter(p => p && p.cards && p.cards.length).forEach(p => {
+            [...raidClanData.byCode.values()].filter(raidClanActive).map(v => v.raw).filter(p => p && p.cards && p.cards.length).forEach(p => {
                 const own = {}; p.cards.forEach(c => { if (Number(c.level) > 0) own[c.skill_name] = Number(c.level); });
                 const slots = crystalSlotsOf(p), on = new Set((p.boosted_cards || []).map(b => b.skill_name)), X = cardUpCrystal(p, own, slots, on);
                 Object.keys(own).forEach(id => { const c = crystalSkills[id] && crystalSkills[id].cat; if (!c || !slots[c] || !slots[c].n || !cardUpGap(id, own[id], slots[c].L, sea)) return; inc(n, id); if (on.has(id)) inc(real, id); if (X[c] && X[c].has(id)) inc(pick, id); }); });
@@ -16200,7 +16271,7 @@
                 if (!cardUpWait && !bad) cardUpPrep().then(cardUpDraw); return; }
             const U = cardUpUse(), tabs = [['all', '綜合'], ...CARD_UP_GROUPS.filter(([k]) => U[k])]; if (!tabs.some(x => x[0] === cardUpSel)) cardUpSel = 'all';
             const chips = `<div style="display:grid; grid-template-columns:repeat(${tabs.length}, 1fr); gap:2px; padding:2px; background:rgba(118,118,128,0.12); border-radius:9px; margin-bottom:7px;">${tabs.map(([k, l]) => `<button onclick="cardUpPick('${k}')" style="border:none; border-radius:7px; padding:6px 0; font:inherit; font-size:12.5px; white-space:nowrap; font-weight:${k === cardUpSel ? 800 : 600}; background:${k === cardUpSel ? '#fff' : 'transparent'}; color:${k === cardUpSel ? '#8b263e' : '#4a3728'}; box-shadow:${k === cardUpSel ? '0 1px 3px rgba(0,0,0,0.12)' : 'none'};">${l}</button>`).join('')}</div>`;
-            const P = [...raidClanData.byCode.values()].map(v => v.raw).filter(p => p && p.cards && p.cards.length);
+            const P = [...raidClanData.byCode.values()].filter(raidClanActive).map(v => v.raw).filter(p => p && p.cards && p.cards.length);
             if (g) {
                 const rows = P.map(p => ({ p, up: cardUpFor(p, cardUpSel).slice(0, 3) })).filter(r => r.up.length).sort((a, b) => b.up[0].cp - a.up[0].cp);
                 let me = null; try { me = localStorage.getItem(CARDLV_ME_KEY); } catch (e) {}
@@ -16222,15 +16293,18 @@
                     + (cry.length ? `<div style="margin-top:5px; padding-top:6px; border-top:1px solid #eadfcc; font-size:12.5px; font-weight:700; color:#5a3a2a;">放水晶就好，不用升</div><div style="display:flex; flex-wrap:wrap; gap:5px; margin-top:4px;">${cry.map(id => cardUpIcon(id, 28)).join('')}</div>` : '')); }
         }
         const CARDLV_ME_KEY = 'tt2_cardlv_me';
+        let cardLevelsShowGen = 0;
         async function cardLevelsShow(name) {
+            const gen = ++cardLevelsShowGen;
             try { localStorage.setItem(CARDLV_ME_KEY, name); } catch (e) {}
             { const sel = document.getElementById('cardlv-sel'); if (sel && sel.value !== name) sel.value = name; }
             const lv = { ...((allCardLevels && allCardLevels[name]) || {}) };
             try {
-                if (!raidClanData) await raidLoadClanData();
+                await raidLoadClanData();
                 const acct = raidAccountInfo(name);
                 if (acct?.raw) Object.assign(lv, currentCardLevels(acct));
             } catch (e) {}
+            if (gen !== cardLevelsShowGen) return;
             const med = guildCardMedians();
             document.getElementById('cardlv-name').textContent = name;
             const body = document.getElementById('cardlv-body');
@@ -16241,7 +16315,7 @@
             const icon = (id, sz) => raidCardImage(id) ? `<img loading="lazy" src="${raidCardImage(id)}" alt="" title="${escapeHtml(raidCardLabel(id))}" style="width:${sz}px; height:${sz}px; border-radius:6px; vertical-align:middle;">` : escapeHtml(raidCardLabel(id));
             const sec = (title, inner) => `<div style="margin-top:12px; padding:8px; border-radius:10px; background:#fbf6ee; border:1px solid #eadfcc;"><div style="font-size:13px; font-weight:800; color:#5a3a2a; margin-bottom:5px;">${title}</div>${inner}</div>`;
             const [{ use, top }] = await Promise.all([cardUsageStats(), raidLoadClanData(), raidLoadClanHistory(), raidExpectedPrep()]);
-            if (document.getElementById('cardlv-name').textContent !== name) return;
+            if (gen !== cardLevelsShowGen || document.getElementById('cardlv-name').textContent !== name) return;
             // ⓪ 帳號資料（官方 clan_data，每 12 小時更新）
             const acct = raidAccountInfo(name);
             if (acct) body.insertAdjacentHTML('beforeend', sec('帳號資料', raidAccountHtml(acct, icon)));
@@ -17034,10 +17108,17 @@
             for (const a of serverAttackLogCache || []) {
                 if (!a || a.placeholder || a.playerCode !== code || a.raidStartedAt !== latest ||
                     !a.cards || a.cards.some(c => c.name === 'MagicPotion')) continue;
-                const ts = Date.parse(a.attackDatetime) || Number(a.ts) || 0;
+                const ts = Number(a.ts) || Date.parse(a.attackDatetime) || 0;
+                const snapshotAt = Number(v.at || raidClanData?.at) || 0;
+                if (!(ts > 0)) continue;
                 for (const c of a.cards) {
-                    const level = Number(c.level);
-                    if (level > 0 && me.lv[c.name] && ts >= (seen.get(c.name) || 0)) {
+                    let level = Number(c.level);
+                    if (c.name && level > 0 && ts >= (seen.get(c.name) || 0)) {
+                        // 水晶效果在本場固定：保留實際出刀的水晶等級，但較新的官方「原始卡等」不能被舊刀壓低。
+                        if (ts <= snapshotAt) {
+                            const base = Number((v.raw.cards || []).find(x => x.skill_name === c.name)?.level) || 0;
+                            if (base > 0) level = Math.max(level, base + (Number(env.season?.[c.name]) || 0));
+                        }
                         seen.set(c.name, ts);
                         me.lv[c.name] = level;
                     }
@@ -18055,13 +18136,13 @@
                 dmg: (a) => { const x = gr.map.get(a.p.player_code); return x ? x.g : -1e9; },
             };
             const sk = sortVal[raidAccountSort] ? raidAccountSort : 'necro';
-            const list = [...raidClanData.byCode.values()].map(v => raidAccountSummary(v)).sort((x, y) => sortVal[sk](y) - sortVal[sk](x));
+            const list = [...raidClanData.byCode.values()].filter(raidClanActive).map(v => raidAccountSummary(v)).sort((x, y) => sortVal[sk](y) - sortVal[sk](x));
             const th = (t2, key) => `<th onclick="raidAccountSortBy('${key}')" style="padding:4px 2px; font-size:12px; color:${key === sk ? '#5a3a2a' : '#8a7a6a'}; font-weight:${key === sk ? 800 : 700}; text-align:right; white-space:nowrap; cursor:pointer; user-select:none;">${t2}${key === sk ? '▼' : ''}</th>`;
             const td = (t2, st) => `<td style="padding:3px 2px; font-size:13.5px; line-height:1.15; text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; ${st || ''}">${t2}</td>`;
             // 死靈熊升級欄：最近 7 天升了幾級；紀錄還不到 7 天時從開始記錄那天算（欄名寫起算日）
             const g7 = list.map(a => raidNecroGrowth7(a.p.player_code)).find(Boolean);
             const g7Head = !g7 || g7.days >= 7 ? '7天' : `${g7.from.slice(5).replace('-', '/')}起`;
-            return `<div style="margin-top:4px; font-size:12.5px; font-weight:800; color:#5a3a2a;">帳號資料（官方，每 12 小時更新）${raidClanData.at ? `<span style="font-weight:700; color:#8a7a6a; font-size:12px;">　最後更新 ${(() => { const d = new Date(raidClanData.at); const z = (n) => String(n).padStart(2, '0'); return `${d.getMonth() + 1}/${d.getDate()} ${z(d.getHours())}:${z(d.getMinutes())}`; })()}</span>` : ''}</div>
+            return `<div style="font-size:12px; color:#5a3a2a; margin:6px 0;"><span id="raid-clan-sync-status">${raidClanSyncStatus()}</span> <button onclick="raidLoadClanData(true)" class="tt-btn2" style="font-size:12px; padding:3px 8px;">檢查更新</button></div><div style="margin-top:4px; font-size:12.5px; font-weight:800; color:#5a3a2a;">帳號資料（官方，每 12 小時更新）${raidClanData.at ? `<span style="font-weight:700; color:#8a7a6a; font-size:12px;">　最後更新 ${(() => { const d = new Date(raidClanData.at); const z = (n) => String(n).padStart(2, '0'); return `${d.getMonth() + 1}/${d.getDate()} ${z(d.getHours())}:${z(d.getMinutes())}`; })()}</span>` : ''}</div>
                 <div style="overflow-x:auto;"><table style="width:100%; border-collapse:collapse;"><tr><th style="padding:4px 3px; font-size:12px; color:#8a7a6a; text-align:left;">玩家</th>${th('死靈熊', 'necro')}${th(g7Head, 'grow')}${RAID_NECRO_NEXT_SHOW ? th('下一階', 'nx') : ''}${th('突襲', 'raid')}${th('卡片', 'card')}${th('靈魂', 'soul')}${RAID_GUILD_EXP_SHOW ? th('期望均傷', 'exp') : ''}${th('均傷', 'dmg')}</tr>
                 ${list.map((a, i) => `<tr style="border-top:${i > 0 && i % 10 === 0 ? '2px solid #c9a876' : '1px solid #f0e6d4'}; cursor:pointer;" onclick="cardLevelsTab('me'); cardLevelsShow(${escapeHtml(JSON.stringify(a.p.name)).replace(/"/g, '&quot;')})"><td style="padding:3px 2px; font-size:13.5px; white-space:nowrap; max-width:84px; overflow:hidden; text-overflow:ellipsis;" title="${escapeHtml(a.p.name)}">${escapeHtml(raidShortName(a.p.name))}</td>${td(a.necroLv, a.necroLv < med / 2 ? 'color:#c0392b; font-weight:800;' : 'font-weight:700;')}${(() => { const g = raidNecroGrowth7(a.p.player_code); return g ? td(g.gain > 0 ? '+' + g.gain : '0', g.gain > 0 ? 'color:#2e7d32; font-weight:700;' : 'color:#c0392b; font-weight:800;') : td('—', 'color:#857a6b;'); })()}${!RAID_NECRO_NEXT_SHOW ? '' : (() => { const x = nx.get(a.p.player_code); if (!x) return td('最高', 'color:#857a6b;'); return td(x.gap > 0 ? `差 ${x.gap} 等` : '可點', x.gap > 0 ? 'font-weight:700;' : 'color:#d35400; font-weight:800;') .replace('</td>', `<div style="font-size:12px; color:#2e7d32;">+${(x.gain * 100).toFixed(1)}%</div></td>`); })()}${td(a.p.player_raid_level)}${td(a.p.total_card_level)}${(() => { const n = Number(a.p.titan_souls) || 0; return td(n >= 10000 ? Math.round(n / 1000) + 'k' : (n / 1000).toFixed(1) + 'k', 'color:#6a5a4a;'); })()}${!RAID_GUILD_EXP_SHOW ? '' : (() => { const e = exp.get(a.p.player_code); if (!e) return td('—'); const low = e.actual && e.actual < e.expected * RAID_LOG_OVERALL_LOW; return td(escapeHtml(formatNumAlwaysM(e.expected)) + (e.actual ? `<div style="font-size:12px; color:${low ? '#d35400' : '#857a6b'}; font-weight:${low ? 800 : 400};">實際 ${Math.round(e.actual / e.expected * 100)}%</div>` : '')); })()}${(() => { const x = gr.map.get(a.p.player_code); if (!x) return td(gr.guild == null ? '…' : '—', 'color:#857a6b;'); const d = x.g - gr.guild; return td(`${x.g >= 0 ? '+' : ''}${Math.round(x.g * 100)}%`, d >= 0.05 ? 'color:#2e7d32; font-weight:800;' : d <= -0.1 ? 'color:#c0392b; font-weight:800;' : 'font-weight:700;').replace('</td>', `<div style="font-size:12px; color:#857a6b;">${escapeHtml(formatNumAlwaysM(x.last))}</div></td>`); })()}</tr>`).join('')}</table></div>`
                 + (gr.guild != null ? `<div style="font-size:12px; color:#8a7a6a; margin-top:4px;">均傷＝近 3 場比最早 3 場｜公會 ${gr.guild >= 0 ? '+' : ''}${Math.round(gr.guild * 100)}%｜綠＝超前　紅＝落後</div>` : '');
@@ -18822,8 +18903,9 @@
         // 每位玩家每張卡在「所有攻擊紀錄」裡最近一次的等級（伺服器 /card-levels，10 分鐘內不重抓）
         let allCardLevels = null, allCardLevelsAt = 0;
         let allCardLevelsPending = null;
-        function loadAllCardLevels() {
-            if (allCardLevels && Date.now() - allCardLevelsAt < 10 * 60 * 1000) return Promise.resolve(allCardLevels);
+        async function loadAllCardLevels() {
+            await raidLoadClanData();
+            if (allCardLevels && Date.now() - allCardLevelsAt < 10 * 60 * 1000) return cardLevelsApplyClan(allCardLevels);
             if (!allCardLevelsPending) allCardLevelsPending = loadAllCardLevelsNow().then(cardLevelsFillFromClan).finally(() => { allCardLevelsPending = null; });
             return allCardLevelsPending;
         }
@@ -18831,15 +18913,25 @@
         function currentCardLevels(v) {
             return raidSimPlayerNow(v, { morale: 0, season: raidSimSeasonBonus() }).lv;
         }
+        function cardLevelsApplyClan(map) {
+            if (!raidClanData || !map) return map;
+            const members = raidClanData.members;
+            if (Array.isArray(members)) {
+                const names = new Set(members.map(p => p.name));
+                Object.keys(map).filter(n => !names.has(n)).forEach(n => delete map[n]);
+            }
+            raidClanData.byCode.forEach(v => {
+                const p = v.raw;
+                const name = members?.find(x => (x.playerCode || x.player_code) === p?.player_code)?.name || p?.name;
+                if (raidClanActive(v) && name && p?.cards?.length) map[name] = currentCardLevels(v);
+            });
+            return map;
+        }
         async function cardLevelsFillFromClan(map) {
             try {
-                if (!raidClanData) await raidLoadClanData();
-                if (!raidClanData || !map) return map;
-                raidClanData.byCode.forEach(v => {
-                    const p = v.raw;
-                    if (p?.name && p.cards?.length) map[p.name] = currentCardLevels(v);
-                });
-                if (map === allCardLevels) allCardLevelsAt = Date.now();
+                await raidLoadClanData();
+                map = cardLevelsApplyClan(map || {});
+                allCardLevels = map; allCardLevelsAt = Date.now(); // 官方有資料時，即使歷史端點失敗也能顯示所有成員
             } catch (e) {}
             return map;
         }

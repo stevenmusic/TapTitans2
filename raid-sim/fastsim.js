@@ -91,7 +91,7 @@ const FastSim = (() => {
       return mt[k] = multRaw(kind, loc, w, r, p);
     };
     const hp = new Float64Array(16), pd = new Float64Array(8), track = !!opt.trackPart;
-    const hit = (loc, d) => {
+    const rawHit = (loc, d) => {
       if (!useHp) return d;
       const y = S.lay[loc];
       if (y === 2) return 0;
@@ -102,6 +102,13 @@ const FastSim = (() => {
       let nx = S.next.get(nk); if (!nx) { const lay = S.lay.slice(); lay[loc] = ny; S.next.set(nk, nx = stateOf(lay)); }
       S = nx; return h;
     };
+    const dealt = opt.trackDamage ? new Float64Array(8) : null;
+    const weights = ids.map(id => cal ? cal.card[id] || 1 : 1);
+    const hit = dealt ? (loc, d, di = -1) => {
+      const got = rawHit(loc, d);
+      dealt[loc] += got * (di < 0 ? (cal ? cal.tap : 1) : weights[di]);
+      return got;
+    } : rawHit;
     const bcm = (has.has('BurstBoost') ? 1.3 : 1) * (has.has('ExecutionersAxe') ? 1.1 : 1) * (1 + (buff.burstChance || 0));
     const acm = (P.affChanceMax ? Math.max(has.has('MentalFocus') ? 1.3 : 1, has.has('InnerTruth') ? 1.1 : 1) : (has.has('MentalFocus') ? 1.3 : 1) * (has.has('InnerTruth') ? 1.1 : 1)) * (1 + (buff.affChance || 0));
     const rnd = P.burstRandom || [], jit = P.burstJitter != null, J = P.burstJitter;
@@ -155,7 +162,7 @@ const FastSim = (() => {
       if (a === iFuse) fuseStart[loc] = t;
       e[n] = end; if (!n || end < minEnd[j]) minEnd[j] = end; cnt[j] = n + 1;
       if (!seen[j]) { seen[j] = 1; keys[loc * nA + keyN[loc]++] = a; }
-      if (aBub[a] && n + 1 >= 5) { by[aDi[a]] += hit(loc, bubPow[hasPotion ? live(loc * nA + iPot, t) : 0] * mult(AFF, loc, t)); cnt[j] = 0; }
+      if (aBub[a] && n + 1 >= 5) { by[aDi[a]] += hit(loc, bubPow[hasPotion ? live(loc * nA + iPot, t) : 0] * mult(AFF, loc, t), aDi[a]); cnt[j] = 0; }
     };
     let burstN = 0, hay = 0, charge = 0, tap = 0, histN = 0, hitBits = 0, hitN = 0;
     const click = (loc, t, bonus) => {
@@ -186,8 +193,8 @@ const FastSim = (() => {
           case 10: m = chain[Math.min(6, hitN || 1)]; break;
           case 11: { let n = 0; for (let a = 0; a < nA; a++) { const j = loc * nA + a; n += live(j, t); cnt[j] = 0; } m = 1 + n; }
         }
-        by[di] += hit(loc, pw * m * mult(BURST, loc, t));
-        if (bFx[b] === 5 && layer === 0 && P.flakRicochet !== false) { let n = 0; for (let x = 0; x < 8; x++) if (S.lay[x] === 1) pick[n++] = x; if (n) { const x = pick[Math.floor(R() * n)]; by[di] += hit(x, pw * mult(BURST, x, t)); } }
+        by[di] += hit(loc, pw * m * mult(BURST, loc, t), di);
+        if (bFx[b] === 5 && layer === 0 && P.flakRicochet !== false) { let n = 0; for (let x = 0; x < 8; x++) if (S.lay[x] === 1) pick[n++] = x; if (n) { const x = pick[Math.floor(R() * n)]; by[di] += hit(x, pw * mult(BURST, x, t), di); } }
         if (bWeak[b]) weakenEnd[loc] = t + P.weakenDur;
       }
       for (let a = 0; a < nA; a++) {
@@ -203,13 +210,13 @@ const FastSim = (() => {
       let s = (seed || 1) >>> 0; s = Math.imul(s ^ (s >>> 16), 0x45d9f3b) >>> 0; s = Math.imul(s ^ (s >>> 16), 0x45d9f3b) >>> 0; rs = (s ^ (s >>> 16)) >>> 0 || 1;
       if (hasTotem) for (const x of states.values()) x.mt.fill(NaN);
       if (P.totemLambda && hasTotem) { const L = Math.exp(-P.totemLambda); let k = 0, p = 1; do { k++; p *= R(); } while (p > L); totemLuck = (k - 1) / P.totemLambda; }
-      S = S0; hp.set(hp0); pd.fill(0); by.fill(0); acc.fill(0); thr.fill(NaN); weakenEnd.fill(-1); cnt.fill(0); keyN.fill(0); seen.fill(0);
+      S = S0; hp.set(hp0); pd.fill(0); if (dealt) dealt.fill(0); by.fill(0); acc.fill(0); thr.fill(NaN); weakenEnd.fill(-1); cnt.fill(0); keyN.fill(0); seen.fill(0);
       burstN = hay = charge = tap = histN = hitBits = hitN = 0;
       const fuseEven = hasFuse && nT > 1 ? (P.fuseEven ?? 1) : 1;   // 跟 raidsim.js 一樣：平均輪流點時核融炸彈打折
       for (let i = 0, ti = 0; i < taps; i++) {
         const t = i * dt;
         if (hasFuse) for (let q = 0; q < nTL; q++) { const l = TL[q], j = l * nA + iFuse; if (!cnt[j]) continue; const end = ends[j][0]; if (end > t + 1e-9) continue; cnt[j] = 0;
-          by[aDi[iFuse]] += hit(l, fusePow[hasPotion ? live(l * nA + iPot, t) : 0] * (1 + 0.5 * (end - fuseStart[l]) * durX) * mult(AFF, l, t) * fuseEven); }
+          by[aDi[iFuse]] += hit(l, fusePow[hasPotion ? live(l * nA + iPot, t) : 0] * (1 + 0.5 * (end - fuseStart[l]) * durX) * mult(AFF, l, t) * fuseEven, aDi[iFuse]); }
         click(T[ti], t, false); if (++ti === nT) ti = 0;
         if (hasAstral && (i + 1) % 5 === 0 && histN) click(hist[Math.floor(R() * histN)], t, true);
         if (!nA) continue;
@@ -225,7 +232,7 @@ const FastSim = (() => {
             else if (kd === 3) m = 1 + 0.1467 * Math.min(plagueCap, P.plagueOpen ? Math.max(ap, S.open) : ap);
             else if (kd === 4) { const ms = missOf(l); m = ms != null ? (P.decayK ?? 1) * Math.min(P.decayCap ?? 0.7, Math.max(0, ms)) : P.decayMissing; }
             else if (kd === 5) d = n * (1 + 0.13 * (t - since[l]));
-            by[aDi[a]] += hit(l, aPow[a][hasPotion ? live(l * nA + iPot, t) : 0] * d * m * dt * mult(AFF, l, t));
+            by[aDi[a]] += hit(l, aPow[a][hasPotion ? live(l * nA + iPot, t) : 0] * d * m * dt * mult(AFF, l, t), aDi[a]);
           }
         }
       }
@@ -235,6 +242,10 @@ const FastSim = (() => {
       if (cal) { o.tap *= cal.tap * calF; o.total = o.tap; for (let i = 0; i < N; i++) { by[i] *= (cal.card[ids[i]] || 1) * calF; o.total += by[i]; } }
       for (let i = 0; i < N; i++) o.by[ids[i]] = by[i];
       if (track) { const p = o.pd = {}; for (let l = 0; l < 8; l++) if (pd[l]) p[LOCS[l]] = pd[l]; }
+      if (dealt) {
+        const p = o.partDamage = {}; const sum = dealt.reduce((a,b) => a+b,0);
+        if (sum > 0) for (let l=0;l<8;l++) if (dealt[l]) p[LOCS[l]] = dealt[l] * (o.total/sum);
+      }
       return o;
     };
     run.aim = aim; return run;

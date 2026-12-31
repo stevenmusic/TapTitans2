@@ -1,7 +1,7 @@
 // 推薦牌組的計算：主畫面把「快速篩選」「精算 100 次」的工作丟給 1 個 Worker，算 50ms 休息 50ms（單核最多約 50%）
 // 算法跟 index.html 的 raidSimScreen／raidSimFinal 完全一樣（同樣的亂數種子），結果不變，只是比較快
-importScripts('raidsim.js?v=52');
-let fastOn = true, SKILLS = null; try { importScripts('fastsim.js?v=3'); } catch (e) { fastOn = false; }   // 快速引擎：結果跟 raidsim.js 逐位元相同；載不到就用原本的
+importScripts('raidsim.js?v=53');
+let fastOn = true, SKILLS = null; try { importScripts('fastsim.js?v=4'); } catch (e) { fastOn = false; }   // 快速引擎：結果跟 raidsim.js 逐位元相同；載不到就用原本的
 const ready = fetch('skills.json?v=1').then(r => r.json()).then(sk => { SKILLS = sk; RaidSim.init(sk); });
 // 回傳 run(seed)，run.aim(部位) 換打法。check：每個 Worker 每副牌第一次精算時拿原模擬器核對一刀，有任何不同就整個退回原模擬器（挑中的牌一定都經過精算）
 const fastChecked = new Set();
@@ -10,7 +10,13 @@ function engine(opt, P, check) {
   if (!fastOn) return slow();
   const run = FastSim.compile(opt, P, SKILLS); if (!run) return slow();
   const k = check && opt.deck.map(d => d[0]).join();
-  if (check && !fastChecked.has(k)) { const a = run(1000).total, b = RaidSim.simAttack({ ...opt, seed: 1000 }, P).total; if (a !== b) { fastOn = false; console.error('fastsim 不一致，改用原模擬器', k, a, b); return slow(); } fastChecked.add(k); }
+  if (check && !fastChecked.has(k)) {
+    const a = run(1000), b = RaidSim.simAttack({ ...opt, seed: 1000 }, P);
+    const partOK = !opt.trackDamage || RaidSim.LOCS.every(l =>
+      Math.abs((a.partDamage?.[l] || 0) - (b.partDamage?.[l] || 0)) <= 1e-9 * Math.max(1,b.total));
+    if (a.total !== b.total || !partOK) { fastOn = false; console.error('fastsim 不一致，改用原模擬器', k, a.total, b.total); return slow(); }
+    fastChecked.add(k);
+  }
   return run;
 }
 // 同一組牌比好幾種打法：只編譯一次，每種打法換目標部位
@@ -55,7 +61,7 @@ async function screen(P, base, cards, plans, lite, known, nr) {   // lite：配�
 }
 async function final(P, base, o, n) {
   const batch = RaidSim.finalBatch(n || FINAL_RUNS);
-  const run = engine({ ...base, targets: o.tg, trackPart: true }, P, true);
+  const run = engine({ ...base, targets: o.tg, trackPart: true, trackDamage: true }, P, true);
   do {
     if (BUSY_MS < 1e9) await tick();
     batch.add(trk(run(batch.seed())));

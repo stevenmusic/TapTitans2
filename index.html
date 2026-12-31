@@ -7346,7 +7346,7 @@
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
         const RAID_RECO_HTML_VER = '162';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
-        const RAID_RECO_VER = 186;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
+        const RAID_RECO_VER = 187;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -13249,6 +13249,21 @@
             const out=[];for(let mask=1;mask<(1<<tg.length);mask++)out.push(tg.filter((_,i)=>mask&(1<<i)));
             return out;
         }
+        // 完整列舉晨星搭配；歷史次數、等級排名都不是合法性條件。
+        function raidMorningPairDecks(lv, used) {
+            const MS = 'BarbedMorningstar';
+            if (!(lv[MS] > 0) || used.has(MS)) return [];
+            const own = Object.keys(lv).filter(c => c !== MS && lv[c] > 0 && !used.has(c) && !RAID_SIM_EXCLUDE.has(c) && raidCardImage(c)).sort();
+            const out = [];
+            for (let a = 0; a < own.length; a++) for (let b = a + 1; b < own.length; b++) {
+                const cards = [MS, own[a], own[b]];
+                if (!raidSimDeckBanned(cards)) out.push(cards);
+            }
+            return out;
+        }
+        function raidMorningCurrentTargets(env) {
+            return Object.keys(env.board || {}).filter(k => (env.hp[k] || 0) > 0 && raidMorningFull(env.board,[k]));
+        }
         function raidMorningPlan(B, hpA, hpB, order) {
             const keys=Object.keys(B), armor=keys.filter(k=>B[k].layer==='armor' && (hpA[k]||0)>0);
             const bodies=keys.filter(k=>B[k].layer==='body'&&(hpB[k]||0)>0).sort((a,b)=>hpB[b]-hpB[a]);
@@ -13537,7 +13552,7 @@
             const shortlist = items.filter(x=>allowed.has(deckKey(x)));
             const fresh = entry && Date.now()-entry.at < 86400000;
             const min = Math.min(items.length,Math.max(topN*2,40));
-            const full = !fresh || shortlist.length < min;
+            const full = card === 'BarbedMorningstar' || !fresh || shortlist.length < min;
             const result = await raidSimEvalPool(P,env,me,full ? (card === "CrushingVoid" ? await raidVoidShortlist(P,env,me,items) : items) : shortlist,1,progress,topN);
             if (full && !used.size && result.length) {
                 const cards = [...result].sort((a,b)=>b.avg-a.avg).slice(0,100).map(deckKey);
@@ -13570,16 +13585,14 @@
             const msNeed = Object.keys(plan.board).filter(k => env.board[k] && env.board[k].layer === 'armor' && plan.board[k].layer === 'body').reduce((t, k) => t + ((env.hpA || {})[k] || 0), 0);
             const hpSimS = { ...(env.hpSim || {}) }, hpS = { ...env.hp }, hpAS = { ...env.hpA }, missS = { ...(env.miss || {}) }; Object.keys(plan.board).forEach(k => { if (env.board[k].layer === 'armor' && plan.board[k].layer === 'body') { hpSimS[k] = [0, hpB[k] || 0]; hpS[k] = hpB[k] || 0; hpAS[k] = 0; missS[k] = raidExposedMiss(missS[k]); } });
             const envS = { ...env, board: plan.board, hpSim: hpSimS, hp: hpS, hpA: hpAS, miss: missS }, sceneS = {}; Object.keys(plan.board).forEach(k => { const b = plan.board[k]; sceneS[k] = b.layer === 'armor' ? (b.cursed ? 'cursed' : 'armor') : b.layer; });
-            const fS = raidSimPartFns(sceneS), usesM = raidDeckUsesMap();
-            const tgs = raidMorningTargets(plan.tg);   // 1～3 個目標的合法子集全部比較
-            // 晨星＋手上任意兩張還沒用的卡（不限公會打過的組合：晨星單張配所有卡，傷害最大化）；幾百組先粗算、前 8 名精算
-            const msMates = new Set(); usesM.forEach((n2, k2) => { const cs = k2.split('+'); if (cs.includes(MS) && n2 >= RAID_SIM_MIN_USES) cs.forEach(c => msMates.add(c)); });   // 公會跟晨星搭過的卡
-            const own0 = Object.keys(me.lv).filter(c => c !== MS && me.lv[c] > 0 && !used.has(c) && !RAID_SIM_EXCLUDE.has(c) && raidCardImage(c)).sort((a, b) => me.lv[b] - me.lv[a]);
-            const own = own0.filter((c, i) => i < 20 || msMates.has(c)), list = [];   // 等級前 20 高＋公會跟晨星搭過的（冷門低等級的不試，約少一半組合）
-            for (let a = 0; a < own.length; a++) for (let b = a + 1; b < own.length; b++) { const cards = [MS, own[a], own[b]]; if (raidSimDeckBanned(cards)) continue;   /* 不限公會打過的組合（快來加入！ 晨星＋皎月光束＋瘋狂無效 公會只打過 1 次：模擬 734M、實際 727.8M，比推薦的 714M 高） */ const hp = fS.hitParts(cards);
-                const plans = tgs.filter(tg => tg.every(k => hp.includes(k)) && raidPartsConnected(tg) && (tg.length === 1 || !cards.some(c => RAID_SIM_SINGLE.has(c)))).map(tg => ({ tg, label: '', cap: tg.reduce((t, k) => t + (envS.hp[k] || 0), 0) })); if (plans.length) list.push({ cards, plans }); }
+            const fS = raidSimPartFns(sceneS), tgs = raidMorningTargets(plan.tg), list = [];
+            for (const cards of raidMorningPairDecks(me.lv,used)) {
+                const hp = fS.hitParts(cards);
+                const plans = tgs.filter(tg => tg.every(k => hp.includes(k)) && raidPartsConnected(tg) && (tg.length === 1 || !cards.some(c => RAID_SIM_SINGLE.has(c)))).map(tg => ({tg,label:'',cap:tg.reduce((t,k)=>t+(envS.hp[k]||0),0)}));
+                if (plans.length) list.push({cards,plans});
+            }
             if (!list.length) return null;
-            const pool = (await raidSpecialPool(MS,r,info.specialWarm ? {...P,fg:false,lowPri:true,bg:true}:P,envS,me,raidSpecialPairs(list,own,usesM),progress,24,used)).filter(o => o.final).sort((a, b) => b.avg - a.avg);   /* 精算前 24 名（原本 8）：初篩只跑 2 次、誤差約 ±5%，實測跟第 1 名差 1% 內的晨星組初篩排到第 14 名（晨星＋爆擊增強＋處決之斧 初篩 946M、精算 998M，被刷掉） */
+            const pool = (await raidSpecialPool(MS,r,info.specialWarm ? {...P,fg:false,lowPri:true,bg:true}:P,envS,me,list,progress,24,used)).filter(o => o.final).sort((a,b)=>b.avg-a.avg);
             if (!info.specialWarm) raidSpecialWarm(r,info,data,MS);
             return pool[0] ? { ...pool[0], ms: { mode: plan.mode, now: plan.now, need: msNeed }, alts: pool.slice(0, 16).map(o => ({ ...o, ms: { mode: plan.mode, now: plan.now, need: msNeed } })) } : null;   // alts：前 8 名晨星組（最強那組的卡可能跟別組撞，換一組晨星合計可能更高）
         }
@@ -14105,7 +14118,7 @@
                         // 晨星組只有「現在就是時機」才用得到：先用盤面判斷（不花時間），不是時機就不算；晨星和全部組合同時算
                         const vNow = hasVoid && n0 >= 1 ? raidRecoTiming(r.player,'瘋狂無效',()=>raidSimVoidTopNow(r, info, 4, raidRecoPreProgress(r.player,'瘋狂無效'))).catch(() => null) : null;   // 任何盤面都比較瘋狂無效的前 4 組搭配
                         const [M, top] = await Promise.all([
-                            raidSpecialPref !== false && raidMorningOkNow() && (info.used ? !(info.used.has ? info.used.has('BarbedMorningstar') : info.used.includes('BarbedMorningstar')) : true) ? raidRecoTiming(r.player,'晨星',()=>raidSimMorningBest(r, info, data, raidRecoPreProgress(r.player,'晨星'))).catch(() => null) : null,
+                            raidSpecialPref !== false && !raidMorningNow() && raidMorningOkNow() && (info.used ? !(info.used.has ? info.used.has('BarbedMorningstar') : info.used.includes('BarbedMorningstar')) : true) ? raidRecoTiming(r.player,'晨星',()=>raidSimMorningBest(r, info, data, raidRecoPreProgress(r.player,'晨星'))).catch(() => null) : null,
                             null /* 剩 1～2 刀不再把所有 3 張組合都算一遍（慢 1～2 秒，8 人只有 1 人高 2%）：一樣從公會打過的組合挑 */]);
                         if (M && M.ms.now) (M.alts || [M]).forEach(o => extra.push(o.cards));
                         if (M && !M.ms.now && n0 >= 1) infoP = { ...infoP, msCand: M };
@@ -14119,7 +14132,7 @@
                        要不要用、跟哪兩張搭，一樣在這隻王的組數裡照合計傷害決定 */
                     let finSp = null;
                     if (split) { const noN = new Set();
-                        if (infoP.msCand || (infoP.extraDecks || []).some(c => c.includes('BarbedMorningstar'))) noN.add('BarbedMorningstar');
+                        if (infoP.msCand || raidMorningNow() || (infoP.extraDecks || []).some(c => c.includes('BarbedMorningstar'))) noN.add('BarbedMorningstar');
                         const openN6 = Object.entries(raidState.parts || {}).filter(([k, x]) => !(raidBannedParts || []).includes(k) && ((Number(x.armor) || 0) > 0 || (Number(x.body) || 0) > 0)).length;
                         if (hasVoid && (sixNow || (voidLaterGo && openN6 >= 6))) noN.add('CrushingVoid');   // 這隻王剩不到 6 個部位就湊不到 6 肉體：不用留，給下一隻王
                         if (raidRecoFinPref.get(r.player) !== false && n0 >= 2 && skel && skel.ok) { finSp = await raidRecoTiming(r.player,'凱旋行軍',()=>raidSimFinisherBest(r, infoP, data, raidRecoPreProgress(r.player,'凱旋行軍'))).catch(() => null); if (finSp) noN.add('FinisherAttack'); }
@@ -15735,10 +15748,22 @@
             // 不論盔甲與肉體比例，這組都可按當前傷害競爭，仍須有卡且本輪未用。
             const plagueVoid = ['PlagueAttack', 'SandsOfTime', 'CrushingVoid'];
             [plagueVoid, ...(info.extraDecks || [])].forEach(cards => { const k = cards.slice().sort().join('+'); if (!cands.some(d => d.cards.slice().sort().join('+') === k) && !raidSimDeckBanned(cards) && cards.every(c => me.lv[c] > 0 && !used.has(c) && !RAID_SIM_EXCLUDE.has(c)) && playable(cards)) cands.unshift({ cards, uses: 0 }); });   // 例如晨星配任意兩張挑出來最強的那組
+            // 現在已達晨星滿加成：把每個合法搭配直接併入一般候選，與其他牌組一起粗篩、精算、位元搜尋；不先截成 16 組。
+            const currentMorning = raidMorningCurrentTargets(env);
+            if (currentMorning.length) {
+                const keys = new Set(cands.map(d => d.cards.slice().sort().join('+')));
+                for (const cards of raidMorningPairDecks(me.lv,used)) {
+                    const k = cards.slice().sort().join('+');
+                    if (keys.has(k) || !playable(cards)) continue;
+                    keys.add(k); cands.push({cards,uses:0});
+                }
+            }
             const list = [], extra = [];
             const build = (cards, E, hitF) => {
                 E = E || env; const hp = (hitF || hitParts)(cards);
-                const plans = []; E.plans.forEach(pl => { const tg = pl.tg.filter(k => hp.includes(k)); if (tg.length && !plans.some(x => x.tg.join() === tg.join())) plans.push({ tg, label: pl.label, cap: E.hp ? tg.reduce((t, k) => t + (E.hp[k] || 0), 0) : undefined }); });
+                const plans = [];
+                const source = cards.includes('BarbedMorningstar') ? raidMorningTargets(raidMorningCurrentTargets(E)).map(tg=>({tg,label:''})) : E.plans;
+                source.forEach(pl => { const tg = pl.tg.filter(k => hp.includes(k)); if (tg.length && !plans.some(x => x.tg.join() === tg.join())) plans.push({ tg, label: pl.label, cap: E.hp ? tg.reduce((t, k) => t + (E.hp[k] || 0), 0) : undefined }); });
                 const pl2 = raidArmorFirstPlans(E, cards, raidSimPlansFor(cards, E.board, plans)); return pl2.length ? { cards, plans: pl2, cplans: raidSimCursedPlans(pl2, E), aplans: raidSimArmorPlans(pl2, E) } : null;
             };
             cands.forEach((d, i) => { const it = build(d.cards); if (it) (i < 40 ? list : extra).push(it); });

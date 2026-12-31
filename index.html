@@ -7663,7 +7663,7 @@
             renderRaidSessionMenu();
             // 只有選到舊場次時才會真的跟伺服器要那場的資料，選最新場次時早就在快取裡了
             session.attacks = await ensureSessionAttacksLoaded(session.startedAt);
-            renderRaidLogQueryResult();
+            renderRaidLogQueryResult(true);
             document.getElementById('raid-session-active-bar').scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
 
@@ -7671,7 +7671,7 @@
             raidSessionFilter = null;
             document.getElementById('raid-session-active-bar').style.display = 'none';
             renderRaidSessionMenu();
-            renderRaidLogQueryResult();
+            renderRaidLogQueryResult(true);
         }
 
         /* RL 等級用一格一格的 SVG 方塊表示，比純數字更直覺：
@@ -7808,7 +7808,7 @@
                     raidClanData = { at: j.at, byCode: m };
                     try { raidCrystalOv = JSON.parse(localStorage.getItem(RAID_CRYSTAL_OV_KEY) || '{}') || {}; } catch (e) { raidCrystalOv = {}; }
                     raidCrystalOvApply();
-                    if (typeof renderRaidLogQueryResult === 'function' && raidLogPanelShown()) renderRaidLogQueryResult();
+                    if (typeof raidLogScheduleRender === 'function' && raidLogPanelShown()) raidLogScheduleRender();
                 }
             } catch (e) {} finally { raidClanDataLoading = false; }
             return raidClanData;
@@ -7875,7 +7875,7 @@
             return out;
         }
         function raidExpectedRerender() {
-            if (typeof renderRaidLogQueryResult === 'function' && raidLogPanelShown()) renderRaidLogQueryResult();
+            if (typeof raidLogScheduleRender === 'function' && raidLogPanelShown()) raidLogScheduleRender();
             if (document.getElementById('cardlv-guild') && document.getElementById('cardlv-guild').style.display !== 'none') cardLevelsGuild();
         }
         function raidExpectedModel(attacksByIdentity) {
@@ -7956,7 +7956,20 @@
         // 禁打部位實際的狀態（伺服器 v3 起有 u：A 盔甲、B 肉體、S 骨架；舊資料沒有就當盔甲）
         const raidBannedUnder = (u, i) => { const ch = u && u[i]; return ch === 'B' ? 'body' : ch === 'S' ? 'skeleton' : 'armor'; };
         const raidSimExpKey = (a) => `${a.attackDatetime || a.ts}_${a.player}`;
-        let raidSimExpFullAt = 0, raidSimExpMaxTs = 0;
+        let raidSimExpFullAt = 0, raidSimExpMaxTs = 0, raidSimExpLoadedSince = Infinity, raidSimExpInFlight = null, raidSimExpRequestedSince = Infinity;
+        const raidSimExpMissingTried = new Map();
+        // 目前需要的最早場次。上一場、同加成校正場以及使用者查看的歷史場都不能省略。
+        function raidSimExpScopeStart(allHistory = false) {
+            if (allHistory) return 0;
+            const base = raidSimExpBaseStart(), selected = Date.parse(raidSessionFilter?.startedAt || '');
+            return Number.isFinite(base) && Number.isFinite(selected) ? Math.max(0, Math.min(base,selected-1)) : base;
+        }
+        function raidSimExpBaseStart() {
+            const ss = serverSessionsSummary || [], cur = ss[0];
+            if (!cur?.startedAt) return Infinity;
+            const same = ss.slice(1).find(x => x && x.buffType && x.buffType === cur.buffType && (x.attackCount || 0) >= 300);
+            return Math.max(0, Math.min(...[cur,ss[1],same].map(x=>Date.parse(x?.startedAt||'')).filter(Number.isFinite))-1);
+        }
         /* 省 Render 流量：常用的大份資料存在這台裝置（IndexedDB），下次打開網頁先用存的、只跟伺服器要新增的部分 */
         const NC_DB = 'tt2_net_cache';
         let ncDbP = null;
@@ -7966,33 +7979,66 @@
         const NC_SIM_VER = 'sim38-' + RAID_RECO_VER;   // 模擬器、推薦換版就整包重抓（伺服器升版會重算舊刀，舊的存檔不能用）。v37：拿掉氣泡照王修正（伺服器 SIM_VER 14）；v36：腐蝕性氣泡持續 2→1.85 秒（伺服器 SIM_VER 13）；v35：腐蝕性氣泡照王修正（伺服器 SIM_VER 12 重算有氣泡的刀）
         let raidSimExpSaveT = null;
         let raidSimExpSv = null, raidSimExpCacheTried = false, raidSimExpNeedFull = false;   // 手機存的那份是伺服器哪一版模擬器算的（/attack-sim 回的 status.ver）
-        function raidSimExpSave() { clearTimeout(raidSimExpSaveT); raidSimExpSaveT = setTimeout(() => { ncPut('attack-sim', { sv: raidSimExpSv, at: raidSimExpFullAt, maxTs: raidSimExpMaxTs, sim: Object.fromEntries(raidSimExpMap) }); }, 5000); }
-        async function raidSimExpLoad() {
-            if (raidSimExpLoading || raidLogDemoActive || Date.now() - raidSimExpAt < 60 * 1000) return;
+        function raidSimExpSave() { clearTimeout(raidSimExpSaveT); raidSimExpSaveT = setTimeout(() => {
+            // 歷史分析可臨時載更多；下次啟動只載近期校正範圍，避免永遠帶著整包。
+            const start = raidSimExpBaseStart();
+            if (!Number.isFinite(start) || raidSimExpLoadedSince > start) return;
+            const sim = Object.fromEntries([...raidSimExpMap].filter(([,v]) => Number(v.ts) >= start));
+            ncPut('attack-sim-scoped-v1', { sv: raidSimExpSv, at: raidSimExpFullAt, start, maxTs: raidSimExpMaxTs, sim });
+        }, 5000); }
+        async function raidSimExpLoad(allHistory = false) {
+            const requested = raidSimExpScopeStart(allHistory);
+            if (raidLogDemoActive || !Number.isFinite(requested)) return;
+            if (raidSimExpInFlight) {
+                const prior = raidSimExpInFlight; await prior;
+                if (requested >= raidSimExpLoadedSince) return;
+                // 使用者切到更早場次：前一個請求結束後再補；同一個失敗範圍不在這裡重試。
+                if (requested >= raidSimExpRequestedSince) return;
+                return raidSimExpLoad(allHistory);
+            }
+            if (requested >= raidSimExpLoadedSince && !raidSimExpNeedFull && Date.now() - raidSimExpAt < 60 * 1000) return;
+            raidSimExpRequestedSince = requested; raidSimExpInFlight = raidSimExpLoad0(requested);
+            try { await raidSimExpInFlight; } finally { raidSimExpInFlight = null; }
+        }
+        async function raidSimExpLoad0(requested) {
             raidSimExpLoading = true;
             try {
                 const relayUrl = RAID_DEFAULT_RELAY_URL;
-                // 省流量（Render 每月只有 5GB）：完整的一包約 1MB（壓縮後約 170KB），只在打開網頁第一次抓；
-                //   之後只抓最近 15 分鐘的刀（since＝攻擊時間，留 15 分鐘給伺服器晚算好的刀），每次只有幾 KB。
-                //   伺服器升版重算舊刀時一定會一起更新網頁，網頁偵測到新版本重新整理，就會重抓完整的
-                /* 手機上存的那份（同一版模擬器、24 小時內整包抓過）：先拿來用，只抓之後新增的（每次打開網頁省約 0.5MB） */
-                /* 省流量：存檔只認伺服器模擬器的版本（status.ver），不再跟著網頁推薦換版、也不再每 24 小時整包重抓（整包壓縮後約 0.9MB，
-                   這個月換了 18 次版本，每次每支手機都整包重抓）。伺服器升版重算舊刀、或補算了以前漏掉的刀（伺服器的刀數比手機多），才整包重抓，最多 30 分鐘一次 */
-                if (!raidSimExpFullAt && !raidSimExpCacheTried) { raidSimExpCacheTried = true; const c = await ncGet('attack-sim'); if (c && c.sv >= 16 && c.sim && c.maxTs > 0) { raidSimExpSv = c.sv; Object.entries(c.sim).forEach(([k, v]) => { if (!raidSimExpMap.has(k)) raidSimExpMap.set(k, v); }); raidSimExpMaxTs = Math.max(raidSimExpMaxTs, c.maxTs); raidSimExpFullAt = c.at; } }
-                const full = raidSimExpNeedFull || !raidSimExpFullAt || !(raidSimExpMaxTs > 0);
+                if (!raidSimExpCacheTried) {
+                    raidSimExpCacheTried = true;
+                    const c = await ncGet('attack-sim-scoped-v1');
+                    if (c && c.sv >= 16 && c.sim && c.maxTs > 0 && Number.isFinite(c.start)) {
+                        raidSimExpSv = c.sv; Object.entries(c.sim).forEach(([k,v])=>raidSimExpMap.set(k,v));
+                        raidSimExpMaxTs = c.maxTs; raidSimExpFullAt = c.at; raidSimExpLoadedSince = c.start;
+                        if (raidLogPanelShown()) raidLogScheduleRender();
+                    }
+                }
+                const extend = requested < raidSimExpLoadedSince;
+                const refresh = raidSimExpNeedFull || !raidSimExpFullAt || !(raidSimExpMaxTs > 0);
+                const full = extend || refresh;
+                let since = full ? Math.min(requested, raidSimExpLoadedSince) : Math.max(raidSimExpLoadedSince, raidSimExpMaxTs - 15 * 60 * 1000);
                 // 舊版補算的刀可能早於 15 分鐘。只把增量查詢往前延伸至當場待補算的第一刀。
-                let since = Math.max(0, raidSimExpMaxTs - 15 * 60 * 1000);
                 const latest = serverSessionsSummary[0]?.startedAt;
                 if (!full && latest) for (const a of serverAttackLogCache || []) {
                     if (a?.raidStartedAt !== latest || a.placeholder) continue;
                     const prev = raidSimExpMap.get(raidSimExpKey(a));
-                    if (prev?.ts > 0 && (raidReplayStale(a, prev) || prev.v < 15 || (prev.v < 17 && a.cards?.some(c => c.name === 'Fuse')))) since = Math.min(since, prev.ts - 1);
+                    const ts = Number(prev?.ts) || Number(a.ts) || Date.parse(a.attackDatetime || '');
+                    if (ts > 0 && (!prev || raidReplayStale(a, prev) || prev.v < 15 || (prev.v < 22 && a.cards?.some(c => c.name === 'Fuse')))) {
+                        const k = raidSimExpKey(a);
+                        if (ts >= since || Date.now() - (raidSimExpMissingTried.get(k) || 0) >= 30 * 60 * 1000) {
+                            since = Math.min(since,ts-1); raidSimExpMissingTried.set(k,Date.now());
+                        }
+                    }
                 }
-                const j = await (await fetch(`${relayUrl}/attack-sim` + (full ? '' : `?since=${since}`))).json();
-                if (full) { raidSimExpFullAt = Date.now(); raidSimExpNeedFull = false; }
+                const resp = await fetch(`${relayUrl}/attack-sim?since=${Math.max(0,since)}`);
+                if (!resp.ok) return;
+                const j = await resp.json();
+                if (!j || !j.sim || typeof j.sim !== 'object') return;
+                if (full) { raidSimExpFullAt = Date.now(); raidSimExpLoadedSince = Math.min(raidSimExpLoadedSince,since); raidSimExpNeedFull = false; }
                 const st = j && j.status;
-                if (full) { if (st && st.ver && !(st.queue > 0) && !st.busy) raidSimExpSv = st.ver; }   // 伺服器還在重算：先不記版本，等它算完（30 分鐘後）再整包抓一次
-                else if (st && st.ver && (st.ver !== raidSimExpSv || st.done > raidSimExpMap.size + 20) && Date.now() - raidSimExpFullAt > 30 * 60 * 1000) { raidSimExpNeedFull = true; raidSimExpAt = 0; }   // 下一次（1 分鐘後）整包重抓
+                if (full) { if (st && st.ver && !(st.queue > 0) && !st.busy) raidSimExpSv = st.ver; }
+                // status.done 是全歷史筆數，不能跟局部快取比較；只因版本變更而重抓需要的範圍。
+                else if (st && st.ver && st.ver !== raidSimExpSv && Date.now() - raidSimExpFullAt > 30 * 60 * 1000) { raidSimExpNeedFull = true; raidSimExpAt = 0; }
                 Object.values((j && j.sim) || {}).forEach(v => { if (v && Number(v.ts) > raidSimExpMaxTs) raidSimExpMaxTs = Number(v.ts); });
                 let changed = false;
                 Object.entries((j && j.sim) || {}).forEach(([k, v]) => {
@@ -8003,13 +8049,15 @@
                         if (old) raidDeckCalAt = 0;
                         raidCsExpBy.delete(k);
                         raidCsExpMem.delete(k);
+                        raidSimExpMissingTried.delete(k);
                         changed = true;
                     }
                     raidSimExpMap.set(k, v);
                 });
-                raidSimExpAt = Date.now();
+                if (full && changed) raidDeckCalAt = 0;
+                raidSimExpAt = raidSimExpNeedFull ? 0 : Date.now();
                 if (changed || full) raidSimExpSave();
-                if (changed && typeof renderRaidLogQueryResult === 'function' && raidLogPanelShown()) renderRaidLogQueryResult();
+                if (changed && typeof raidLogScheduleRender === 'function' && raidLogPanelShown()) raidLogScheduleRender();
             } catch (e) {} finally {
                 raidSimExpLoading = false;
                 // 伺服器算應打要一點時間：這場還有刀沒拿到應打，攻擊紀錄又開著，就每分鐘再拿一次，直到補齊（不用等下一刀進來才更新）
@@ -8150,7 +8198,8 @@
         let raidSimPickAutoAt = 0, raidSimPickAutoTimer = null;
         let raidSimPickRemoteAt = 0, raidSimPickRemoteSession = null; const raidSimPickOffset = Math.floor(Math.random() * 1000);
         async function raidSimPickAuto() {
-            if (raidSimPickAutoBusy || raidLogDemoActive) return;
+            if (raidSimPickAutoBusy || raidLogDemoActive || document.hidden) return;
+            if (raidUiInteracting() || raidRecoActive()) { if (!raidSimPickAutoTimer) raidSimPickAutoTimer = setTimeout(() => { raidSimPickAutoTimer = null; raidSimPickAuto(); }, RAID_UI_QUIET_MS); return; }
             const wait = 60000 - (Date.now() - raidSimPickAutoAt);
             if (wait > 0) { if (!raidSimPickAutoTimer) raidSimPickAutoTimer = setTimeout(() => { raidSimPickAutoTimer = null; raidSimPickAuto(); }, wait); return; }
             raidSimPickAutoBusy = true; raidSimPickAutoAt = Date.now();
@@ -8172,7 +8221,7 @@
                     // 別人算好的新版應打（每一刀的 e）：直接用，不用自己重算
                     if (remote && typeof remote === 'object') Object.entries(remote).forEach(([k, v]) => { if (v && v.eb && v.ev === RAID_WEB_EXP_VER && !raidCsExpBy.has(k)) raidCsExpBy.set(k, v.eb); if (v && v.e > 0 && v.ev === RAID_WEB_EXP_VER && !(raidCsExpMem.get(k) > 0)) raidCsExpMem.set(k, v.e); });
                     raidPickRemoteList(data, valid).forEach(([k, v]) => { const cur = raidSimPickStore[k]; if (raidPickUsable(v) && (!cur || cur.ver !== RAID_SIM_PICK_VER) && !(cur && cur.ver === v.ver)) { raidSimPickStore[k] = v; added++; } });
-                    if (added) { raidSimPickSave(); if (raidLogPanelShown()) renderRaidLogQueryResult(); }
+                    if (added) { raidSimPickSave(); if (raidLogPanelShown()) raidLogScheduleRender(); }
                 }
                 before = doneCount();
                 (Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []).forEach(a => { if (a && !a.placeholder && a.raidStartedAt === sa) raidPickStored(a); });   // 規則沒影響的舊結果升成新版（升的也會存回伺服器，別人就不用再判斷）
@@ -8191,7 +8240,7 @@
                     if (!pending) continue;
                     if (Date.now() - (raidPickFailAt.get(r.identity + '|' + r.attacks.length) || 0) < 10 * 60000) continue;   // 剛算過還是有刀算不出來：10 分鐘內先不重試，讓後面的人先算
                     if (missOnly && !lacks(r)) continue;
-                    while (raidSimRankBusy > 0) await new Promise(res => setTimeout(res, 300));   // 有人按「推薦」在算：背景配卡先等它算完
+                    while (raidSimRankBusy > 0 || raidRecoActive() || raidUiInteracting()) { if (document.hidden || !raidLogPanelShown()) return; await new Promise(res => setTimeout(res, 300)); }   // 有人按「推薦」在算：背景配卡先等它算完
                     if (++doneThisRun > 2) { raidSimPickAutoAt = 0; setTimeout(raidSimPickAuto, 2000); break; }   // 每算 2 個人存一次伺服器、拿一次別人算好的，接著繼續（只用 1 核）
                     raidSimWorkerLimit = 1; raidBgMode++;   // 背景作業：只在每分鐘前 30 秒、算 35ms 休息 35ms
                     try { await raidSimPickRun(r.identity, true, missOnly); if (missOnly) raidPickMissTried.add(r.identity + '|' + r.attacks.length); else if (isPending()) raidPickFailAt.set(r.identity + '|' + r.attacks.length, Date.now()); } finally { raidSimWorkerLimit = 0; raidBgMode--; }
@@ -8300,7 +8349,7 @@
                     if (!a || !a.simB || !a.cards || a.cards.length !== 3) continue;
                     const v = (raidClanData && raidClanData.byCode.get(r.identity)) || raidAccountInfo(r.player);
                     if (!v) continue;
-                    while (raidSimRankBusy > 0) await new Promise(res => setTimeout(res, 300));
+                    while (raidSimRankBusy > 0 || raidRecoActive() || raidUiInteracting()) { if (document.hidden || !raidLogPanelShown()) return; await new Promise(res => setTimeout(res, 300)); }
                     const sigs = await raidSimRecoSetAt(r, a, v, P, env0, data, proven);
                     raidRecoAtStore[ra.dedupKey] = { s: sigs, t: Date.now() };
                 }
@@ -8336,7 +8385,7 @@
                 if (!auto) { renderRaidLogQueryResult(); return; }
                 if (raidSimPickRerenderTimer) return;
                 const wait = Math.max(0, 5000 - (Date.now() - raidSimPickRerenderAt));
-                raidSimPickRerenderTimer = setTimeout(() => { raidSimPickRerenderTimer = null; raidSimPickRerenderAt = Date.now(); if (raidLogPanelShown()) renderRaidLogQueryResult(); }, wait);
+                raidSimPickRerenderTimer = setTimeout(() => { raidSimPickRerenderTimer = null; raidSimPickRerenderAt = Date.now(); if (raidLogPanelShown()) raidLogScheduleRender(); }, wait);
             };
             const progress = auto ? () => {} : rerender;
             const keepOld = () => raidSimPickByPlayer.get(identity) && raidSimPickByPlayer.get(identity).ratio != null;   // 已經有 % 就不要用狀態文字蓋掉
@@ -8502,7 +8551,7 @@
                     const rr = await raidSimParallel(Pe, [{ kind: 'e', opt, runs: RAID_SIM_FINAL_RUNS }]); const r = rr && rr[0]; if (!r) { raidCsExpMem.delete(k); return; }   // Worker 不能用：這次跳過，不在主畫面算   // 存原始應打（不含牌組滾動校正），顯示時再乘
                     raidCsExpMem.set(k, r.total > 0 ? r.total : null);
                     if (r.total > 0) raidCsExpBy.set(k, { t: Math.round(r.tap), b: Object.fromEntries(Object.entries(r.by || {}).filter(([, x]) => x > 0).map(([c, x]) => [c, Math.round(x)])) });
-                    if (r.total > 0 && typeof renderRaidLogQueryResult === 'function' && raidLogPanelShown() && !raidCsExpRedraw) raidCsExpRedraw = setTimeout(() => { raidCsExpRedraw = null; try { if (raidLogPanelShown()) renderRaidLogQueryResult(); } catch (e) {} }, 1500);
+                    if (r.total > 0 && typeof renderRaidLogQueryResult === 'function' && raidLogPanelShown() && !raidCsExpRedraw) raidCsExpRedraw = setTimeout(() => { raidCsExpRedraw = null; try { if (raidLogPanelShown()) raidLogScheduleRender(); } catch (e) {} }, 1500);
                 } catch (e) { if (!raidCsExp.warned) { raidCsExp.warned = 1; console.error('raidCsExp', e && e.stack || e); } } finally { raidCsExpBusy = false; }
             })();
             return null;
@@ -8511,7 +8560,7 @@
             raidSimExpLoad();
             if (!raidLogDemoActive && !raidDeckCalBase && !raidCalibrationReady) {
                 raidLoadCalibration().then(() => {
-                    if (raidLogPanelShown()) renderRaidLogQueryResult();
+                    if (raidLogPanelShown()) raidLogScheduleRender();
                 }).catch(() => {});
             }
             if (!raidLogDemoActive && raidSimExpMap.size >= 50) refreshRaidLogCalibration();
@@ -8631,7 +8680,7 @@
                 if (prevSa) {
                     const pl = sessionAttacksCache.get(prevSa);
                     if (pl) pl.forEach(a => { if (!a || a.placeholder) return; const k = a.playerCode || a.player; prevDmg.set(k, (prevDmg.get(k) || 0) + (Number(a.totalDamage) || 0)); });
-                    else if (!raidPrevLoadTried.has(prevSa)) { raidPrevLoadTried.add(prevSa); ensureSessionAttacksLoaded(prevSa).then(() => { if (raidLogPanelShown()) renderRaidLogQueryResult(); }).catch(() => {}); }
+                    else if (!raidPrevLoadTried.has(prevSa)) { raidPrevLoadTried.add(prevSa); ensureSessionAttacksLoaded(prevSa).then(() => { if (raidLogPanelShown()) raidLogScheduleRender(); }).catch(() => {}); }
                 }
                 [...raidClanData.byCode.values()].sort((x, y) => ((prevDmg.get(y.raw && y.raw.player_code) || prevDmg.get(y.raw && y.raw.name) || 0) - (prevDmg.get(x.raw && x.raw.player_code) || prevDmg.get(x.raw && x.raw.name) || 0))).forEach(v => {
                     const p = v.raw;
@@ -8678,7 +8727,7 @@
                    往前多留 60 分鐘重疊（手機時鐘跟伺服器差幾分鐘也不會少拿） */
                 const same = raidMissCtx.sa === sa && raidMissCtx.at > 0, fetchedAt = Date.now();
                 const r = await fetch(`${relayUrl}/attack-context?since=${same ? raidMissCtx.at - 60 * 60 * 1000 : (Date.parse(sa) || 0)}`);
-                if (r.ok) { const got = (await r.json()).ctx || {}; raidMissCtx = { sa, at: fetchedAt, map: same ? Object.assign(raidMissCtx.map, got) : got }; raidMissCache = null; if (raidLogPanelShown()) renderRaidLogQueryResult(); }
+                if (r.ok) { const got = (await r.json()).ctx || {}; raidMissCtx = { sa, at: fetchedAt, map: same ? Object.assign(raidMissCtx.map, got) : got }; raidMissCache = null; if (raidLogPanelShown()) raidLogScheduleRender(); }
             } catch (e) {} finally { raidMissCtxLoading = false; }
         }
         let raidMissCache = null;
@@ -12409,7 +12458,7 @@
         function initRaidLogLiveSearch() {
             const input = document.getElementById('raid-log-query-input');
             if (!input) return;
-            const run = () => renderRaidLogQueryResult();
+            const run = () => renderRaidLogQueryResult(true);
             input.addEventListener('input', (e) => { if (!raidZhuyinTyping(e, input.value)) run(); });
             input.addEventListener('compositionend', run);
         }
@@ -12463,7 +12512,7 @@
             }
             renderRaidSessionMenu();
             renderSharedSessionMenu();
-            renderRaidLogQueryResult();
+            renderRaidLogQueryResult(true);
             checkLegacyRaidFullLogButton();
         }
 
@@ -12486,7 +12535,7 @@
                     if (refreshed) raidSessionFilter = refreshed;
                 }
                 renderRaidSessionMenu();
-                renderRaidLogQueryResult();
+                renderRaidLogQueryResult(true);
             } finally {
                 if (icon) icon.classList.remove('is-spinning');
             }
@@ -12768,7 +12817,50 @@
             `).join('');
         }
 
-        function renderRaidLogQueryResult() {
+        function raidLogPatchHeader(live, fresh, priorHtml) {
+            if (!priorHtml) return false;
+            const tpl = document.createElement('template'); tpl.innerHTML = priorHtml;
+            const prior = tpl.content.firstElementChild;
+            const same = (a, b, c) => a && b && c && a.nodeName === b.nodeName && b.nodeName === c.nodeName &&
+                a.childNodes.length === b.childNodes.length && b.childNodes.length === c.childNodes.length &&
+                [...a.childNodes].every((x,i) => same(x,b.childNodes[i],c.childNodes[i]));
+            if (!same(live, prior, fresh)) return false;
+            const patch = (a,b,c) => {
+                if (b.isEqualNode(c)) return;
+                if (c.nodeType === 3) { if (b.data !== c.data) a.data = c.data; return; }
+                if (c.nodeType === 1) {
+                    for (const k of new Set([...b.getAttributeNames(),...c.getAttributeNames()])) {
+                        if (b.getAttribute(k) === c.getAttribute(k)) continue;
+                        if (k === 'style') {
+                            // 深色模式可能修改其他樣式，只覆寫原始 HTML 真正改動的 CSS 屬性。
+                            for (const prop of new Set([...Array.from(b.style),...Array.from(c.style)])) {
+                                if (b.style.getPropertyValue(prop) === c.style.getPropertyValue(prop) && b.style.getPropertyPriority(prop) === c.style.getPropertyPriority(prop)) continue;
+                                if (c.style.getPropertyValue(prop)) a.style.setProperty(prop,c.style.getPropertyValue(prop),c.style.getPropertyPriority(prop)); else a.style.removeProperty(prop);
+                            }
+                        } else if (c.hasAttribute(k)) a.setAttribute(k,c.getAttribute(k)); else a.removeAttribute(k);
+                    }
+                }
+                [...a.childNodes].forEach((x,i)=>patch(x,b.childNodes[i],c.childNodes[i]));
+            };
+            patch(live,prior,fresh); return true;
+        }
+        let raidLogRenderTimer = null, raidLogRenderPending = false;
+        document.addEventListener('visibilitychange', () => { if (!document.hidden && raidLogRenderPending) raidLogScheduleRender(); });
+        function raidLogScheduleRender() {
+            raidLogRenderPending = true;
+            if (raidLogRenderTimer || document.hidden || !raidLogPanelShown()) return;
+            raidLogRenderTimer = setTimeout(() => {
+                raidLogRenderTimer = null;
+                if (!raidLogPanelShown() || document.hidden) return;
+                if (raidUiInteracting()) { raidLogScheduleRender(); return; }
+                renderRaidLogQueryResult();
+            }, 250);
+        }
+        // 使用者自己的搜尋、切換場次與重新整理仍立即更新；背景資料合併後再一起畫。
+        function renderRaidLogQueryResult(force = false) {
+            if (!force && raidUiInteracting() && document.getElementById('raid-log-query-list')?.children.length) { raidLogScheduleRender(); return; }
+            if (raidLogRenderTimer) { clearTimeout(raidLogRenderTimer); raidLogRenderTimer = null; }
+            raidLogRenderPending = false;
             renderLowDamageList();
             const input = document.getElementById('raid-log-query-input');
             const keyword = input.value.trim();
@@ -12832,7 +12924,12 @@
                 if (!prev) return;
                 const oldHeader=old.firstElementChild, newHeader=row.firstElementChild;
                 /* 跟上次「畫之前」的內容比：深色模式會改每個元素的 style，直接比畫面上的內容每次都不一樣，每次都重建（閃） */
-                const swap = (o, f) => { const raw = f.outerHTML; if (o._raw === raw || o.outerHTML === raw) return; f._raw = raw; ttKeepImages(o, f); o.replaceWith(f); };
+                const swap = (o, f) => {
+                    const raw = f.outerHTML; if (o._raw === raw || o.outerHTML === raw) return;
+                    f._raw = raw;
+                    if (o === oldHeader && raidLogPatchHeader(o, f, o._raw)) { o._raw = raw; return; }
+                    ttKeepImages(o, f); o.replaceWith(f);
+                };
                 swap(oldHeader, newHeader);
                 swap(old.lastElementChild, row.lastElementChild);
                 prev.id=fresh.id;
@@ -13810,8 +13907,10 @@
            手機不跑（耗電、發燙）；一有人操作就等下次閒置；畫面上打開的推薦照原本更新，不重複算 */
         const RAID_RECO_IDLE_ON = false;   /* 背景輪巡拿掉（使用者要求：佔 CPU） */
         const RAID_RECO_IDLE_MS = 20000, RAID_RECO_IDLE_WORKERS = 2;
-        let raidRecoIdleLastAct = Date.now(), raidRecoIdleIdx = 0, raidRecoIdleBusy = false, raidRecoIdleBox = null, raidRecoIdleAbort = false;
-        ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(ev => window.addEventListener(ev, () => { raidRecoIdleLastAct = Date.now(); if (raidRecoIdleBusy) raidRecoIdleAbort = true; }, { passive: true, capture: true }));   /* 一有人操作：正在背景輪巡的那一份馬上停（讓出推薦的排隊位置和核心），不用等它算完 */
+        let raidRecoIdleLastAct = 0, raidRecoIdleIdx = 0, raidRecoIdleBusy = false, raidRecoIdleBox = null, raidRecoIdleAbort = false;
+        ['pointerdown', 'keydown', 'wheel', 'touchstart', 'touchmove', 'scroll'].forEach(ev => window.addEventListener(ev, () => { raidRecoIdleLastAct = Date.now(); if (raidRecoIdleBusy) raidRecoIdleAbort = true; }, { passive: true, capture: true }));   /* 一有人操作：正在背景輪巡的那一份馬上停（讓出推薦的排隊位置和核心），不用等它算完 */
+        const RAID_UI_QUIET_MS = 1500;
+        function raidUiInteracting() { return Date.now() - raidRecoIdleLastAct < RAID_UI_QUIET_MS; }
         function raidRecoIdleCapable() { try { return (window.matchMedia && window.matchMedia('(pointer: fine)').matches) || (navigator.hardwareConcurrency || 0) >= 8; } catch (e) { return false; } }
         setInterval(async () => {
             if (!RAID_RECO_IDLE_ON || window.RAID_RECO_IDLE_OFF || raidRecoIdleBusy || document.hidden || !raidRecoIdleCapable()) return;
@@ -13828,30 +13927,8 @@
             const lim0 = raidSimWorkerLimit; raidSimWorkerLimit = RAID_RECO_IDLE_WORKERS;   // 輪巡：推薦（fg）現在一律用全部核心，這個限制只剩非推薦的工作用得到
             try { await raidLogRenderPlayerReco(r); } catch (e) {} finally { if (raidSimWorkerLimit === RAID_RECO_IDLE_WORKERS) raidSimWorkerLimit = lim0; raidRecoIdleBox = null; bx.remove(); raidRecoIdleBusy = false; }
         }, 5000);
-        /* 預先算好「自己的」推薦：這支手機按過推薦的人（最近 3 個，記在手機上），開網頁、或盤面變了（破甲、換王、出刀後），
-           就在背景先用全部核心算好（看不見的暫時框），按推薦時直接顯示。只算這幾個人，不輪巡全公會；網頁在背景（切走）不算 */
-        const RAID_RECO_MINE_KEY = 'tt2_reco_mine', RAID_RECO_MINE_MAX = 3;
-        let raidRecoMine = (() => { try { const v = JSON.parse(localStorage.getItem(RAID_RECO_MINE_KEY) || '[]'); return Array.isArray(v) ? v.slice(0, RAID_RECO_MINE_MAX) : []; } catch (e) { return []; } })();
-        function raidRecoMineAdd(name) { raidRecoMine = [name, ...raidRecoMine.filter(x => x !== name)].slice(0, RAID_RECO_MINE_MAX); try { localStorage.setItem(RAID_RECO_MINE_KEY, JSON.stringify(raidRecoMine)); } catch (e) {} }
-        const raidRecoMineDone = new Map();   // 名字 → 上次預先算好時的狀態簽章
-        let raidRecoMineBusy = false;
-        setInterval(async () => {
-            if (raidRecoMineBusy || document.hidden || raidRecoIdleBusy || !raidRecoMine.length) return;
-            if (raidRecoActive()) return;   // 畫面上有推薦在算：讓它先
-            if ((typeof raidLogDemoActive !== 'undefined' && raidLogDemoActive) || raidSimActive) return;
-            if (!raidState || !raidState.parts || !Array.isArray(raidLogLastRanked) || !raidLogLastRanked.length || !raidClanData) return;
-            for (const name of raidRecoMine) {
-                const r = raidLogLastRanked.find(x => x && x.player === name); if (!r || !raidLogIsLatestSession(r)) continue;
-                if (raidLogRecoOpen.has(name)) continue;   // 已經打開的照原本自動更新（這輪打完的也算：按推薦會顯示下一輪的牌組）
-                const sig = raidRecoStateSig(r) + '|' + (raidNextOn() ? 'next' : '') + '|' + raidRecoModeKey() + '|' + RAID_RECO_VER;
-                if (raidRecoMineDone.get(name) === sig) continue;
-                raidRecoMineBusy = true;
-                let host = document.getElementById('reco-idle-host'); if (!host) { host = document.createElement('div'); host.id = 'reco-idle-host'; host.style.display = 'none'; document.body.appendChild(host); }
-                const bx = document.createElement('div'); host.appendChild(bx); raidRecoIdleBox = { name, el: bx, prewarm: true };
-                try { await raidLogRenderPlayerReco(r); raidRecoMineDone.set(name, sig); } catch (e) {} finally { if (raidRecoIdleBox && raidRecoIdleBox.el === bx) raidRecoIdleBox = null; bx.remove(); raidRecoMineBusy = false; }
-                return;   // 一次一個，下一輪（3 秒後）再算下一個
-            }
-        }, 3000);
+        // 不在背景預先模擬最近玩家；手動按推薦時仍優先沿用本機暫存。
+        function raidRecoMineAdd(name) { /* 不再預先算或寫入多餘的名單 */ }
         /* 整份推薦存在伺服器的鑰匙：每個人一份（新的蓋舊的），內容帶狀態簽章，狀態一樣才用 */
         function raidRecoRunKey(r) { const v = raidAccountInfo(r.player), code = v && v.raw && v.raw.player_code; return code && /^[A-Za-z0-9_.:-]+$/.test(code) && !raidCrystalOvActive(code) ? `recorun_v${RAID_RECO_VER}_${code}${raidRecoModeKey().replace(/[^A-Za-z0-9_]/g, '')}` : null; }
         async function raidLogRenderPlayerRecoRun(r, quick, oldRows) {
@@ -14269,9 +14346,10 @@
         // Recommendation results stay on this browser, in the active guild storage namespace.
         const RECO_LOCAL_KV = 'tt2_reco_local_kv_v1';
         function recoLocalKey(k) { return /^(?:reco_v\d+_|recorun_v\d+_|home_reco_v\d+$)/.test(k); }
-        function recoLocalRead() { try { return JSON.parse(localStorage.getItem(RECO_LOCAL_KV) || '{}') || {}; } catch (e) { return {}; } }
+        let recoLocalRaw = null, recoLocalParsed = null;
+        function recoLocalRead() { try { const raw = localStorage.getItem(RECO_LOCAL_KV) || '{}'; if (raw !== recoLocalRaw || !recoLocalParsed) { recoLocalParsed = JSON.parse(raw) || {}; recoLocalRaw = raw; } return recoLocalParsed; } catch (e) { recoLocalRaw = null; recoLocalParsed = null; return {}; } }
         function recoLocalGet(k) { const e = recoLocalRead()[k]; return e && Date.now() - e.at < 43200000 ? e.data : null; }
-        function recoLocalSet(k, data) { try { const o = recoLocalRead(); o[k] = { at: Date.now(), data }; const entries = Object.entries(o).filter(([,e]) => e && Date.now() - e.at < 43200000).sort((a,b) => b[1].at - a[1].at).slice(0, 150); while (entries.length) { const raw = JSON.stringify(Object.fromEntries(entries)); if (raw.length <= 750000) { try { localStorage.setItem(RECO_LOCAL_KV, raw); return; } catch (e) {} } entries.pop(); } } catch (e) {} }
+        function recoLocalSet(k, data) { try { const o = { ...recoLocalRead(), [k]: { at: Date.now(), data } }; const entries = Object.entries(o).filter(([,e]) => e && Date.now() - e.at < 43200000).sort((a,b) => b[1].at - a[1].at).slice(0, 150); while (entries.length) { const raw = JSON.stringify(Object.fromEntries(entries)); if (raw.length <= 750000) { try { localStorage.setItem(RECO_LOCAL_KV, raw); recoLocalRaw = raw; recoLocalParsed = Object.fromEntries(entries); return; } catch (e) {} } entries.pop(); } } catch (e) {} }
         async function kvGetMany(keys, nullOnFail) {
             const out = {}; let fail = false;
             for (const k of keys.filter(recoLocalKey)) { const v = recoLocalGet(k); if (v != null) out[k] = v; }
@@ -14394,7 +14472,7 @@
             const label = pick.length >= 2 ? (RAID_BUFF_ZH[bk] || bk) + '場次 ' + pick.length + ' 場' : '最近 6 場';
             if (pick.length < 2) pick = ss.slice(0, 6);
             const mk = pick.map(x => x.startedAt).join('|'); if (crystalUsageMem.has(mk)) return crystalUsageMem.get(mk);
-            try { raidSimExpAt = 0; await raidSimExpLoad(); } catch (e) {}
+            try { raidSimExpAt = 0; await raidSimExpLoad(true); } catch (e) {}
             const atk = (await Promise.all(pick.map(x => ensureSessionAttacksLoaded(x.startedAt).catch(() => [])))).flat().filter(a => a && !a.placeholder && a.cards && a.cards.length === 3);
             const cnt = {}, deckCnt = {}, deckAt = {};
             atk.forEach(a => { const cs = a.cards.map(c => c.name); cs.forEach(c => { cnt[c] = (cnt[c] || 0) + 1; }); const k = cs.slice().sort().join('+'); deckCnt[k] = (deckCnt[k] || 0) + 1; (deckAt[k] = deckAt[k] || []).push(a); });
@@ -17535,7 +17613,7 @@
                 const off = want < cap ? (pool.rr = ((pool.rr || 0) + want) % cap) : 0, idx = Array.from({ length: want }, (_, i) => (off + i) % cap); while (pool.ws.length <= Math.max(...idx)) pool.add();
                 await Promise.all(idx.map(i => pool.ws[i]).map(async (w) => {
                     while (next < chunks.length && !stopped) {
-                        while ((lo && raidSimHiBusy > 0) || (bg && raidRecoActive()) || document.hidden || (bg && RAID_BG_THROTTLE && !raidBgWindowOpen())) await new Promise(r => setTimeout(r, 300));   /* 背景作業：推薦整個算完（含模擬之間讀資料、整理的空檔）才繼續，不跟推薦搶核心 */   // 網頁在背景（切走、縮小）就暫停；背景作業只在每分鐘前 30 秒算、前景在算就讓
+                        while ((lo && raidSimHiBusy > 0) || (bg && (raidRecoActive() || raidUiInteracting())) || document.hidden || (bg && RAID_BG_THROTTLE && !raidBgWindowOpen())) await new Promise(r => setTimeout(r, 300));   /* 背景作業：推薦整個算完（含模擬之間讀資料、整理的空檔）才繼續，不跟推薦搶核心 */   // 網頁在背景（切走、縮小）就暫停；背景作業只在每分鐘前 30 秒算、前景在算就讓
                         if (next >= chunks.length || stopped) break;
                         if (idleRun() && raidRecoIdleAbort) { stopped = true; throw new Error('cancelled'); }   // 有人操作：輪巡停下來讓位
                         const [ixs, part] = chunks[next++];
@@ -19083,7 +19161,7 @@
         //   這隻王紀錄不到 100 刀：退回公式（全盔甲／拆一半／全肉體／收尾）
         // 水晶模擬要用的攻擊紀錄：最近 3 場的攻擊和每刀的盤面（只讀，不動收攻擊紀錄）
         async function crystalStatesLoad() {
-            try { raidSimExpAt = 0; await raidSimExpLoad(); } catch (e) {}
+            try { raidSimExpAt = 0; await raidSimExpLoad(true); } catch (e) {}
             const ss = (serverSessionsSummary || []).slice(0, 3).map(x => x.startedAt).filter(Boolean);
             await Promise.all(ss.map(sa => ensureSessionAttacksLoaded(sa).catch(() => [])));
         }
@@ -19715,7 +19793,7 @@
                 raidSessionFilter = x;
                 raidLogExpandedPlayers.clear();
                 renderRaidSessionMenu();
-                renderRaidLogQueryResult();
+                renderRaidLogQueryResult(true);
             }
             if (id === 'cardusage') { cardUsageSessionFilter = x; await renderCardUsageCheck(); }
             if (id === 'missed') { missedSessionFilter = x; await renderMissedAttackList(); }

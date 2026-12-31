@@ -1,5 +1,6 @@
 'use strict';
 // node tools/monte-carlo-parity-check.js [full-attack-log.json attack-sim.json sessions.json]
+// Or: node tools/monte-carlo-parity-check.js --all-combos (one shared seed per unordered triple)
 // Each historically observed deck is checked once at actual levels and recorded targets;
 // unrecorded board parts are synthesized, so this is a simulator parity test, not damage validation.
 const fs = require('node:fs'), assert = require('node:assert/strict'), path = require('node:path'), vm = require('node:vm');
@@ -8,6 +9,20 @@ const P = {...S.P0,...require('../raid-sim/calibration.json'), deckK:{},rangeQ:[
 const args = process.argv.slice(2), cases = new Map();
 const buffMap={support:{supportEffect:.15},afflictionDuration:{affDuration:.5},afflictionDamage:{affDamage:.3},burstDamage:{burstDamage:.3},burstChance:{burstChance:.3},afflictionChance:{affChance:.3},allDamage:{all:.15},timeBoost:{}};
 const sample = (deck,targets,board,buff,tau=1400)=>({deck,targets,board,buff,tau,taps:deck.some(d=>d[0]==='BattleDrums')?400:600,dur:deck.some(d=>d[0]==='BattleDrums')?20:30,necro:{armor:.1,body:.1,head:.1,chest:.1,limb:.1,enemy:.1},mirror:.2,logCal:{k:P.k,tap:1.02,card:Object.fromEntries(deck.map(([id],i)=>[id,1+i*.03])),factor:1.01,deck:[1.02,.04,0]},trackPart:true});
+if(args[0]==='--all-combos'){
+  const ids=Object.keys(SK).sort(); let n=0,fast=0,skipped=0;
+  for(let i=0;i<ids.length;i++)for(let j=i+1;j<ids.length;j++)for(let k=j+1;k<ids.length;k++){
+    const deck=[ids[i],ids[j],ids[k]].map(id=>[id,60]);
+    const board=Object.fromEntries(S.LOCS.map((l,p)=>[l,{layer:(p+n)%3===0?'body':'armor',cursed:(p+n)%5===0}]));
+    const targets=[S.LOCS[n%8]],buff=[{burstDamage:.3},{affDamage:.3},{supportEffect:.15},{affDuration:.5},{burstChance:.3},{affChance:.3},{all:.15},{}][n%8];
+    const opt={deck,board,targets,buff,tau:1500,taps:600,dur:30,necro:{armor:.1,body:.1,head:.1,chest:.1,limb:.1,enemy:.1},mirror:.2,trackPart:true,logCal:{k:P.k,tap:1.01,card:{},factor:1.02}};
+    const x=S.simAttack({...opt,seed:1000},P),run=F.compile(opt,P,SK),key=deck.map(d=>d[0]).join('+');
+    assert(Number.isFinite(x.total),key);if(run){assert.deepEqual(run(1000),x,key);fast++;}else skipped++;
+    if(++n%2000===0)console.log('progress',n);
+  }
+  console.log(JSON.stringify({allTriples:n,fastExact:fast,slowFallback:skipped}));
+  process.exit(0);
+}
 if(args.length===3){
   const log=JSON.parse(fs.readFileSync(args[0])).attacks, sim=JSON.parse(fs.readFileSync(args[1])).sim;
   const sessions=JSON.parse(fs.readFileSync(args[2])).sessions;

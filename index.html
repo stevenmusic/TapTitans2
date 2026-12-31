@@ -7346,7 +7346,7 @@
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
         const RAID_RECO_HTML_VER = '162';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
-        const RAID_RECO_VER = 185;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
+        const RAID_RECO_VER = 186;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -13234,21 +13234,26 @@
             if (document.getElementById('raid-void-top') === ov) ov.innerHTML = card(body);
         }
         /* 晨星每個相反層別 +15%，5 個達 +75%。禁打按實際層別算；
-           推薦必須吃滿加成，照拆甲順序找到最早有效盤面。肉體仍限頭、肚。 */
+           推薦必須吃滿加成，照拆甲順序找到最早有效盤面。5／6／7 個相反層別皆相同。 */
         function raidMorningCounts(B) {
             const count={armor:0,body:0};
-            for(const b of Object.values(B||{})) {const l=b.layer==='banned'?(b.under||'armor'):b.layer;if(l in count)count[l]++;}
+            for(const b of Object.values(B||{})) {const l=b.layer==='banned'?b.under:b.layer;if(l==='armor'||l==='body')count[l]++;}
             return count;
         }
         function raidMorningFull(B,tg) {
             const n=raidMorningCounts(B);
-            return !!tg?.length && tg.every(k=>B[k]?.layer==='armor'?n.body>=5:B[k]?.layer==='body'&&n.armor>=5&&(k==='Head'||k==='ChestUpper'));
+            return !!tg?.length && tg.every(k=>B[k]?.layer==='armor'?n.body>=5:B[k]?.layer==='body'&&n.armor>=5);
+        }
+        // 滿加成時最多三個同層可打部位，全部非空子集都納入（實際仍須相連及符合其他卡）。
+        function raidMorningTargets(tg) {
+            const out=[];for(let mask=1;mask<(1<<tg.length);mask++)out.push(tg.filter((_,i)=>mask&(1<<i)));
+            return out;
         }
         function raidMorningPlan(B, hpA, hpB, order) {
-            const core=k=>k==='Head'||k==='ChestUpper', keys=Object.keys(B), armor=keys.filter(k=>B[k].layer==='armor' && (hpA[k]||0)>0);
-            const bodies=keys.filter(k=>core(k)&&B[k].layer==='body'&&(hpB[k]||0)>0).sort((a,b)=>hpB[b]-hpB[a]);
+            const keys=Object.keys(B), armor=keys.filter(k=>B[k].layer==='armor' && (hpA[k]||0)>0);
+            const bodies=keys.filter(k=>B[k].layer==='body'&&(hpB[k]||0)>0).sort((a,b)=>hpB[b]-hpB[a]);
             const n=raidMorningCounts(B), board={...B};
-            // 現在能吃滿 +75% 就使用，不必等拆甲；肉體仍沿用頭肚限制。
+            // 現在能吃滿 +75% 就使用，不必等拆甲；目標部位由三張卡各自的合法限制決定。
             if(n.body>=5&&armor.length) return {mode:'armor',now:true,board,tg:armor};
             if(n.armor>=5&&bodies.length) return {mode:'body',now:true,board,tg:bodies};
             // 照拆甲順序推進到最早能打滿加成的盤面，不把所有盔甲都提前拆掉。
@@ -13257,7 +13262,7 @@
                 board[k]={layer:'body',cursed:false};
                 const targets=armor.filter(x=>board[x].layer==='armor'), m=raidMorningCounts(board);
                 if(m.body>=5&&targets.length) return {mode:'armor',now:false,board,tg:targets};
-                const bodyTargets=keys.filter(x=>core(x)&&board[x].layer==='body'&&hpB[x]>0).sort((a,b)=>hpB[b]-hpB[a]);
+                const bodyTargets=keys.filter(x=>board[x].layer==='body'&&hpB[x]>0).sort((a,b)=>hpB[b]-hpB[a]);
                 if(m.armor>=5&&bodyTargets.length) return {mode:'body',now:false,board,tg:bodyTargets};
             }
             return null;
@@ -13480,7 +13485,7 @@
               const plan = raidMorningPlan(E.board, E.hpA || {}, hpB, firstBreak ? [firstBreak] : null);
               const msNeedN = plan ? Object.keys(plan.board).filter(x => E.board[x] && E.board[x].layer === 'armor' && plan.board[x].layer === 'body').reduce((t, x) => t + ((E.hpA || {})[x] || 0), 0) : 0;
               if (plan && !plan.now && !(split.after >= 0 && msNeedN > split.after)) { const hpAt=Object.fromEntries(Object.keys(E.board).map(k=>[k,[plan.board[k].layer==='body'?0:(E.hpA[k]||0),Math.max(0,(E.hp[k]||0)-(E.hpA[k]||0))]])); const envMs = {...raidSimProjectedEnv(E,hpAt),board:plan.board}, sc = {}; Object.keys(plan.board).forEach(x => { const b = plan.board[x]; sc[x] = b.layer === 'armor' ? (b.cursed ? 'cursed' : 'armor') : b.layer; }); const fM = raidSimPartFns(sc);
-                await reEval((c) => c.includes('BarbedMorningstar'), envMs, (c) => { const hp = fM.hitParts(c); return plan.tg.every(x => hp.includes(x)) ? [{ tg: plan.tg, label: '', cap:plan.tg.reduce((t,k)=>t+(envMs.hp[k]||0),0) }] : []; }, { msLater: true, msMode: plan.mode }); } }
+                await reEval((c) => c.includes('BarbedMorningstar'), envMs, (c) => { const hp = fM.hitParts(c); const tg=plan.tg.filter(x=>hp.includes(x)); return raidMorningTargets(tg).filter(x=>raidPartsConnected(x) && (x.length===1 || !c.some(k=>RAID_SIM_SINGLE.has(k)))).map(tg=>({tg,label:'',cap:tg.reduce((t,k)=>t+(envMs.hp[k]||0),0)})); }, { msLater: true, msMode: plan.mode }); } }
             /* 瘋狂無效：這輪換王後公會還打得到的傷害，夠把下一隻王能打的部位盔甲全拆完（全部變肉體），瘋狂組就照那時的盤面算、標「N 肉體再打」，跟其他組比傷害 */
             { const openV = Object.keys(E.board).filter(x => E.board[x].layer === 'armor' || E.board[x].layer === 'body'), needV = openV.reduce((t, x) => t + (E.board[x].layer === 'armor' ? ((E.hpA || {})[x] || 0) : 0), 0);
               if (openV.length && openV.some(x => E.board[x].layer === 'armor') && split.after >= needV) {
@@ -13500,7 +13505,7 @@
         const raidSpecialCacheKey = 'tt2_special_candidates_v2';
         const raidSpecialPending = new Map();
         function raidSpecialSig(card, r, env, me) {
-            return JSON.stringify([card,r.identity || r.player, Object.entries(me.lv).sort(), Object.entries(env.board).sort().map(([k,b])=>[k,b.layer,!!b.cursed]),env.buff,env.curse,env.strategy,raidCalSig()]);
+            return JSON.stringify([card==='BarbedMorningstar'?'BarbedMorningstar-v3':card,r.identity || r.player, Object.entries(me.lv).sort(), Object.entries(env.board).sort().map(([k,b])=>card==='BarbedMorningstar'?[k,b.layer,!!b.cursed,b.under]:[k,b.layer,!!b.cursed]),env.buff,env.curse,env.strategy,raidCalSig()]);
         }
         // 保留有出刀紀錄的搭配。未使用過的組合只展開等級前 16 張，避免把歷史隊友全部兩兩重組。
         function raidSpecialPairs(items, own, uses) {
@@ -13566,7 +13571,7 @@
             const hpSimS = { ...(env.hpSim || {}) }, hpS = { ...env.hp }, hpAS = { ...env.hpA }, missS = { ...(env.miss || {}) }; Object.keys(plan.board).forEach(k => { if (env.board[k].layer === 'armor' && plan.board[k].layer === 'body') { hpSimS[k] = [0, hpB[k] || 0]; hpS[k] = hpB[k] || 0; hpAS[k] = 0; missS[k] = raidExposedMiss(missS[k]); } });
             const envS = { ...env, board: plan.board, hpSim: hpSimS, hp: hpS, hpA: hpAS, miss: missS }, sceneS = {}; Object.keys(plan.board).forEach(k => { const b = plan.board[k]; sceneS[k] = b.layer === 'armor' ? (b.cursed ? 'cursed' : 'armor') : b.layer; });
             const fS = raidSimPartFns(sceneS), usesM = raidDeckUsesMap();
-            const tgs = [plan.tg].concat(plan.tg.length > 1 ? plan.tg.map(k => [k]) : []);   // 全部一起打，或只打其中一塊
+            const tgs = raidMorningTargets(plan.tg);   // 1～3 個目標的合法子集全部比較
             // 晨星＋手上任意兩張還沒用的卡（不限公會打過的組合：晨星單張配所有卡，傷害最大化）；幾百組先粗算、前 8 名精算
             const msMates = new Set(); usesM.forEach((n2, k2) => { const cs = k2.split('+'); if (cs.includes(MS) && n2 >= RAID_SIM_MIN_USES) cs.forEach(c => msMates.add(c)); });   // 公會跟晨星搭過的卡
             const own0 = Object.keys(me.lv).filter(c => c !== MS && me.lv[c] > 0 && !used.has(c) && !RAID_SIM_EXCLUDE.has(c) && raidCardImage(c)).sort((a, b) => me.lv[b] - me.lv[a]);
@@ -17086,7 +17091,7 @@
         /* 拿掉不能用的打法。平常只擋 0 組的部位；挑好組合之後（armorFirst.hold＝這組拿到的名額），1 組的部位也只有拿到名額的那組能打 */
         /* 出刀當下的部位狀態要符合牌組：帶「肉體」卡（撕裂風刃、衝擊…）的不排去打還有盔甲的部位，帶「盔甲」卡的不排去打已經是肉體的部位。
            就算盔甲剩一點點、一刀內會破甲也一樣（使用者 12/25 決定）。一次打 3 個部位以上：至少一半符合就可以
-           帶刺的晨星：只推薦 5 個肉體以上打盔甲，或 5 個盔甲以上打肉體（頭肚）。
+           帶刺的晨星：只推薦 5 個肉體以上打盔甲，或 5 個盔甲以上打肉體（包含四肢）。
            禁打部位照實際層別計數；骨架不計。 */
         function raidLayerPlans(env, cards, plans) {
             const kinds = [...new Set((cards || []).map(c => CARD_LIMITS[c] && CARD_LIMITS[c].kind).filter(k => k === 'armor' || k === 'body'))], B = env && env.board;

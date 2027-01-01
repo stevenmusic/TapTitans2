@@ -2,7 +2,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),{performance}=require('node:perf_hooks');
 const root=path.resolve(process.argv[2]||path.join(__dirname,'..')),html=fs.readFileSync(root+'/index.html','utf8');
 const cut=(a,b)=>html.slice(html.indexOf(a),html.indexOf(b,html.indexOf(a)));
-const ctx=vm.createContext({performance,console,raidSimPool:null,raidSimPartFns:()=>({hitParts:()=>parts}),RAID_SIM_SINGLE:new Set(['TotemFairySkill']),raidArmorFirstPlans:(e,c,p)=>p.filter(()=>true),raidKeepPlans:(e,c,p)=>p,raidMorningFull:()=>true});
+const ctx=vm.createContext({performance,console,raidSimPool:null,raidTargetPlanAllowed:()=>true,raidSimPartFns:()=>({hitParts:()=>parts}),RAID_SIM_SINGLE:new Set(['TotemFairySkill']),raidArmorFirstPlans:(e,c,p)=>p.filter(()=>true),raidKeepPlans:(e,c,p)=>p,raidMorningFull:()=>true});
 vm.runInContext(cut('const RAID_PART_ADJ =','// 保留最多原選定部位')+cut('const raidDeckPlanTemplates =','async function deckSimRun()'),ctx);
 const parts=Array.from(vm.runInContext('Object.keys(RAID_PART_ADJ)',ctx)),adj=vm.runInContext('RAID_PART_ADJ',ctx);
 const original=tg=>{if(tg.length<=1)return true;const p=new Set(tg),q=[tg[0]];p.delete(tg[0]);while(q.length)for(const x of adj[q.pop()]||[])if(p.delete(x))q.push(x);return !p.size;};

@@ -7354,7 +7354,7 @@
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
         const RAID_RECO_HTML_VER = '165';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
-        const RAID_RECO_VER = 190;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
+        const RAID_RECO_VER = 191;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -13006,13 +13006,13 @@
         const RAID_SELF_CARDS = 16, RAID_SELF_KEEP = 40;   // 自己組牌組：用沒用過的卡裡等級最高的幾張、粗算後留幾組細算
         const RAID_RECO_LONG_MIN = 0.6;   // 累積 7～12 刀時，第 7 組起應打不到平常均傷的這個比例就不排（不硬湊，留到下一輪卡片重新可用再打）；前 6 組照常排滿
         const RAID_RECO_WEAK = 0.70;  // 正常每刀的 70%：優先尋找完整且無低傷組的解
-        // 先滿足刀數與鏡子力，再在可行的最高門檻下比總傷害。只有無完整解才逐級放寬，不能直接跳到 0。
+        // 前六刀保留 70% 最低傷害優先規則；若無完整解，直接在原有 50% 常規下限內最大化總傷害，仍不足才放寬。
         async function raidRecoBalancedPick(candidates, n, minN, typical, longFloor, needM, pickN) {
             const hasMirror = rows => rows.some(o => o.cards.includes(RAID_MIRROR_CARD));
             const valid = rows => rows.length && (!needM || hasMirror(rows));
             const base = typical || Math.max(0, ...candidates.map(o => o.avg || 0));
             let best = [];const tested=new Set();
-            for (const ratio of [RAID_RECO_WEAK, 0.65, 0.60, 0.50, 0]) {
+            for (const ratio of (n <= RAID_ATTACKS_PER_CYCLE ? [RAID_RECO_WEAK, 0.50, 0] : [RAID_RECO_WEAK, 0.65, 0.60, 0.50, 0])) {
                 const floor = ratio > 0 ? Math.max(longFloor, base * ratio) : 0, count=ratio>0?n:minN, key=count+'|'+floor;
                 if(tested.has(key))continue;tested.add(key);
                 const rows = await pickN(candidates.filter(o => o.avg >= floor), count, floor);
@@ -18339,11 +18339,9 @@
                每組現在最多只能打到「平均分到每個部位、不超過剩血」；剩血只會越來越少，所以這個值不會低估。
                只砍掉不可能更高的分支（留一點誤差空間），挑出來的組合跟全部試過一樣 */
             const parts = hp ? Object.keys(hp) : [], left = parts.map(k => hp[k]), nP = parts.length, SLACK = 1 + 1e-9;
-            /* 幾組加起來就快把王打光時，幾千萬種組合的合計都差不到 1%（比模擬誤差還小），硬找絕對最高會永遠算不完。
-               前 RAID_BEST_EXACT 步照舊找絕對最高；還沒完就慢慢放寬：合計多不到 0.1%、0.2%……的分支不再找，最多放寬到 3%。
-               照步數、不照時間，每台裝置挑出來的才會一樣 */
-            const RAID_BEST_EXACT = 300000;
-            const enough = () => ticks < RAID_BEST_EXACT ? high : high * (1 + Math.min(0.03, (ticks - RAID_BEST_EXACT) / RAID_BEST_EXACT * 0.002));
+            /* 搜尋每隔固定步數讓出主執行緒；精確上限不因步數降低搜尋品質。 */
+            // 不以搜尋步數放寬傷害上限：只在分支確定不能超過目前合法最佳解時剪枝。
+            const enough = () => high;
             const hits = hp && pool.map(o => { if (o.reserve || o.flakLater) return null; const tg = o.tg || []; return { per: (o.avg || 0) / Math.max(1, tg.length), at: tg.map(k => parts.indexOf(k)).filter(k => k >= 0) }; });
             const gainOf = i => { const h = hits && hits[i]; if (!h) return pool[i].avg; let g = 0; for (const k of h.at) g += h.per < left[k] ? h.per : left[k] > 0 ? left[k] : 0; return g; };
             const pay = i => { const h = hits[i]; if (!h) return null; return h.at.map(k => { const old = left[k]; left[k] = Math.max(0, old - h.per); return old; }); };
@@ -18423,7 +18421,7 @@
                     mark(i);
                     chosen.push(o); chosenMirror += isMirror[i];
                     const delta = take(o), owed = hits && pay(i);
-                    try { yield* search(i + 1, total + delta.g); }
+                    try { if (delta.g >= minGain) yield* search(i + 1, total + delta.g); }
                     finally { untake(delta); if (hits) refund(i, owed); chosen.pop(); chosenMirror -= isMirror[i]; unmark(i); }
                 }
             }
@@ -18590,10 +18588,10 @@
                 }
             };
             // 挑中的組如果只快速篩過（8 次，可能剛好偏高）：補跑 200 次再重新搜尋，直到挑中的都是精算過的
-            for (let round = 0; round < (joint ? pool.length + 1 : 30); round++) {   // 粗算偏高的組補跑後常掉名次、換下一組上來：輪數要夠，不然會留下沒精算的組（M-51 mfchen 顯示 1.01B、實際 720M）
+            for (let round = 0; round < (joint || requireMirror !== null ? pool.length + 1 : 30); round++) {   // 粗算偏高的組補跑後常掉名次、換下一組上來：輪數要夠，不然會留下沒精算的組（M-51 mfchen 顯示 1.01B、實際 720M）
                 best = []; bestSum = -1; steps = 0;
                 pool.sort((a, b) => val(b) - val(a));
-                if (joint || requireMirror === true || minGain > 0) best = await raidBestSet(pool, n, take, untake, left, requireMirror === true || (requireMirror === null && pool.some(o => o.cards.includes(RAID_MIRROR_CARD))), minGain, P?.recoLease);
+                if (joint || requireMirror !== null || minGain > 0) best = await raidBestSet(pool, n, take, untake, left, requireMirror === true || (requireMirror === null && pool.some(o => o.cards.includes(RAID_MIRROR_CARD))), minGain, P?.recoLease);
                 else {
                 // 只在價值前 RAID_SIM_DFS_TOP 名裡搜尋（加上帶鏡子力的前 5 組）：候選很多時（換卡後 600～950 組）全部搜尋一次要好幾秒，又在主畫面跑
                 poolD = pool.length > RAID_SIM_DFS_TOP ? pool.slice(0, RAID_SIM_DFS_TOP).concat(pool.slice(RAID_SIM_DFS_TOP).filter(o => o.cards.includes(RAID_MIRROR_CARD)).slice(0, 5), pool.slice(RAID_SIM_DFS_TOP).filter(o => o.cards.includes('BarbedMorningstar') && !o.cards.includes(RAID_MIRROR_CARD)).slice(0, 16)) : pool.slice();

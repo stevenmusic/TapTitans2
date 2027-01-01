@@ -1,0 +1,36 @@
+'use strict';
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),path=require('node:path');
+const html=fs.readFileSync(path.resolve(process.argv[2]||path.join(__dirname,'../index.html')),'utf8');
+const cut=(a,b)=>{const i=html.indexOf(a),j=html.indexOf(b,i);assert(i>=0&&j>i);return html.slice(i,j)};
+const ctx=vm.createContext({window:{},CARD_LIMITS:{},BY_PART_RECO_PART_SETS:{},RAID_SIM_SINGLE:new Set(),RAID_KPLANS_ON:true,raidState:{parts:{}}});
+vm.runInContext(cut('const RAID_PART_ADJ =','// 保留最多原選定部位')+cut('function raidTargetAllowed','function raidSimPartFns')+cut('function raidSimPlansFor','// 爆裂詛咒、苦痛詛咒'),ctx);
+const full=Array.from(vm.runInContext('Object.keys(RAID_PART_ADJ)',ctx));
+const six=full.filter(k=>!['LegUpperRight','ArmUpperRight'].includes(k));
+const hp=Object.fromEntries(six.map(k=>[k,k==='Head'?146e6:1e9]));
+const board=Object.fromEntries(full.map(k=>[k,{layer:six.includes(k)?'body':'skeleton'}]));
+const env={hp,board,armorFirst:{avgDmg:902.6e6,voidDmg:902.6e6}};
+const plans=[...six.map(k=>({tg:[k],cap:hp[k]})),{tg:six,cap:Object.values(hp).reduce((a,b)=>a+b,0)}];
+const cards=['CrushingVoid','RazorWind','SandsOfTime'];
+assert.deepEqual(Array.from(ctx.raidVoidFragileParts(env,cards)),['Head']);
+const safe=ctx.raidVoidSafePlans(env,cards,ctx.raidVoidAddPlans(env,cards,plans));
+assert(safe.every(p=>!p.tg.includes('Head')));
+assert(safe.some(p=>p.tg.length===5));
+assert.equal(ctx.raidVoidSafePlans(env,cards,[plans[0]]).length,1);
+assert.equal(ctx.raidVoidFragileParts({...env,board:{...board,LegUpperRight:{layer:'body'}}},cards).length,0);
+for(const [deck,max] of [[['Shadow','TriangleSupport','MirrorForce'],2],[['Shadow','MentalFocus','MirrorForce'],3],[['Shadow','RuneAttack','MirrorForce'],4]]){
+ const p=ctx.raidSimPlansFor(deck,board,plans,k=>hp[k]);
+ assert(p.every(x=>x.tg.length<=max&&ctx.raidPartsConnected(x.tg)));
+ assert(p.some(x=>x.tg.length===max));assert(p.some(x=>x.tg.length===1));
+ assert(p.every(x=>x.cap===undefined||x.cap===x.tg.reduce((n,k)=>n+hp[k],0)));
+ assert(!ctx.raidTargetPlanAllowed(deck,six));
+ console.log('Shadow',max,'max; plans',p.length);
+}
+const S=require('../raid-sim/raidsim'), F=require('../raid-sim/fastsim'), SK=require('../raid-sim/skills.json');S.init(SK);
+const P={...S.P0,...require('../raid-sim/calibration.json'),deckK:{}};
+const base={deck:cards.map(c=>[c,60]),board,taps:600,dur:30,tau:1450,hp:{Head:[0,146e6]},trackDamage:true,trackPart:true,targets:six};
+const safeTargets=Array.from(safe.find(p=>p.tg.length===5).tg),f=F.compile({...base,targets:safeTargets},P,SK);
+const u=S.simAttack({...base,targets:safeTargets,seed:7001},P);
+assert.equal(u.total,f(7001).total);assert.equal(u.partDamage.Head||0,0);
+const damaged=S.simAttack({...base,seed:7001},P);
+assert((damaged.partDamage.Head||0)<=146e6);
+console.log('PASS: 146M head protected, five connected targets, six starting bodies, fast/standard damage identical');

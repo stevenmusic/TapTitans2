@@ -7367,7 +7367,7 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_HTML_VER = '165';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
+        const RAID_RECO_HTML_VER = '166';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
         const RAID_RECO_VER = 193;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
@@ -14167,7 +14167,7 @@
             const nextRound = predicted || info0.remaining <= 0;
             const info = nextRound ? { ...info0, previewMirror: predicted ? 0 : 0.35, used: new Set(), remaining: RAID_ATTACKS_PER_CYCLE } : raidSpecialPref === false ? { ...info0, remaining: Math.min(info0.remaining, RAID_ATTACKS_PER_CYCLE) } : info0;
             const head = predicted ? `<div style="font-size:12px; font-weight:700; color:#8a7a6a; margin:2px 0 4px;">下一場 M-${raidPreview.level} 第一隻 ${escapeHtml(raidState.bossName || '')} 的推薦牌組（開打前預估）</div>`
-                : nextRound ? '<div style="font-size:12px; font-weight:700; color:#8a7a6a; margin:2px 0 4px;">下一輪試算，沿用目前王、部位與剩血，鏡子力按第 2 輪起加成 35% 計算</div>' : '';   // 按「推薦」打開的，平常上面不寫字
+                : nextRound ? '<div style="font-size:12px; font-weight:700; color:#8a7a6a; margin:2px 0 4px;">下輪試算，沿用目前王、部位與血量。</div>' : '';   // 按「推薦」打開的，平常上面不寫字
             const deckGrid = (rows) => { byPartBadgeBanned = raidBannedParts || []; try { return deckGridInner(rows); } finally { byPartBadgeBanned = null; } };
             const deckGridInner = (rows) => `<div class="rl-reco-grid">
                 ${rows.map((x, i) => {
@@ -17541,8 +17541,28 @@
             const ph = raidPhaseInfo0(env); if (!ph) return ph;
             const keep = raidBodyKeep(env.armorFirst ? env : { ...env, armorFirst: { voidLeft: ph.g ? ph.g.voidLeft : 0, voidDmg: ph.g ? ph.g.voidDmg : 0, avgDmg: ph.g ? ph.g.avgAll : 0, bossHp: raidState && Number(raidState.currentHp) || 0 } });
             const E1 = env.armorFirst ? env : null, core = raidCoreKeep(E1 || { ...env, armorFirst: { avgDmg: ph.g ? ph.g.avgAll : 0, bossHp: raidState && Number(raidState.currentHp) || 0 } });
-            const of = (n, c) => Object.keys(keep).filter(k => keep[k] === n && (k in core && core[k] === n) === c).map(raidPartLabel).join('、');
-            const L = [ph.line, of(0, true) && `${of(0, true)}先別集中打（要比四肢晚破）`, of(1, true) && `${of(1, true)}每人最多 1 組集中打（要比四肢晚破）`, of(0, false) && `${of(0, false)}先別集中打（留 6 肉體給瘋狂無效）`, of(1, false) && `${of(1, false)}每人最多 1 組集中打（留 6 肉體給瘋狂無效）`].filter(Boolean);
+            // 只壓縮提示，不改 keep 的 0/1 組限制。兩種限制共用原因；全體可打四肢都受限才合稱四肢。
+            const labels = keys => {
+                const rest = new Set(keys), names = [];
+                for (const [a, b, label] of [['ArmUpperLeft','ArmUpperRight','雙肩'], ['HandLeft','HandRight','雙手'], ['LegUpperLeft','LegUpperRight','雙腳']]) {
+                    if (rest.has(a) && rest.has(b)) { names.push(label); rest.delete(a); rest.delete(b); }
+                }
+                return names.concat([...rest].map(raidPartLabel)).join('、');
+            };
+            const limbs = Object.keys(env.board || {}).filter(k => !RAID_CORE_PARTS.includes(k) && ['armor','body'].includes(env.board[k].layer) && (env.hp || {})[k] > 0);
+            const bodyLimbs = limbs.filter(k => env.board[k].layer === 'body');
+            const hint = (isCore, reason) => {
+                const keys = Object.keys(keep).filter(k => (k in core && core[k] === keep[k]) === isCore);
+                const no = keys.filter(k => keep[k] === 0), one = keys.filter(k => keep[k] === 1);
+                if (!no.length && !one.length) return '';
+                const group = !isCore && bodyLimbs.length >= 3 && keys.length === bodyLimbs.length && bodyLimbs.every(k => keys.includes(k));
+                if (group) {
+                    const label = limbs.length === bodyLimbs.length ? '四肢' : '四肢肉體';
+                    return no.length ? `${label}別集中打（${one.length ? labels(one) + '限 1 組，' : ''}${reason}）` : `${label}各限 1 組（${reason}）`;
+                }
+                return [no.length && labels(no) + '別集中打', one.length && labels(one) + '限 1 組'].filter(Boolean).join('，') + `（${reason}）`;
+            };
+            const L = [ph.line, hint(true, '頭肚晚破'), hint(false, '留 6 肉體給瘋狂無效')].filter(Boolean);
             return { ...ph, keep, line: L.join('；') };
         }
         function raidPhaseInfo0(env) {
@@ -23714,7 +23734,7 @@ setInterval(function(){ try { var o = window.opener; if (o && !o.closed && o.rai
         });
     </script>
 
-    <script src="raid-en.js?v=24"></script>
+    <script src="raid-en.js?v=25"></script>
     <script src="dark-theme.js?v=3"></script>
 </body>
 </html>

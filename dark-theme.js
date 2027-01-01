@@ -35,19 +35,49 @@
         writing = false; touched.add(el); justWrote.add(el);
     }
     const justWrote = new WeakSet();
-    let queue = [], sched = false;
-    function flush() { sched = false; const t0 = performance.now(); while (queue.length && performance.now() - t0 < 30) paint(queue.shift()); if (queue.length) { sched = true; setTimeout(flush, 0); } }
-    function add(root) { if (!on() || !root || root.nodeType !== 1) return; queue.push(root); root.querySelectorAll('*').forEach(e => queue.push(e)); if (!sched) { sched = true; setTimeout(flush, 0); } }
+    const queue = new Set(); let timer = null;
+    function schedule() { if (timer == null && queue.size) timer = setTimeout(() => { timer = null; flush(); }, 0); }
+    function flush() {
+        if (timer != null) { clearTimeout(timer); timer = null; }
+        if (!on()) { queue.clear(); return; }
+        const t0 = performance.now();
+        for (const el of queue) {
+            queue.delete(el);
+            if (el.isConnected) paint(el);
+            if (performance.now() - t0 >= 12) break;
+        }
+        schedule();
+    }
+    function add(root) { if (!on() || !root || root.nodeType !== 1 || !root.isConnected) return; queue.add(root); root.querySelectorAll('*').forEach(e => queue.add(e)); }
+    // 以前 touched 是強引用：每次重畫被移除的卡片都留在記憶體，長時間開網頁會越來越慢。
+    function release(root) {
+        if (root.nodeType !== 1 || root.isConnected) return;
+        const drop = el => { if (!el.isConnected) { touched.delete(el); queue.delete(el); } };
+        drop(root); root.querySelectorAll('*').forEach(drop);
+    }
     let obs = null;
     function start() {
         document.documentElement.style.setProperty('background-color', '#16120f', 'important');
-        add(document.body);
         if (obs) return;
-        obs = new MutationObserver(ms => { if (writing) return; ms.forEach(m => { if (m.type === 'childList') m.addedNodes.forEach(n => add(n)); else if (m.type === 'attributes' && m.target.nodeType === 1) { if (justWrote.has(m.target)) { justWrote.delete(m.target); return; } queue.push(m.target); } }); if (queue.length) flush(); });   // 在瀏覽器畫出來之前就換好色，不然重畫的卡片會先閃一下淺色
+        add(document.body); schedule();
+        obs = new MutationObserver(ms => {
+            if (writing) return;
+            const changed = new Set();
+            ms.forEach(m => {
+                if (m.type === 'childList') { m.removedNodes.forEach(release); m.addedNodes.forEach(add); }
+                else if (m.target.nodeType === 1) changed.add(m.target);
+            });
+            for (const el of changed) {
+                if (justWrote.has(el)) { justWrote.delete(el); continue; }
+                if (el.isConnected) queue.add(el);
+            }
+            if (queue.size && timer == null) flush();
+        });   // 在瀏覽器畫出來之前就換好色，不然重畫的卡片會先閃一下淺色
         obs.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['style', 'class'] });
     }
     function stop() {
-        if (obs) { obs.disconnect(); obs = null; } queue = [];
+        if (obs) { obs.disconnect(); obs = null; }
+        if (timer != null) { clearTimeout(timer); timer = null; } queue.clear();
         document.documentElement.style.removeProperty('background-color');
         writing = true; touched.forEach(el => { const sv = saved.get(el); if (!sv) return; Object.entries(sv).forEach(([p, [v, pr]]) => { if (v) el.style.setProperty(p, v, pr); else el.style.removeProperty(p); }); saved.delete(el); }); touched.clear(); writing = false;
     }

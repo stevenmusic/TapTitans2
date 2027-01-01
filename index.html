@@ -7372,7 +7372,7 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_HTML_VER = '167';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
+        const RAID_RECO_HTML_VER = '168';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
         const RAID_RECO_VER = 196;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
@@ -13369,6 +13369,21 @@
         const raidNextOn = () => raidSpecialPref !== false;
         const raidRecoModeKey = () => raidSpecialPref === false ? '|梭哈' : '|最佳';
         // 梭哈只接受能在目前盤面出刀的候選；不混入預留或跨王的估值。
+        // 同一隻王的等待時機依序：拆詛咒、晨星／防空、瘋狂無效、凱旋。
+        function raidRecoWaitRank(o) {
+            if(o.curseLater || String(o.reserve||'').startsWith('curse:'))return 0;
+            if(o.msLater || o.flakLater || o.reserve==='morning' || o.reserve==='flak')return 1;
+            if(o.voidLater || o.reserve==='void')return 2;
+            if(o.finLater || o.reserve==='fin')return 3;
+            return -1;
+        }
+        function raidRecoOrderWaitRows(rows) {
+            // 只調整預留組原本的位置；現在打的順序和跨王分組維持不變。
+            const groups=new Map();
+            rows.forEach((o,i)=>{if(raidRecoWaitRank(o)<0)return;const key=o.nextBoss||'';if(!groups.has(key))groups.set(key,[]);groups.get(key).push(i);});
+            for(const ix of groups.values()){const sorted=ix.map(i=>rows[i]).sort((a,b)=>raidRecoWaitRank(a)-raidRecoWaitRank(b));ix.forEach((i,j)=>rows[i]=sorted[j]);}
+            return rows;
+        }
         const raidRecoNowOnly = rows => rows.filter(o => o && !o.reserve && !o.voidLater && !o.msLater && !o.finLater && !o.flakLater && !o.curseLater && !o.nextBoss);
         /* 手動重算（只重算這個帳號）：不沿用、不等 2 分鐘 */
         function raidRecoReload(name) { const r = (raidLogLastRanked || []).find(x => x && x.player === name); if (!r) return; raidRecoPrioritize(name); raidRecoModeViews.delete(JSON.stringify([name,raidRecoModeKey()])); raidRecoForce.add(name); raidRecoLastDone.delete(name); raidLogRecoOpen.add(name); raidRecoLogAdd({ p: name, ev: '手動重算' }); raidLogRenderPlayerReco(r); }
@@ -14424,12 +14439,12 @@
             const nextMirrorText = nextRound && !predicted ? '（鏡子力 +' + Math.round(info.previewMirror * 100) + '%）' : '';
             const head = predicted ? `<div style="font-size:12px; font-weight:700; color:#8a7a6a; margin:2px 0 4px;">下一場 M-${raidPreview.level} 第一隻 ${escapeHtml(raidState.bossName || '')} 的推薦牌組（開打前預估）</div>`
                 : nextRound ? '<div style="font-size:12px; font-weight:700; color:#8a7a6a; margin:2px 0 4px;">下輪試算，沿用目前王、部位與血量。' + nextMirrorText + '</div>' : '';   // 按「推薦」打開的，平常上面不寫字
-            const deckGrid = (rows) => { byPartBadgeBanned = raidBannedParts || []; try { return deckGridInner(rows); } finally { byPartBadgeBanned = null; } };
+            const deckGrid = (rows) => { byPartBadgeBanned = raidBannedParts || []; try { return deckGridInner(raidRecoOrderWaitRows(rows)); } finally { byPartBadgeBanned = null; } };
             const deckGridInner = (rows) => `<div class="rl-reco-grid">
                 ${rows.map((x, i) => {
                     // 超過一輪刀數（6 刀）的組：打到那時王的狀態已經不一樣了，只列牌組、標「之後」，不標部位
                     const later = i >= Math.max(RAID_ATTACKS_PER_CYCLE, Math.min(info.remaining || 0, RAID_ATTACKS_MAX)) && !x.voidLater && !x.finLater && !x.flakLater && !x.msLater && !x.curseLater && !x.msNow && !x.nextBoss;
-                    return `<div data-reco-deck="${escapeHtml([...(x.rawCards || x.cards || [])].sort().join('+') + '@' + (x.targets || []).map(t => t.part).join())}" style="padding:4px 2px 6px; border-radius:7px; background:${x.nextBoss ? '#e6eaf2' : x.msLater || x.msNow ? '#fbe3e0' : x.finLater ? '#f6ecd2' : x.flakLater ? '#e3eef9' : x.voidLater || x.voidTag ? '#ede3f7' : later ? '#f4efe6' : '#fbf2e2'};${later ? ' opacity:0.75;' : ''}${x.nextBoss ? ' box-shadow:inset 0 0 0 1.5px #4a5f86;' : x.msLater || x.msNow ? ' box-shadow:inset 0 0 0 1.5px #b0453a;' : x.finLater ? ' box-shadow:inset 0 0 0 1.5px #b08a2e;' : x.flakLater ? ' box-shadow:inset 0 0 0 1.5px #1565c0;' : x.voidLater || x.voidTag ? ' box-shadow:inset 0 0 0 1.5px #8e5cc0;' : ''}"><div style="font-size:12px; font-weight:800; color:${x.nextBoss ? '#34496e' : x.msLater || x.msNow ? '#a0352b' : x.finLater ? '#8a6414' : x.flakLater ? '#1565c0' : x.voidLater || x.voidTag ? '#5e35b1' : '#8a7a6a'}; margin:0 0 4px 4px;">${x.nextBoss ? `下一隻 ${escapeHtml(x.nextBoss)}丨${x.nbEta ? `約 ${x.nbEta >= 10 ? Math.round(x.nbEta / 5) * 5 : x.nbEta} 分後換王` : '換王再打'}${x.nbWait ? '・' + x.nbWait.replace(/爆裂[丨・]詛咒甲拆完再打/g, '詛咒拆完再用爆裂卡') : ''}` : x.curseLater ? '詛咒拆完再用爆裂卡' : x.msLater ? (x.msMode === 'armor' ? '帶刺的晨星丨5 肉體再打盔甲' : '帶刺的晨星丨5 盔甲再打肉體') + (x.peakPart ? '（' + escapeHtml(raidPartLabel(x.peakPart)) + '破甲）' : '') : x.peakCount ? (x.flakLater ? '防空高砲' : '瘋狂無效') + '丨' + x.peakCount + '肉體（' + escapeHtml(raidPartLabel(x.peakPart)) + '破甲）' : x.msNow ? '帶刺的晨星丨現在打'  : x.finTag ? '凱旋行軍丨現在打' : x.finLater ? (x.simDmg?.finNow ? '凱旋行軍丨現在打' : `凱旋行軍丨${x.simDmg?.finBones||6}骨架再打`) : x.flakLater ? '防空高砲丨1肉體再打' : x.voidTag ? '瘋狂無效丨現在打' : x.voidLater ? (x.voidNow ? '瘋狂無效丨現在打' : '瘋狂無效丨預留') : `第 ${i + 1} 組${later ? '丨之後' : ''}`}</div>${renderByPartRow(x)}<div class="rl-reco-dmg" data-i="${i}" style="text-align:center; margin-top:7px; font-size:12px; font-weight:800; color:#2e5d32; line-height:1.25;">${raidRecoInitialDamageHtml(x)}</div></div>`;
+                    return `<div data-reco-deck="${escapeHtml([...(x.rawCards || x.cards || [])].sort().join('+') + '@' + (x.targets || []).map(t => t.part).join())}" style="padding:4px 2px 6px; border-radius:7px; background:${x.nextBoss ? '#e6eaf2' : x.msLater || x.msNow ? '#fbe3e0' : x.finLater || x.finTag ? '#f6ecd2' : x.flakLater ? '#e3eef9' : x.voidLater || x.voidTag ? '#ede3f7' : later ? '#f4efe6' : '#fbf2e2'};${later ? ' opacity:0.75;' : ''}${x.nextBoss ? ' box-shadow:inset 0 0 0 1.5px #4a5f86;' : x.msLater || x.msNow ? ' box-shadow:inset 0 0 0 1.5px #b0453a;' : x.finLater || x.finTag ? ' box-shadow:inset 0 0 0 1.5px #b08a2e;' : x.flakLater ? ' box-shadow:inset 0 0 0 1.5px #1565c0;' : x.voidLater || x.voidTag ? ' box-shadow:inset 0 0 0 1.5px #8e5cc0;' : ''}"><div style="font-size:12px; font-weight:800; color:${x.nextBoss ? '#34496e' : x.msLater || x.msNow ? '#a0352b' : x.finLater || x.finTag ? '#8a6414' : x.flakLater ? '#1565c0' : x.voidLater || x.voidTag ? '#5e35b1' : '#8a7a6a'}; margin:0 0 4px 4px;">${x.nextBoss ? `下一隻 ${escapeHtml(x.nextBoss)}丨${x.nbEta ? `約 ${x.nbEta >= 10 ? Math.round(x.nbEta / 5) * 5 : x.nbEta} 分後換王` : '換王再打'}${x.nbWait ? '・' + x.nbWait.replace(/爆裂[丨・]詛咒甲拆完再打/g, '詛咒拆完再用爆裂卡') : ''}` : x.curseLater ? '詛咒拆完再用爆裂卡' : x.msLater ? (x.msMode === 'armor' ? '帶刺的晨星丨5 肉體再打盔甲' : '帶刺的晨星丨5 盔甲再打肉體') + (x.peakPart ? '（' + escapeHtml(raidPartLabel(x.peakPart)) + '破甲）' : '') : x.finLater ? (x.simDmg?.finNow ? '凱旋行軍丨現在打' : `凱旋行軍丨${x.simDmg?.finBones||x.peakCount||6}骨架再打`) : x.finTag ? '凱旋行軍丨現在打' : x.peakCount && (x.voidLater || x.flakLater) ? (x.flakLater ? '防空高砲' : '瘋狂無效') + '丨' + x.peakCount + '肉體（' + escapeHtml(raidPartLabel(x.peakPart)) + '破甲）' : x.msNow ? '帶刺的晨星丨現在打' : x.flakLater ? '防空高砲丨1肉體再打' : x.voidTag ? '瘋狂無效丨現在打' : x.voidLater ? (x.voidNow ? '瘋狂無效丨現在打' : '瘋狂無效丨預留') : `第 ${i + 1} 組${later ? '丨之後' : ''}`}</div>${renderByPartRow(x)}<div class="rl-reco-dmg" data-i="${i}" style="text-align:center; margin-top:7px; font-size:12px; font-weight:800; color:#2e5d32; line-height:1.25;">${raidRecoInitialDamageHtml(x)}</div></div>`;
                 }).join('')}
             </div>`;
             let html, rowsToPaint = null;
@@ -16611,7 +16626,7 @@
             const scaleShow = (o) => { const f = showF(o.cards); if (f === 1) return; const cp = (x) => o.leftAt ? raidSimCapParts(x * f, o.leftAt) : x * f; o.avg = cp(o.avg); if (o.lo != null) o.lo = cp(o.lo); if (o.hi != null) o.hi = cp(o.hi); };
             pick.forEach(scaleShow); reservedO().forEach(scaleShow);
             rows.sort((x, y) => (x.simDmg.depOrder ?? 99) - (y.simDmg.depOrder ?? 99) || (y.simDmg.avg || 0) - (x.simDmg.avg || 0));   // 照打的順序（扣部位剩血時假設的順序），同順序再照應打
-            for (const o of reservedO().sort((a,b) => Number(!!b.curseLater)-Number(!!a.curseLater) || (a.peakCount??0) - (b.peakCount??0))) {
+            for (const o of reservedO().sort((a,b) => raidRecoWaitRank(a)-raidRecoWaitRank(b))) {
                 const targets = o.tg.map(part => ({part, ...o.peakBoard[part]}));
                 rows.push({cards: byPartOrderCards(o.cards), rawCards:o.cards, targets, allParts:o.tg.length === env.open.length,
                     simDmg:o, voidLater:o.reserve === 'void', msLater:o.reserve === 'morning', finLater:o.reserve==='fin', flakLater:o.reserve === 'flak', curseLater:!!o.curseLater, curseParts:o.curseParts,
@@ -16627,7 +16642,7 @@
                       if (!c.final) { const it = build(c.cards); const ev = it ? (await raidSimEvalPool(P, env, me, [it], 1, null, 1)).filter(o => o.final) : []; if (ev[0]) c = ev[0]; }   // 只粗算過的：先精算（才有準的應打和範圍）
                       c.cards.forEach(z => seen.add(z));
                       keep.push({ cards: byPartOrderCards(c.cards), rawCards: c.cards, targets: (c.tg || []).map(k => ({ part: k, layer: env.board[k] && env.board[k].layer === 'armor' ? 'armor' : 'body', cursed: !!(env.board[k] && env.board[k].cursed) })), allParts: false, simDmg: c }); }
-                  const ord = (x) => isRes(x) ? 1 : 0; keep.sort((a, b) => ord(a) - ord(b) || ((a.simDmg || {}).depOrder ?? 99) - ((b.simDmg || {}).depOrder ?? 99) || ((b.simDmg || {}).avg || 0) - ((a.simDmg || {}).avg || 0));
+                  const ord = (x) => isRes(x) ? 1 : 0; keep.sort((a, b) => ord(a) - ord(b) || (isRes(a)&&isRes(b)?raidRecoWaitRank(a)-raidRecoWaitRank(b):0) || ((a.simDmg || {}).depOrder ?? 99) - ((b.simDmg || {}).depOrder ?? 99) || ((b.simDmg || {}).avg || 0) - ((a.simDmg || {}).avg || 0));
                   rows.splice(0, rows.length, ...keep);
               } }
             if (progress) progress('計算中 100%');

@@ -8194,8 +8194,50 @@
         }
         const raidPickFailAt = new Map();
         const raidPickMissTried = new Set();   // 補過缺的人（人＋刀數）：有刀算不出來時不要一直卡在他身上，輪不到別人
-        const raidPickUsable = (st) => !!(st && st.v > 0 && st.o > 0 && st.x > 0 && st.ver === RAID_SIM_PICK_VER);
+        const raidPickUsable = (st) => !!(st && [st.v,st.o,st.x].every(x=>Number.isFinite(x)&&x>0) && st.ver === RAID_SIM_PICK_VER);
         function raidPickStored(a) { const st = raidSimPickStore[raidSimExpKey(a)]; return st && st.ver === RAID_SIM_PICK_VER ? st : null; }
+        // 分場及每六刀統計。累積次數的同一 cycle 可能含兩輪，不能把未完成的第七刀算進整輪。
+        function raidPickProgressSet(key,status) {
+            if(!raidSimPickByPlayer.has(key)&&raidSimPickByPlayer.size>=128)raidSimPickByPlayer.delete(raidSimPickByPlayer.keys().next().value);
+            raidSimPickByPlayer.set(key,status);
+        }
+        function raidPickWorkKey(r) {
+            const a=(r.attacks||[]).filter(x=>!x.placeholder);
+            return JSON.stringify([r.identity,a.map(x=>[raidSimExpKey(x),!!x.simB])]);
+        }
+        function raidPickRoundSummary(attacks, fallbackSession, stored=raidPickStored) {
+            const groups=new Map(); let valid=0, processed=0, total=0, po=0,px=0,pv=0,cycles=0;
+            for(const a of attacks) {
+                if(!a||a.placeholder)continue;
+                total++;
+                const st=stored(a);
+                if(st)processed++;
+                if(raidPickUsable(st))valid++;
+                const sa=a.raidStartedAt||fallbackSession;
+                if(!sa||a.cycle==null||!Number.isFinite(Number(a.cycle)))continue;
+                const key=JSON.stringify([sa,Number(a.cycle)]);
+                if(!groups.has(key))groups.set(key,[]);
+                groups.get(key).push({a,st});
+            }
+            const count=L=>{
+                if(L.length!==RAID_ATTACKS_PER_CYCLE||!L.every(x=>raidPickUsable(x.st)))return;
+                cycles++;for(const {st} of L){po+=st.o;px+=st.x;pv+=st.v;}
+            };
+            for(const L of groups.values()) {
+                if(L.every(x=>Number.isInteger(x.a.attacksRemaining)&&x.a.attacksRemaining>=0)) {
+                    // 剩餘次數可能從9、12等開始；以實際出刀順序切六刀，不能靠剩餘次數的整除分組。
+                    L.sort((x,y)=>y.a.attacksRemaining-x.a.attacksRemaining);
+                    for(let i=0;i+RAID_ATTACKS_PER_CYCLE<=L.length;i+=RAID_ATTACKS_PER_CYCLE){
+                        const W=L.slice(i,i+RAID_ATTACKS_PER_CYCLE);
+                        if(W.every((x,j)=>x.a.attacksRemaining===W[0].a.attacksRemaining-j))count(W);
+                    }
+                }else{
+                    // 舊紀錄沒有剩餘次數，只接受正好六刀的完整輪；不猜跨輪缺漏。
+                    count(L);
+                }
+            }
+            return {ratio:cycles&&pv>0?po/pv:null,part:cycles&&po>0?px/po:null,few:cycles<RAID_PICK_MIN_CYCLES,cycles,valid,processed,total};
+        }
         let raidSimPickStore = {};
         try { raidSimPickStore = JSON.parse(localStorage.getItem(RAID_SIM_PICK_KEY) || '{}') || {}; } catch (e) {}
         // 舊版本（tt2_sim_pick_v1～v8）算過的也搬過來，新的版本優先；搬完刪掉舊的
@@ -8262,19 +8304,19 @@
                 const rk = (raidLogLastRanked || []).slice(), off = rk.length ? raidSimPickOffset % rk.length : 0;   // 每台裝置從不同的人開始算（大家一起分攤，不重複算同一批）
                 const order = rk.slice(off).concat(rk.slice(0, off)).sort((a, b) => (recentNames.has(b.player) ? 1 : 0) - (recentNames.has(a.player) ? 1 : 0));
                 // 先算完全沒有數字的刀；都有了才回頭重算「先用舊數字頂著」的
-                const lacks = (r) => !raidPickMissTried.has(r.identity + '|' + r.attacks.length) && r.attacks.some(a => { if (a.placeholder || !a.simB) return false; const st = raidPickStored(a); return !st || (st.ver !== RAID_SIM_PICK_VER && !raidPickUsable(st)); }), missOnly = rk.some(r => r.playRatio != null && r.identity && lacks(r));
+                const lacks = (r) => !raidPickMissTried.has(raidPickWorkKey(r)) && r.attacks.some(a => { if (a.placeholder || !a.simB) return false; const st = raidPickStored(a); return !st || (st.ver !== RAID_SIM_PICK_VER && !raidPickUsable(st)); }), missOnly = rk.some(r => r.identity && lacks(r));
                 for (const r of order) {
                     const box = document.getElementById('raid-log-query-result');
                     if (!box || box.style.display === 'none' || box.offsetParent === null || document.visibilityState !== 'visible') break;   // 攻擊紀錄沒出現在畫面上（停在首頁、切到背景）就停，不在背景一直算
-                    if (r.playRatio == null || !r.identity) continue;
+                    if (!r.identity) continue;
                     const isPending = () => r.attacks.some(a => { if (a.placeholder || !a.simB) return false; const st = raidPickStored(a); return !st || st.ver !== RAID_SIM_PICK_VER; }), pending = isPending();
                     if (!pending) continue;
-                    if (Date.now() - (raidPickFailAt.get(r.identity + '|' + r.attacks.length) || 0) < 10 * 60000) continue;   // 剛算過還是有刀算不出來：10 分鐘內先不重試，讓後面的人先算
+                    if (Date.now() - (raidPickFailAt.get(raidPickWorkKey(r)) || 0) < 10 * 60000) continue;   // 剛算過還是有刀算不出來：10 分鐘內先不重試，讓後面的人先算
                     if (missOnly && !lacks(r)) continue;
                     while (raidSimRankBusy > 0 || raidRecoActive() || raidUiInteracting()) { if (document.hidden || !raidLogPanelShown()) return; await new Promise(res => setTimeout(res, 300)); }   // 有人按「推薦」在算：背景配卡先等它算完
                     if (++doneThisRun > 2) { raidSimPickAutoAt = 0; setTimeout(raidSimPickAuto, 2000); break; }   // 每算 2 個人存一次伺服器、拿一次別人算好的，接著繼續（只用 1 核）
                     raidSimWorkerLimit = 1; raidBgMode++;   // 背景作業：只在每分鐘前 30 秒、算 35ms 休息 35ms
-                    try { await raidSimPickRun(r.identity, true, missOnly); if (missOnly) raidPickMissTried.add(r.identity + '|' + r.attacks.length); else if (isPending()) raidPickFailAt.set(r.identity + '|' + r.attacks.length, Date.now()); } finally { raidSimWorkerLimit = 0; raidBgMode--; }
+                    try { await raidSimPickRun(r.identity, true, missOnly); if (missOnly) raidPickMissTried.add(raidPickWorkKey(r)); else if (isPending()) raidPickFailAt.set(raidPickWorkKey(r), Date.now()); } finally { raidSimWorkerLimit = 0; raidBgMode--; }
                 }
                 if (kvKey && doneCount() > before) {   // 有新算好的：跟伺服器上的合併後存回去
                     const remote = (await kvGet(kvKey)) || {};
@@ -8419,15 +8461,16 @@
                 raidSimPickRerenderTimer = setTimeout(() => { raidSimPickRerenderTimer = null; raidSimPickRerenderAt = Date.now(); if (raidLogPanelShown()) raidLogScheduleRender(); }, wait);
             };
             const progress = auto ? () => {} : rerender;
-            const keepOld = () => raidSimPickByPlayer.get(identity) && raidSimPickByPlayer.get(identity).ratio != null;   // 已經有 % 就不要用狀態文字蓋掉
-            if (!v) { if (!keepOld()) raidSimPickByPlayer.set(identity, { busy: '沒有帳號資料' }); if (!auto) rerender(); return; }
-            if (!auto && !keepOld()) { raidSimPickByPlayer.set(identity, { busy: '載入中…' }); rerender(); }
+            const workKey=raidPickWorkKey(r);
+            const keepOld = () => raidSimPickByPlayer.get(workKey) && raidSimPickByPlayer.get(workKey).ratio != null;   // 已經有 % 就不要用狀態文字蓋掉
+            if (!v) { if (!keepOld()) raidPickProgressSet(workKey, { busy: '沒有帳號資料' }); if (!auto) rerender(); return; }
+            if (!auto && !keepOld()) { raidPickProgressSet(workKey, { busy: '載入中…' }); rerender(); }
             let P;
             try {
                 P = await raidSimLoad();
                 await raidSimLoadDeckList(); if (!raidSimDeckList && raidDeckRefresh) await raidDeckRefresh;   // 清單第一次還在下載：等它，不要直接當失敗
                 if (!raidSimDeckList) throw new Error('deck-list');
-            } catch (e) { if (!keepOld()) raidSimPickByPlayer.set(identity, { busy: '載入失敗' }); rerender(); return; }
+            } catch (e) { if (!keepOld()) raidPickProgressSet(workKey, { busy: '載入失敗' }); rerender(); return; }
             const env0 = await raidSimEnv();
             const atks = r.attacks.filter(a => !a.placeholder && a.simB && a.cards && a.cards.length);
             const LOCS = ['Head', 'ChestUpper', 'ArmUpperLeft', 'ArmUpperRight', 'HandLeft', 'HandRight', 'LegUpperLeft', 'LegUpperRight'];
@@ -8443,7 +8486,7 @@
                 const a = atks[i];
                 const stored = raidPickStored(a);
                 if (stored && stored.v > 0 && (stored.ver === RAID_SIM_PICK_VER || (missOnly && raidPickUsable(stored)))) { if (stored.o > 0) { so += stored.o; sb += stored.v; } continue; }
-                if (!auto && !keepOld()) { raidSimPickByPlayer.set(identity, { busy: `計算中 ${Math.round(i / atks.length * 100)}%` }); progress(); }
+                if (!auto && !keepOld()) { raidPickProgressSet(workKey, { busy: `計算中 ${Math.round(i / atks.length * 100)}%` }); progress(); }
                 while (auto && (raidSimRankBusy > 0 || raidSimHomeInflight)) await new Promise(res => setTimeout(res, 300));   // 首頁推薦或有人按推薦在算：背景配卡讓它先算
                 // 分母＝這個部位狀態下「一整輪照推薦打的 6 組」平均，不扣掉他這輪已經用過的卡：
                 // 以前扣掉用過的卡，先打強牌的人後面分母只剩弱牌平均，完全照推薦打整輪也會到 110% 以上（跟出牌順序有關，不公平）
@@ -8501,7 +8544,7 @@
                 raidSimPickStore[raidSimExpKey(a)] = { v: Math.round(best.v), o: Math.round(own.o), x: Math.round(own.x), t: Date.now(), ver: RAID_SIM_PICK_VER }; raidSimPickSave();   // 算完一刀就存，中途關掉也不會白算
                 so += own.o; sb += best.v;
             }
-            if (sb > 0) raidSimPickByPlayer.set(identity, { ratio: so / sb }); else if (!keepOld()) raidSimPickByPlayer.set(identity, { busy: '沒有可比的刀' });
+            if (sb > 0) raidPickProgressSet(workKey, { ratio: so / sb }); else if (!keepOld()) raidPickProgressSet(workKey, { busy: '沒有可比的刀' });
             raidSimPickSave();
             rerender();
             try { renderRaidRecentAttacks(); } catch (e) {}   // 最近攻擊的「照推薦打」標記跟著更新
@@ -8725,25 +8768,18 @@
                         a.simExp = raidExpAdjusted(a, sx.exp);
                     } else { const w = sx && sx.exp && sx.b ? raidCsExp(a, sx) : null; a.simExp = sx && sx.exp ? (w ? raidExpAdjusted(a, w) : csAtk ? null : raidSimExpFix(a, sx)) : null; } a.simTg = sx ? sx.tg : null; a.simB = sx ? sx.b : null; a.simU = sx ? sx.u : null; a.simHA = sx ? sx.ha : null; a.simC = sx ? sx.c : null; a.simH = sx ? sx.h : null; a.simMs = sx ? sx.ms : null;
                     a.simExpPending = !a.placeholder && !(a.simExp > 0) && !!a.cards?.some(c => c.name === 'TotemFairySkill');
-                    if (a.simExp) { simAct += a.totalDamage; simExp += a.simExp; simN++; }
+                    if (!a.placeholder && Number.isFinite(a.simExp) && a.simExp>0 && Number.isFinite(a.totalDamage) && a.totalDamage>=0) { simAct += a.totalDamage; simExp += a.simExp; simN++; }
                     const base = a.simExp || baseDmg;
                     a.expectedRatio = base > 0 ? a.totalDamage / base : null;
                     a.isLowDamage = base > 0 && a.totalDamage < base * RAID_LOG_LOW_RATIO;
                 });
-                const playRatio = simN >= Math.max(1, attacks.length * 0.5) ? simAct / simExp : null;   // 打法 %（實際 ÷ 打法期望）
-                // 配卡 %：用手機上存的每一刀結果算（新舊版都先用，舊的背景會換成新算法；只算了部分刀也先顯示，不會突然不見）
-                let pickInfo = raidSimPickByPlayer.get(identity) || null;
-                {
-                    let po = 0, px = 0, pv = 0, cycles = 0;
-                    /* 只算「整輪都算好」的輪：分母是每刀當下照推薦 6 組的平均，一輪 6 刀有強有弱（瘋狂無效、毀了雨那刀 130～140%，弱的 70～90%），
-                       整輪加起來才接近 100%。只算了幾刀（剛好是強的那幾刀）會出現 110～130% 的假高 */
-                    const stOf = (a) => { const st = raidPickStored(a); return raidPickUsable(st) ? st : null; }; let old = false;
-                    const byC = new Map(); attacks.forEach(a => { if (!a.simB || a.placeholder) return; const c = a.cycle || 0; if (!byC.has(c)) byC.set(c, []); byC.get(c).push(a); });
-                    const lastC = Math.max(0, ...byC.keys());
-                    byC.forEach((L, c) => { if (!L.every(stOf) || (c === lastC && L.length < RAID_ATTACKS_PER_CYCLE)) return;   /* 還在打的這一輪（不到 6 刀）先不算 */ cycles++; L.forEach(a => { const st = stOf(a); po += st.o; px += st.x; pv += st.v; if (st.ver !== RAID_SIM_PICK_VER) old = true; }); });
-                    // 配卡＝他的牌打最好的部位 ÷ 推薦的牌打最好的部位；部位＝他實際打的部位 ÷ 同一副牌最好的部位
-                    if (cycles > 0) pickInfo = { ratio: po / pv, part: px / po, few: cycles < RAID_PICK_MIN_CYCLES, old }; else if (pickInfo && pickInfo.ratio != null) pickInfo = null;   // 還沒有整輪算好的：先不顯示
-                }
+                const playTotal=attacks.filter(a=>!a.placeholder).length;
+                const playRatio=simN>0&&simExp>0?simAct/simExp:null;
+                const playFew=simN<Math.max(1,playTotal*0.5);
+                // 配卡與打法分開；完整六刀才產生正式配卡百分比。
+                const pickInfo=raidPickRoundSummary(attacks,raidSessionFilter?.startedAt);
+                const pickStatus=raidSimPickByPlayer.get(raidPickWorkKey({identity,attacks}));
+                if(pickInfo.ratio==null&&pickStatus?.busy)pickInfo.busy=pickStatus.busy;
                 // 標紅這個人：低傷的刀（低於自己均傷 70%）佔他出刀次數 10% 以上，而且至少 2 刀（剛開打只出幾刀時，1 刀低不算）；
                 // 9 場回測每場約 4～10 人
                 const lowCount = attacks.filter(a => a.isLowDamage).length;
@@ -8754,16 +8790,11 @@
                 const missEst = missed.reduce((t, m) => t + (m.estDamage || 0), 0);   // 漏記的刀依王血量估的傷害，算進總傷害
                 const shown = missed.length ? attacks.concat(missed).sort((a, b) => b.ts - a.ts) : attacks;
                 // 整體偏低：這場均傷低於同條件（突襲等級、卡片等級、突襲研究樹）應有的 80%，而且出刀 6 次以上——抓「每刀都打不好」的人
-                const overallRatio = playRatio != null ? playRatio : (expectedAvg > 0 ? avgOwnDamage / expectedAvg : null);   // 目前的傷害水準：有模擬用打法 %，沒有才用期望均傷
+                const overallRatio = playRatio != null && !playFew ? playRatio : (expectedAvg > 0 ? avgOwnDamage / expectedAvg : null);   // 目前的傷害水準：有模擬用打法 %，沒有才用期望均傷
                 const overallLow = overallRatio != null && attacks.length >= 6 && overallRatio < RAID_LOG_OVERALL_LOW;   // 出刀 6 次以上才標偏低
-                return { player: playerName, attackCount: attacks.length + missed.reduce((n, m) => n + m.missedCount, 0), totalDamage: totalDamage + missEst, missEst, attacks: shown, hasLowAttack, raidLevel, expectedAvg, overallRatio, overallLow, playRatio, pickInfo, identity, missedCount: missed.reduce((n, m) => n + m.missedCount, 0) };
+                return { player: playerName, attackCount: attacks.length + missed.reduce((n, m) => n + m.missedCount, 0), totalDamage: totalDamage + missEst, missEst, attacks: shown, hasLowAttack, raidLevel, expectedAvg, overallRatio, overallLow, playRatio, playFew, playN:simN, playTotal, pickInfo, identity, missedCount: missed.reduce((n, m) => n + m.missedCount, 0) };
             });
-            // 權重校正（不用重算）：這一場模擬整體偏低／偏高時，打法用全公會的中位數校正，讓中位數＝100%（配卡、部位的分子分母都是同一套模擬，偏差會抵消，不用校正）。
-            // 只往下校（中位數超過 100% 才除），出刀 3 次以上的人才算進中位數，至少 8 人才校正
-            { const med = (arr) => { const x = arr.filter(v => v > 0).sort((a, b) => a - b); return x.length >= 8 ? x[Math.floor(x.length / 2)] : 1; };
-              const base = ranked.filter(r => r.attackCount >= 3);
-              const fP = Math.max(1, med(base.map(r => r.playRatio)));
-              ranked.forEach(r => { if (r.playRatio != null) r.playRatio /= fP; }); }
+            // 打法直接使用相同攻擊的實際傷害 / 應打；不再以公會中位數二次調整。
             ranked.sort((a, b) => b.totalDamage - a.totalDamage); // 總傷害高到低排行
             // 還沒出刀的成員（官方公會名單）：排在最後，按「推薦」看該用什麼牌、應打多少（只在看最新一場時列）
             const latestSa = serverSessionsSummary[0] && serverSessionsSummary[0].startedAt;
@@ -12988,14 +13019,14 @@
                         <span class="rl-name" title="${escapeHtml(r.player)}" style="display:flex; align-items:center; font-size:14px; font-weight:800; color:#4a3a2a; white-space:nowrap; flex:1; min-width:0;"><span style="display:inline-block; min-width:1.6em; flex-shrink:0; color:#857a6b; font-weight:700;">${rIdx + 1}</span><span style="overflow:hidden; text-overflow:ellipsis; min-width:0;">${escapeHtml(raidShortName(r.player))}</span>${r.missedCount ? `<span title="伺服器漏收 ${r.missedCount} 刀（傷害已依部位血量估算算進總傷害）" style="flex-shrink:0; margin-left:4px; padding:0 4px; border-radius:5px; background:#fbe6e3; color:#c0392b; font-size:12px; font-weight:800; line-height:1.5;">漏${r.missedCount}</span>` : ''}</span>
                         <span class="rl-right" style="display:flex; flex-wrap:nowrap; align-items:center; gap:5px; flex-shrink:0; white-space:nowrap;">
                             ${raidLogIsLatestSession(r) ? `<button class="rl-reco-btn tt-btn2" onclick="event.stopPropagation(); raidLogRecoHeaderBtn(${rIdx})" style="position:relative; font-size:12px; border-radius:6px; height:24px; box-sizing:border-box; padding:0 6px; line-height:24px; min-width:0; white-space:nowrap; flex-shrink:0; font-family:inherit; cursor:pointer;">推薦</button>` : ''}
-                            <span style="display:flex; align-items:center; gap:6px; line-height:1.15;">${r.playRatio != null ? `<span title="配卡：他用的牌 ÷ 推薦的牌（都打最好的部位）；打法：實際傷害 ÷ 應打。灰色「參考」＝只有 1 輪，誤差約 5%" style="display:flex; flex-direction:column; align-items:flex-end; min-width:5.6em; font-size:12px; font-weight:800; font-variant-numeric:tabular-nums; white-space:nowrap; line-height:1.2;">${r.pickInfo && r.pickInfo.ratio != null ? `<span${r.pickInfo.old ? ' title="舊規則的數字，背景重算好會換掉"' : ''} style="color:${raidPickColor(r.pickInfo)};${r.pickInfo.old ? ' opacity:.55;' : ''}">配卡${Math.round(r.pickInfo.ratio * 100)}%</span>` : `<span title="整輪都算好後顯示百分比" style="color:#8a7a6a">配卡${r.pickInfo?.busy ? '計算中' : '待算'}</span>`}<span style="color:${r.playRatio < RAID_SIM_PLAY_LOW ? '#c0392b' : r.playRatio >= 1 ? '#2e7d32' : '#8a7a6a'};">打法${Math.round(r.playRatio * 100)}%</span></span>` : '<span style="display:inline-block; min-width:5.6em; font-size:12px;"></span>'}<span ${r.pickInfo && r.pickInfo.ratio > 0 && r.playRatio > 0 ? (all => `title="照推薦打應打 ${escapeHtml(formatNum(r.totalDamage / all))}，實際 ${Math.round(all * 100)}%"`)(r.pickInfo.ratio * r.pickInfo.part * r.playRatio) : ''} style="font-size:14px; font-weight:700; white-space:nowrap; text-align:right; min-width:7.1em; font-variant-numeric:tabular-nums; color:${(r.pickInfo && r.pickInfo.ratio != null ? raidPickLow(r.pickInfo) : r.hasLowAttack) ? '#c0392b' : '#4a3a2a'};">${r.notYet ? '<span style="color:#857a6b;">尚未出刀</span>' : `${escapeHtml(formatNum(r.totalDamage))}/${r.attackCount}次`}</span></span>
+                            <span style="display:flex; align-items:center; gap:6px; line-height:1.15;">${!r.notYet ? `<span style="display:flex; flex-direction:column; align-items:flex-end; min-width:5.6em; font-size:12px; font-weight:800; font-variant-numeric:tabular-nums; white-space:nowrap; line-height:1.2;">${r.pickInfo?.ratio != null ? `<span title="配卡：${r.pickInfo.cycles} 個完整六刀；${r.pickInfo.few?'參考':''}" style="color:${raidPickColor(r.pickInfo)};">配卡${Math.round(r.pickInfo.ratio*100)}%</span>` : `<span title="已完成 ${r.pickInfo?.valid||0}/${r.pickInfo?.total||0} 刀；完整六刀才顯示百分比" style="color:#8a7a6a;">配卡${r.pickInfo?.busy?.startsWith('計算中')?'計算中':r.pickInfo?.processed===r.pickInfo?.total&&r.pickInfo?.total>0&&r.pickInfo?.valid<r.pickInfo?.total?'缺資料':r.pickInfo?.valid>0?`${r.pickInfo.valid}/${r.pickInfo.total}`:'待算'}</span>`}<span title="打法：已比對 ${r.playN||0}/${r.playTotal||0} 刀${r.playFew?'（參考）':''}" style="color:${r.playRatio==null||r.playFew?'#8a7a6a':r.playRatio<RAID_SIM_PLAY_LOW?'#c0392b':r.playRatio>=1?'#2e7d32':'#8a7a6a'};">打法${r.playRatio==null?'待算':Math.round(r.playRatio*100)+'%'}</span></span>` : '<span style="display:inline-block; min-width:5.6em; font-size:12px;"></span>'}<span style="font-size:14px; font-weight:700; white-space:nowrap; text-align:right; min-width:7.1em; font-variant-numeric:tabular-nums; color:${(r.pickInfo && r.pickInfo.ratio != null ? raidPickLow(r.pickInfo) : r.hasLowAttack) ? '#c0392b' : '#4a3a2a'};">${r.notYet ? '<span style="color:#857a6b;">尚未出刀</span>' : `${escapeHtml(formatNum(r.totalDamage))}/${r.attackCount}次`}</span></span>
                             <span id="raidlog-player-chevron-${rIdx}" class="raid-log-chevron" style="font-size:12px; color:#857a6b; display:inline-block; width:1em; text-align:center;">${isExpanded ? '▴' : '▾'}</span>
                         </span>
                     </div>
                     <div id="raidlog-player-reco-${rIdx}" data-reco-player="${escapeHtml(r.player)}" style="display:none; padding:10px; border-top:1px solid #e5dcd2; background:#fff;"></div>
                     <div id="raidlog-player-group-${rIdx}" style="display:${isExpanded ? 'block' : 'none'}; padding:5px 6px 6px; border-top:1px solid #e5dcd2; background:#fff;">
                         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px; gap:8px;">
-                            <span style="font-size:12px; color:#6b5a4a; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0;">${t('raidLogAttackCountLabel').replace('{n}', r.attackCount).replace('{dmg}', escapeHtml(formatNum(r.totalDamage)))}${r.missedCount ? `<b style="color:#c0392b;">・漏抓 ${r.missedCount} 次</b>` : ''}${r.playRatio != null ? `・打法 <b style="color:${r.playRatio < RAID_SIM_PLAY_LOW ? '#c0392b' : r.playRatio >= 1 ? '#2e7d32' : '#6b5a4a'};">${Math.round(r.playRatio * 100)}%</b>丨配卡 ${r.pickInfo && r.pickInfo.ratio != null ? `<b style="color:${raidPickColor(r.pickInfo)};">${Math.round(r.pickInfo.ratio * 100)}%</b>${r.pickInfo.few ? '（參考）' : ''}` : r.pickInfo && r.pickInfo.busy ? `<span style="color:#8a7a6a;">${escapeHtml(r.pickInfo.busy)}</span>` : `<a onclick="event.stopPropagation(); raidSimPickRun(${escapeHtml(JSON.stringify(r.identity)).replace(/"/g, '&quot;')})" style="color:#6a3d9a; text-decoration:underline; cursor:pointer;">計算</a>`}` : r.expectedAvg > 0 ? `・期望均傷 ${escapeHtml(formatNumAlwaysM(r.expectedAvg))}${r.overallRatio != null ? `・目前 <b style="color:${r.overallLow ? '#d35400' : r.overallRatio >= 1 ? '#2e7d32' : '#6b5a4a'};">${Math.round(r.overallRatio * 100)}%</b>` : ''}` : ''}</span>
+                            <span style="font-size:12px; color:#6b5a4a; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0;">${t('raidLogAttackCountLabel').replace('{n}', r.attackCount).replace('{dmg}', escapeHtml(formatNum(r.totalDamage)))}${r.missedCount ? `<b style="color:#c0392b;">・漏抓 ${r.missedCount} 次</b>` : ''}${!r.notYet ? `・打法 ${r.playRatio!=null?`<b style="color:${r.playFew?'#8a7a6a':r.playRatio<RAID_SIM_PLAY_LOW?'#c0392b':r.playRatio>=1?'#2e7d32':'#6b5a4a'};">${Math.round(r.playRatio*100)}%</b>${r.playN<r.playTotal?`（${r.playN}/${r.playTotal}刀）`:''}`:'待算'}丨配卡 ${r.pickInfo?.ratio!=null?`<b style="color:${raidPickColor(r.pickInfo)};">${Math.round(r.pickInfo.ratio*100)}%</b>${r.pickInfo.few?'（參考）':''}`:`<a onclick="event.stopPropagation(); raidSimPickRun(${escapeHtml(JSON.stringify(r.identity)).replace(/"/g,'&quot;')})" style="color:#6a3d9a; text-decoration:underline; cursor:pointer;">${escapeHtml(r.pickInfo?.busy||(r.pickInfo?.processed===r.pickInfo?.total&&r.pickInfo?.valid<r.pickInfo?.total?'紀錄不足':('計算 '+(r.pickInfo?.valid||0)+'/'+(r.pickInfo?.total||0))))}</a>`}` : ''}</span>
                             <button id="raidlog-toggle-all-${rIdx}" class="tt-btn2" onclick="toggleAllRaidLogDetails(${rIdx})" style="font-size:12px; border-radius:6px; padding:2px 8px; white-space:nowrap; flex-shrink:0;">${t('raidLogExpandAll')}</button>
                         </div>
                         <div data-player-group="${rIdx}" style="display:flex; flex-direction:column; gap:3px;">

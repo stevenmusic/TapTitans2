@@ -22,7 +22,7 @@ function engine(opt, P, check) {
 }
 // 同一組牌比好幾種打法：只編譯一次，每種打法換目標部位
 function engineOf(P, base) { let run = null; return tg => run && run.aim(tg) ? run : run = engine({ ...base, targets: tg, trackPart: true }, P); }
-const SCREEN_RUNS = 16, FINAL_RUNS = RaidSim.FINAL_RUNS;
+const SCREEN_RUNS = 16, WORKER_FINAL_RUNS = RaidSim.FINAL_RUNS;
 let JM = 0, JMP = {};   // JMP：每個部位單刀最多扣多少血   // 這個工作裡單刀模擬最高打多少（主畫面判斷剩血會不會影響結果、能不能沿用用）
 // 節流：連續算 50ms 就休息 50ms（單一核心最多約 50%，低階筆電不會滿載）
 let BUSY_MS = 50, REST_MS = 50;   // 每批由主畫面指定：前景 50/50、背景 35/35
@@ -76,7 +76,7 @@ async function screen(P, base, cards, plans, lite, known, nr, prefix) {   // lit
   return { cards, ...best, alts };
 }
 async function final(P, base, o, n) {
-  const cap=RaidSim.attackCap(base,o.tg,o.cap,P), batch = RaidSim.finalBatch(n || FINAL_RUNS, cap,base.hpLimits);
+  const cap=RaidSim.attackCap(base,o.tg,o.cap,P), batch = RaidSim.finalBatch(n || WORKER_FINAL_RUNS, cap,base.hpLimits);
   const maxPart={}; let uncapped=true;
   const run = engine({ ...base, targets: o.tg, trackPart: true, trackDamage: true }, P, true);
   do {

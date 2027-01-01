@@ -3726,6 +3726,10 @@
                         <input type="text" id="raid-log-query-input" class="player-name-input" style="flex:1;" placeholder="篩選玩家名稱（留空顯示全部排行）">
                         <button id="attacklog-reload-btn" class="tt-btn2 ic ic-only ic-refresh" aria-label="重新整理" onclick="reloadAttackLogPanel()" style="font-size:19px; color:#8e6a3a; background:#fff; border:1px solid #d8c8a8; border-radius:8px; width:36px; height:auto; min-height:36px; padding:0; flex-shrink:0; display:flex; align-items:center; justify-content:center; line-height:1;"></button>
                     </div>
+                    <details id="raid-damage-audit" style="width:100%; margin-top:8px; font-size:12px; color:#6b4a2a;" ontoggle="if(this.open)raidDamageAuditSchedule(true)">
+                        <summary style="cursor:pointer;font-weight:700;padding:5px 0;">傷害公式偏差</summary>
+                        <div id="raid-damage-audit-result" aria-live="polite">等待攻擊紀錄分析</div>
+                    </details>
                     <div id="low-damage-list-wrap" style="display:none; width:100%; margin-top:12px; background:#fdf5f4; border:1px solid #f0c9c5; border-radius:10px; padding:10px 12px; box-sizing:border-box;">
                         <div style="font-size:12px; font-weight:700; color:#8e3a3a; margin-bottom:8px;"><svg width="14" height="14" viewBox="0 0 24 24" style="vertical-align:-2px;" aria-hidden="true"><circle cx="12" cy="12" r="9.5" fill="none" stroke="#c0392b" stroke-width="2"/><line x1="12" y1="7" x2="12" y2="13.5" stroke="#c0392b" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="17" r="1.1" fill="#c0392b"/></svg> 低傷名單（低於自己均傷一半的次數）</div>
                         <div id="low-damage-list-scroll" style="display:flex; gap:8px; overflow-x:auto; -webkit-overflow-scrolling:touch; padding-bottom:4px;"></div>
@@ -7369,7 +7373,7 @@
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
         const RAID_RECO_HTML_VER = '167';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
-        const RAID_RECO_VER = 193;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
+        const RAID_RECO_VER = 194;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -8651,6 +8655,7 @@
                 }).catch(() => {});
             }
             if (!raidLogDemoActive && raidSimExpMap.size >= 50) refreshRaidLogCalibration();
+            if (!raidLogDemoActive) raidDamageAuditSchedule();
             setTimeout(raidSimPickAuto, 0);
             const fullLog = raidLogDemoActive ? raidLogDemoData.slice() : serverAttackLogCache;
             // 用場次篩選時，直接沿用 buildRaidSessions() 算好的那份攻擊清單（已經把沒有場次標記的
@@ -15936,7 +15941,12 @@
                     board[k]={layer:hp[k]>0?'body':'skeleton',cursed:false};
             }
             const miss={...env.miss}; for(const k of Object.keys(hpAt||{})) { const mx=env.decayMax?.[k]; if(mx) miss[k]=[hpA[k],hp[k]-hpA[k]].map((v,i)=>mx[i]>0?Math.max(0,Math.min(1,1-v/mx[i])):0); }
-            return {...env,board,hp,hpA,miss:Object.keys(miss).length?miss:null,hpSim:hpAt,open:(env.open||Object.keys(board)).filter(k=>['armor','body'].includes(board[k]?.layer))};
+            for (const k of Object.keys(hpAt||{})) {
+                const b=board[k]; if(b?.layer==='banned') board[k]={...b,under:hpA[k]>0?'armor':hp[k]>0?'body':'skeleton',cursed:hpA[k]>0&&!!b.cursed};
+            }
+            const open=Object.keys(board).filter(k=>['armor','body'].includes(board[k]?.layer)&&hp[k]>0);
+            const plans=(env.plans||[]).filter(p=>p.tg.every(k=>open.includes(k))).map(p=>({...p,cap:p.tg.reduce((s,k)=>s+hp[k],0)}));
+            return {...env,board,hp,hpA,miss:Object.keys(miss).length?miss:null,hpSim:{...env.hpSim,...hpAt},open,plans};
         }
         function raidSimDeplete(pick, env) {
             if (!env || !env.hp || !pick.length) return;
@@ -15982,7 +15992,8 @@
                   // 腐敗突擊依每一層缺血比例計算；即使沒有破甲，前刀削血也會改變這組傷害及最佳部位。
                   const decayChanged = o.cards.includes('DecayingAttack') && Object.keys(env.hp).some(k =>
                       ['armor', 'body'].includes(env.board?.[k]?.layer) && (left[k] !== env.hp[k] || leftA[k] !== ((env.hpA || {})[k] || 0)));
-                  if ((hit0.length || decayChanged) && !o.flakLater) { o.hpAt = {}; Object.keys(env.hp).forEach(k => { o.hpAt[k] = [leftA[k] || 0, Math.max(0, (left[k] || 0) - (leftA[k] || 0))]; }); o.leftAll = { ...left }; o.reFinal = true; o.rePlan = true; } }   // 整個盤面（前面的組打完後）：重新挑部位、重新模擬
+                  const layerChanged=Object.keys(env.hp).some(k=>((env.hpA?.[k]||0)>0 && !(leftA[k]>0)) || ((env.hp[k]||0)>0 && !(left[k]>0)));
+                  if ((hit0.length || decayChanged || layerChanged) && !o.flakLater) { o.hpAt = {}; Object.keys(env.hp).forEach(k => { o.hpAt[k] = [leftA[k] || 0, Math.max(0, (left[k] || 0) - (leftA[k] || 0))]; }); o.leftAll = { ...left }; o.reFinal = true; o.rePlan = true; } }   // 整個盤面（前面的組打完後）：重新挑部位、重新模擬
                 o.cap = best.a.tg.reduce((t, k) => t + leftAt[k], 0);   // 精算的上限：部位剩的血（不是這組的傷害）
                 const hits = project(best.a.tg,best.est);
                 o.avg = hits.reduce((t,[,d])=>t+d,0);
@@ -16349,14 +16360,16 @@
                 const envOf = (o) => o.hpAt ? raidSimProjectedEnv(env,o.hpAt) : env;   // 前面的組打過的部位：照剩下的血模擬
                 // 前面的組把這組要打的部位打掉了（盔甲打光、血不夠）：用打完後的盤面把這組每個能打的部位都粗算一次，挑傷害最高的部位
                 await Promise.all(re.filter(x => x.rePlan || x.bodyReplan).map(async o => {
-                    const it = items.find(x => x.cards === o.cards || x.cards.join() === o.cards.join()); if (!it || !it.plans || it.plans.length < 2) return;
+                    const E=envOf(o), fresh=deckDamagePlans({...E,armorFirst:null},o.cards).plans;
+                    const legal=raidArmorFirstPlans(raidHoldEnv(E,raidHoldOf(o)),o.cards,fresh);
+                    const plans=(legal.length?legal:fresh).filter(p=>raidSimMulti(o,E)||p.tg.length<=2);
+                    if(!plans.length)return;
                     if(o.bodyReplan) {
-                        const E=envOf(o), plans=raidArmorFirstPlans(raidHoldEnv(E,raidHoldOf(o)),o.cards,it.plans).filter(p=>raidSimMulti(o,env)||p.tg.length<=2).map(p=>({...p,cap:raidBodyTargetHp(p.tg,E.hp)}));
                         const f=await raidSimDeck(P,E,me,o.cards,plans);
                         if(f?.tg) {o.tg=f.tg; o.plan=plans.find(p=>p.tg.join()===f.tg.join())?.label||o.plan; o.cap=f.cap; o.leftAt=Object.fromEntries(o.tg.map(k=>[k,E.hp[k]||0]));}
                         return;
                     }
-                    const sc = await raidSimParallel(P, [{ kind: 's', base: raidSimBase(envOf(o), me, o.cards), cards: o.cards, plans: raidArmorFirstPlans(raidHoldEnv(env, raidHoldOf(o)), o.cards, it.plans).filter(pl => raidSimMulti(o, env) || pl.tg.length <= 2).map(pl => ({ ...pl, cap: pl.tg.reduce((t, k) => t + (o.leftAll[k] || 0), 0) })) }]);
+                    const sc = await raidSimParallel(P, [{ kind: 's', base: raidSimBase(E, me, o.cards), cards: o.cards, plans }]);
                     const b0 = sc && sc[0]; if (b0 && b0.tg && b0.tg.join() !== o.tg.join()) { o.tg = b0.tg; o.plan = b0.plan; const L = {}; o.tg.forEach(k => { L[k] = o.leftAll[k] || 0; }); o.leftAt = L; o.cap = o.tg.reduce((t, k) => t + L[k], 0); }
                 }));
                 const jobs = re.map(o => ({ kind: 'f', runs: RAID_SIM_FINAL_RUNS, base: raidSimBase(envOf(o), me, o.cards), o: { cards: o.cards, tg: o.tg, plan: o.plan, cap: o.cap != null ? o.cap : env.hp ? o.tg.reduce((t, k) => t + (env.hp[k] || 0), 0) : undefined } }));
@@ -16524,6 +16537,16 @@
             const node = box?.querySelector('.rl-reco-dmg[data-i="'+i+'"]');
             return node && node.closest('[data-reco-deck]')?.dataset.recoDeck === raidRecoDeckKey(rows[i]) ? node : null;
         }
+        // 每一刀的模擬傷害依部位扣血；保留禁打標記及實際底層狀態。
+        function raidRecoAdvanceBoard(env,res) {
+            const hpAt={};
+            for(const [k,d] of raidProjectedHits(res,env.hp)) {
+                if(!(d>0)||!env.board[k])continue;
+                const h=Math.max(0,env.hp[k]-d), a=Math.max(0,(env.hpA[k]||0)-d);
+                hpAt[k]=[a,Math.max(0,h-a)];
+            }
+            return raidSimProjectedEnv(env,hpAt);
+        }
         async function raidSimFillRecoDamageInner(name, box) {
             const rows = raidLogRecoRows.get(name);
             const frame = raidRecoContextKey();
@@ -16539,6 +16562,7 @@
             const rendered=raidSimFillPresentation.get(rows);
             if (!frameValid()) return;
             if(rendered?.sig===sig&&rendered.html.length===rows.length&&frameValid()){
+                if(raidUiInteracting()){raidLogScheduleRender();return;}
                 box=raidLogRecoBox(name)||box;
                 for(const [i,markup] of rendered.html){const el=raidRecoDmgNode(box,rows,i);if(el&&el.innerHTML!==markup)el.innerHTML=markup;}
                 return;
@@ -16546,6 +16570,9 @@
             let cache = raidSimDmgCache.get(name);
             if (!cache || cache.sig !== sig) {
                 cache = { sig, results: new Map() };
+                // 長時間使用時只留近期玩家的精算快取，避免離會／換場累積。
+                if(!raidSimDmgCache.has(name)&&raidSimDmgCache.size>=64)raidSimDmgCache.delete(raidSimDmgCache.keys().next().value);
+                raidSimDmgCache.delete(name);
                 raidSimDmgCache.set(name, cache);
             }
             // 先在離線節點組好結果。中途重畫或更換推薦時，不把部分傷害寫到新牌組。
@@ -16607,37 +16634,38 @@
             const selected = await raidJointTargets(current.map(x => x.results), env.hp, true, () => !frameValid());
             if (!frameValid()) return;
             // 聯合搜尋用輪打估算分配部位，顯示時依出刀順序用剩血重新精算。
-            const after = { ...env, board: { ...env.board }, hp: { ...env.hp }, hpA: { ...env.hpA }, hpSim: { ...env.hpSim }, miss: { ...env.miss } };
+            let after = env;
             for (const [j, { i, cards, plansAt }] of current.entries()) {
-                let res = selected[j];
-                // 每組正式應打使用前一組打完後的實際預定盤面。完全相同的輸入由精算快取處理。
-                if (j && res) {
+                const original = selected[j];
+                let res = original;
+                // 盤面變層（含禁打部位的底層）、詛咒拆除或原本打法失效時，必須重新比較合法打法。
+                // 若層別不變、原打法只差不到 1%，保留聯合分配，避免每刀都窮舉。
+                if (j || !res) {
                     const plans = plansAt(after);
-                    const same = plans.find(p => p.tg.join() === res.tg.join());
-                    res = plans.length ? await raidSimDeck(P, after, me, cards, same ? [same] : plans) : null;
+                    const same = original && plans.find(p => p.tg.join() === original.tg.join());
+                    const layerChanged = Object.keys(after.board).some(k => {
+                        const a=after.board[k],b=env.board[k];
+                        return a.layer!==b?.layer||a.under!==b?.under||a.cursed!==b?.cursed;
+                    });
+                    res = plans.length ? await raidSimDeck(P, after, me, cards, same && !layerChanged ? [same] : plans) : null;
                     if (!frameValid()) return;
+                    if (same && !layerChanged && original.avg>0 && !(res?.avg>=original.avg*0.99) && plans.length>1) {
+                        res = await raidSimDeck(P, after, me, cards, plans);
+                        if (!frameValid()) return;
+                    }
                     box = raidLogRecoBox(name) || box;
                 }
                 const el = staged.get(i);
                 if (!(res?.avg > 0)) { el.textContent = '前組已打完，請重算'; continue; }
                 const targets = res.tg.map(part => ({ part, ...after.board[part] })), all = deckTargetAll(res.tg, after.board);   // 先看打之前的盤面，下面會扣血
-                raidProjectedHits(res, after.hp).forEach(([k,d]) => {
-                    after.hp[k] -= d;
-                    const armor = Math.max(0, env.hpA[k] - (env.hp[k] - after.hp[k]));
-                    const body = Math.max(0, after.hp[k] - armor);
-                    after.hpA[k] = armor;
-                    after.hpSim[k] = [armor, body];
-                    if (!armor) after.board[k] = { layer: body ? 'body' : 'skeleton', cursed: false };
-                    const pt = raidState.parts[k];
-                    const miss = raidMissOf([k], () => armor, () => body, () => [pt.armorMax, pt.bodyMax]);
-                    if (miss) after.miss[k] = miss[k];
-                });
+                after = raidRecoAdvanceBoard(after,res);
                 const badge = byPartRecoTagHtml({ targets, game: true, partLabel: escapeHtml(deckTargetLabel(res.tg, all)) });
                 const note = `<div class="rl-current-target" style="font-size:12px;color:#4a3728;margin-bottom:2px;">${badge}</div>`;
                 el.innerHTML = note + `應打 ${formatNumAlwaysM(res.avg)}` + (isFinite(res.lo) && isFinite(res.hi) ? `<span style="display:block; font-weight:600; color:#8a7a6a; font-size:12px; white-space:nowrap; margin:0 -8px; letter-spacing:-0.3px; text-align:center;">(${formatNumAlwaysM(res.lo)}～${formatNumAlwaysM(res.hi)})</span>` : '');   // 範圍算不出來（還沒精算）就只顯示應打
             }
             if (!frameValid()) return;
             raidSimFillPresentation.set(rows,{sig,html:[...staged].map(([i,el])=>[i,el.innerHTML])});
+            if(raidUiInteracting()){raidLogScheduleRender();return;}
             box = raidLogRecoBox(name) || box;
             for (const [i, el] of staged) {
                 const live = raidRecoDmgNode(box,rows,i);
@@ -17234,6 +17262,89 @@
             const spread = (() => { const rs = []; atks.forEach(a => { const adj = adjOf(a) * supF0(a.cards) * pairF(a.cards) * raidDeckKf(deck[raidDeckKeyOf(a.cards)], nOf(a)); if (adj > 0 && a.totalDamage > 0) rs.push(a.totalDamage / adj); });
                 if (rs.length < RAID_RANGE_MIN_N) return null; rs.sort((x, y) => x - y); const q = (p) => Math.round(rs[Math.floor(p * (rs.length - 1))] * 100) / 100; return [Math.min(0.99, q(RAID_RANGE_Q[0])), Math.max(1.01, q(RAID_RANGE_Q[1]))]; })();   // 取到 1%：每小時重算差一點點不要讓大家的推薦重算
             return { card, deck, tap, sup, pair, spread };
+        }
+        // 偏差警示：只比較可驗證的原始重播，不把個別玩家偏差乘回推薦公式。
+        let raidDamageAuditTimer=0, raidDamageAuditSig='', raidDamageAuditReport=null, raidDamageAuditRunning=false;
+        function raidAuditGroupStats(groups) {
+            const out=[];
+            for(const [key,rows] of groups) {
+                if(rows.length<12||new Set(rows.map(r=>r.who)).size<3)continue;
+                const v=rows.map(r=>r.r).sort((a,b)=>a-b), n=v.length;
+                const median=(v[(n-1)>>1]+v[n>>1])/2;
+                const dir=median<1?-1:1, share=v.filter(x=>dir*(x-1)>0).length/n;
+                if(Math.abs(median-1)>=0.05&&share>=0.75)out.push({key,n,median,share,players:new Set(rows.map(r=>r.who)).size});
+            }
+            return out.sort((a,b)=>Math.abs(b.median-1)-Math.abs(a.median-1)||b.n-a.n);
+        }
+        async function raidDamageAuditCompute() {
+            const sessions=new Map((serverSessionsSummary||[]).map(s=>[s.startedAt,s]));
+            const groups=new Map(),seen=new Set(); let valid=0,excluded=0,processed=0;
+            const add=(key,r,who)=>{if(!Number.isFinite(r)||r<0||r>10)return;let rows=groups.get(key);if(!rows)groups.set(key,rows=[]);rows.push({r,who});};
+            const sources=[serverAttackLogCache||[],...Array.from(sessionAttacksCache.values())];
+            // 每批讓出 UI；以已載入資料為準，沒有網路補抓或蒙地卡羅重跑。
+            for(const source of sources) {
+                for(const a of (Array.isArray(source)?source:[])) {
+                    if(++processed%300===0){
+                        await new Promise(r=>setTimeout(r,0));
+                        if(document.hidden||raidRecoActive()||raidSimRankBusy>0)return null;
+                    }
+                    if(!a||a.placeholder||a.imported||a.cards?.length!==3)continue;
+                    const k=raidSimExpKey(a);if(seen.has(k))continue;seen.add(k);
+                    const sx=raidSimExpMap.get(k), session=sessions.get(a.raidStartedAt), who=a.playerCode||a.player;
+                    if(!who||!session||!sx?.by||!sx.b||sx.b.length!==8||sx.v<15||!a.parts?.length||
+                        raidRestoreHitBoard(a,sx)!==sx||raidReplayStale(a,sx)||
+                        (a.cards.some(c=>c.name==='Fuse')&&sx.v<22)||
+                        (a.cards.some(c=>c.name==='DecayingAttack')&&sx.v<16)||
+                        (sx.cap>0&&Math.max(a.totalDamage,sx.exp||0)>=0.97*sx.cap)||
+                        (a.tapDamage!=null&&a.tapDamage<0.25*sx.t)){excluded++;continue;}
+                    const target=raidAttackTargets(a,sx);
+                    if(!target.length){excluded++;continue;}
+                    const buff=sessionBuffFor(session)||'none';
+                    const state=target.map(t=>sx.b[RAID_LOCS8.indexOf(t)]||'?').sort().join('');
+                    const region=target.map(t=>t==='Head'?'頭':t==='ChestUpper'?'肚':'肢').sort().join('');
+                    const board=[...sx.b].sort().join('');
+                    const bucket=buff+'｜目標'+region+':'+state+'｜盤面'+board;
+                    const raw=(Number(sx.t)||0)+Object.values(sx.by).reduce((sum,x)=>sum+(Number(x)||0),0);
+                    if(!(raw>0&&a.totalDamage>0)){excluded++;continue;}
+                    valid++;
+                    const deck=raidDeckKeyOf(a.cards);
+                    add('牌組｜'+deck+'｜'+bucket,a.totalDamage/raw,who);
+                    for(const c of a.cards) {
+                        const id=c.name||c, sim=Number(sx.by[id]);
+                        const act=a.cardDamage?.[id];
+                        if(sim>0&&act!=null&&Number(act)>=0) {
+                            add('卡片｜'+id+'｜'+buff,Number(act)/sim,who);
+                            add('卡片｜'+id+'｜'+bucket,Number(act)/sim,who);
+                        }else if(!(sim>0)) {
+                            // 輔助卡沒有獨立傷害：整組相關性，不宣稱該卡必然有錯。
+                            add('輔助相關｜'+id+'｜'+bucket,a.totalDamage/raw,who);
+                        }
+                    }
+                }
+            }
+            return {valid,excluded,alerts:raidAuditGroupStats(groups),at:Date.now()};
+        }
+        function raidDamageAuditRender() {
+            const el=document.getElementById('raid-damage-audit-result'),r=raidDamageAuditReport;if(!el||!r||!document.getElementById('raid-damage-audit')?.open)return;
+            const label=k=>k.split('｜').map((v,i)=>i===1?v.split('+').map(raidCardLabel).join('＋'):v).join('｜');
+            const rows=r.alerts.slice(0,30).map(x=>'<div style="padding:5px 0;border-top:1px solid #e2d7c5;overflow-wrap:anywhere;">'+escapeHtml(label(x.key))+'<br><b>'+(x.median<1?'實際偏低 ':'實際偏高 ')+Math.abs((x.median-1)*100).toFixed(1)+'%</b> · '+x.n+' 刀 · '+x.players+' 人 · '+Math.round(x.share*100)+'% 同方向</div>').join('');
+            el.innerHTML='有效 '+r.valid+' 刀；排除 '+r.excluded+' 刀。'+r.alerts.length+' 項警示（至少 12 刀、3 人、75% 同方向且中位偏差達 5%）。'+(rows||'<div>目前沒有達到警示門檻的分組。</div>')+'<div style="color:#8a7a6a;">比較原始公式重播；輔助相關僅供查證，不自動修改倍率。A/a/B/S 為盔甲／詛咒甲／肉體／骨架，X/x 為禁打。</div>';
+        }
+        function raidDamageAuditSchedule(force=false) {
+            if(raidLogDemoActive)return;
+            if(force){raidDamageAuditRender();if(raidDamageAuditTimer){clearTimeout(raidDamageAuditTimer);raidDamageAuditTimer=0;}}
+            if(raidDamageAuditTimer||raidDamageAuditRunning)return;
+            const sig=[raidSimExpAt,raidSimExpMap.size,raidCsExpBy.size,(serverAttackLogCache||[]).length,...Array.from(sessionAttacksCache,([k,v])=>k+':'+v.length)].join('|');
+            if(sig===raidDamageAuditSig&&raidDamageAuditReport)return;
+            if(!force&&raidDamageAuditReport&&Date.now()-raidDamageAuditReport.at<60000)return;
+            raidDamageAuditTimer=setTimeout(async()=>{
+                raidDamageAuditTimer=0;
+                if(!force&&(document.hidden||raidUiInteracting()||raidRecoActive()||raidSimRankBusy>0))return;
+                raidDamageAuditRunning=true;
+                try{const report=await raidDamageAuditCompute();if(report){raidDamageAuditReport=report;raidDamageAuditSig=sig;raidDamageAuditRender();}}
+                catch(e){console.warn('raid damage audit',e);}
+                finally{raidDamageAuditRunning=false;}
+            },force?0:1500);
         }
         // 三個入口共用全公會係數；不按姓名或玩家代碼調整傷害。
         // tools/cross-calibration.py：僅發佈跨公會驗證過的同加成倍率，不含玩家資料。

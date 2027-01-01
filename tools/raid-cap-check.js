@@ -14,7 +14,7 @@ assert.equal(S.attackCap(base,['Head'],1e7,P),110e6);
 assert.equal(S.attackCap({...base,deck:[['MoonBeam',60]]},['Head'],1e7,P),1e7);
 assert.equal(S.attackCap(base,['Head'],0,P),0);
 const html=fs.readFileSync(require('node:path').join(__dirname,'../index.html'),'utf8');
-const ctx=vm.createContext({RaidSim:S,RAID_SIM_FINAL_RUNS:100,raidSimPoolMemo:new Map(),raidSimEvalPool:async()=>[{avg:75,raw:100,cap:100}]});
+const ctx=vm.createContext({RaidSim:S,RAID_SIM_FINAL_RUNS:100,raidSimPoolMemo:new Map(),raidSimParamKey:p=>JSON.stringify(p),raidSimEvalPool:async()=>[{avg:75,raw:100,cap:100}]});
 const extract=(start,end)=>vm.runInContext(html.slice(html.indexOf(start),html.indexOf(end,html.indexOf(start))),ctx);
 extract('function raidSimHash(','function raidSimMemoKeyS(');
 const j={base,kind:'s',o:{tg:['Head'],cap:10}};

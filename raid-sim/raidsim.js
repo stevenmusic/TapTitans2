@@ -213,7 +213,7 @@ function simRawAttack(opt, P, batch) {
   // opt.trackPart：記每個部位扣了多少血（out.pd，推薦沿用舊結果用：扣的血比剩血少，剩血多少都不影響結果）；不影響任何結果
   const pd = opt.trackPart ? {} : null;
   const rawHit = (loc, d) => {
-    if (!hpL || !hpL[loc] || !(d > 0)) return board[loc] && board[loc].layer === 'skeleton' && hpL ? 0 : d;
+    if (!hpL || !hpL[loc] || !(d > 0)) {const v=board[loc] && board[loc].layer === 'skeleton' && hpL ? 0 : d;if(opt.trackBounds&&pd&&v>0)pd[loc]=(pd[loc]||0)+v;return v;}
     const h = hpL[loc], b = board[loc];
     if (b.layer === 'skeleton') return 0;
     const i = b.layer === 'armor' ? 0 : 1;
@@ -305,7 +305,7 @@ function simRawAttack(opt, P, batch) {
       return m;
   };
   // 同一打法的整批種子共用固定傷害表。每次仍依點擊、牌序抽取亂數並依原順序累加。
-  if (!opt.trackDamage && !opt.replayParts && batch && staticTap && !affDeck.length && !hasAstral && !has.has('TotemFairySkill') &&
+  if (!opt.trackDamage && !opt.trackBounds && !opt.replayParts && batch && staticTap && !affDeck.length && !hasAstral && !has.has('TotemFairySkill') &&
       burstDeck.every(b => ['MoonBeam','SkullBash','RazorWind','LimbBurst','Fragmentize','BarbedMorningstar','MirrorForce','Haymaker','CelestialStatic'].includes(b.id))) {
     const taps = targets.map(l => staticTap[l]);
     let tap = 0;
@@ -344,7 +344,7 @@ function simRawAttack(opt, P, batch) {
     const t = i * dt;
     const layer = layerOf(loc);
     if (hpL && board[loc] && board[loc].layer === 'skeleton') return;   // 打到骨架：沒傷害、也不會觸發卡片
-    out.tap += staticTap ? (dealt ? hit(loc, staticTap[loc]) : staticTap[loc]) : hit(loc, opt.tau * mult('tap', loc, t) * (P.tapK || 1));   // tapK：網頁用攻擊紀錄滾動校正的點擊傷害係數
+    out.tap += staticTap ? (dealt || opt.trackBounds ? hit(loc, staticTap[loc]) : staticTap[loc]) : hit(loc, opt.tau * mult('tap', loc, t) * (P.tapK || 1));   // tapK：網頁用攻擊紀錄滾動校正的點擊傷害係數
     tapCount++;
     if (!bonus) { if (hasAstral) hitHistory.push(loc); if (hasChain) hitSet.add(loc); }
     const chMul = bonus ? 0.5 : 1;
@@ -453,7 +453,7 @@ function simRawAttack(opt, P, batch) {
         if (e.id === 'PlagueAttack') m = 1 + 0.1467 * Math.min(P.plagueCap || 6, P.plagueOpen ? Math.max(affected, openN) : affected);
         const dmg = e.id === 'Disease' ? n * (1 + 0.13 * (t - (diseaseSince[e.loc] ?? t))) : n;
         const damage = e.strength * dmg * m * dt * e.factor;
-        out.by[e.id] += dealt ? hit(e.loc, damage, e.id) : damage;
+        out.by[e.id] += dealt || opt.trackBounds ? hit(e.loc, damage, e.id) : damage;
       }
       continue;
     }

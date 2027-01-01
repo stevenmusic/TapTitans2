@@ -13011,10 +13011,11 @@
             const hasMirror = rows => rows.some(o => o.cards.includes(RAID_MIRROR_CARD));
             const valid = rows => rows.length && (!needM || hasMirror(rows));
             const base = typical || Math.max(0, ...candidates.map(o => o.avg || 0));
-            let best = [];
+            let best = [];const tested=new Set();
             for (const ratio of [RAID_RECO_WEAK, 0.65, 0.60, 0.50, 0]) {
-                const floor = ratio > 0 ? Math.max(longFloor, base * ratio) : 0;
-                const rows = await pickN(candidates.filter(o => o.avg >= floor), ratio > 0 ? n : minN, floor);
+                const floor = ratio > 0 ? Math.max(longFloor, base * ratio) : 0, count=ratio>0?n:minN, key=count+'|'+floor;
+                if(tested.has(key))continue;tested.add(key);
+                const rows = await pickN(candidates.filter(o => o.avg >= floor), count, floor);
                 if (valid(rows) && rows.length >= minN) return rows;
                 if (valid(rows) && rows.length > best.length) best = rows;
             }
@@ -14257,14 +14258,24 @@
                               const CL = top([...(out.pool || []), ...(out.vpool || []), ...(infoP.msCand ? (infoP.msCand.alts && infoP.msCand.alts.length ? infoP.msCand.alts : [infoP.msCand]) : []), ...(finSp ? (finSp.alts && finSp.alts.length ? finSp.alts : [finSp]).map(o => ({ ...o, finRes: true })) : [])]),   /* 這隻王的候選也放等時機的瘋狂、晨星、凱旋組 */ NL = top(split.pool && split.pool.filter(o => !o.cards.some(c => (infoP.used || new Set()).has && infoP.used.has(c))));
                               /* 這隻王打幾組（m）是照「全公會這輪打多少、王剩多少血」估的，不一定準：估計值 ±1 組的每一種搭配都窮舉，取加總最高
                                  （不完全放開：只看加總會把大部分組排給這隻王，但王很快就會被打死，那些組實際打不到） */
-                              let steps = 0; const usedC = raidSplitMaskState(CL.concat(NL)), sel = [];
-                              const solve = (kC, kN) => { let bestS = -1, bestSel = null;
+                              let steps = 0;
+                              const solve = (kC, kN) => {
+                                  const needMirror = !!raidMirrorNeed(r.player, infoP.used);
+                                  const C0map=new Map(CL.map(o=>[sig(o.cards),o])), N0map=new Map(NL.map(o=>[sig(o.cards),o]));
+                                  const initial=C0&&N0&&C0.length===kC&&N0.length===kN ? [...C0.map(o=>C0map.get(sig(o.rawCards||o.cards))),...N0.map(o=>N0map.get(sig(o.rawCards||o.cards)))] : null;
+                                  const feasible=rows=>{const used=new Set();let sum=0,c=0,n=0;
+                                      for(const o of rows){if(o.cards.some(k=>used.has(k)))return -Infinity;o.cards.forEach(k=>used.add(k));sum+=wj(o);
+                                          if(CL.includes(o))c++;else n++;}
+                                      return c===kC&&n===kN?sum:-Infinity;};
+                                  const reduced=raidConvergePools([CL,NL],[kC,kN],wj,o=>o.cards,needMirror,feasible,initial?.every(Boolean)?initial:null);
+                                  const [C,N]=reduced.lists,usedC=raidSplitMaskState(C.concat(N)),sel=[];
+                                  let bestS=reduced.score,bestSel=reduced.seed;
                                   const dfs = (L, i, k, acc, next) => { if (++steps > 3e6) return; if (k === 0) return next(acc); for (let j = i; j < L.length; j++) { const o = L[j]; if (!usedC.free(o)) continue;
                                       if (acc + wj(o) * k + (next.bound || 0) <= bestS) break;   // 剩下的都比這組小：上限也贏不了就停
                                       usedC.add(o); sel.push(o); dfs(L, j + 1, k - 1, acc + wj(o), next); sel.pop(); usedC.del(o); } };
-                                  const finN = (acc) => { if (usedC.has(RAID_MIRROR_CARD) !== !!raidMirrorNeed(r.player, infoP.used)) return; if (acc > bestS) { bestS = acc; bestSel = sel.slice(); } };
-                                  const goN = (acc) => dfs(NL, 0, kN, acc, finN); goN.bound = NL.slice(0, kN).reduce((t, o) => t + wj(o), 0);
-                                  if (CL.length >= kC && NL.length >= kN) dfs(CL, 0, kC, 0, goN);
+                                  const finN = (acc) => { if (usedC.has(RAID_MIRROR_CARD) !== needMirror) return; if (acc > bestS) { bestS = acc; bestSel = sel.slice(); } };
+                                  const goN = (acc) => dfs(N, 0, kN, acc, finN); goN.bound = N.slice(0, kN).reduce((t, o) => t + wj(o), 0);
+                                  if (C.length >= kC && N.length >= kN) dfs(C, 0, kC, 0, goN);
                                   return { kC, kN, s: bestS, sel: bestSel }; };
                               /* 組數照 raidNextBossSplit 決定（無條件進位，夠打死這隻王）；這裡只窮舉兩隻王各用哪幾組 */
                               const E = Math.max(1, Number(split.E) || split.m), mLo = split.m, mHi = split.m;   // 組數一律照 raidNextBossSplit 的無條件進位（夠打死這隻王），不再試 floor(E)：少一組大家合起來就打不死
@@ -17631,19 +17642,33 @@
                 }
                 return seen.get(key);
             });
-            let results;
-            try { results = await raidSimParallel({ ...P, fg: true }, jobs); } catch {}
-            const ranked = [];
-            for (const [i, job] of jobs.entries()) {
-                let result = results?.[i];
-                if (!Number.isFinite(result?.avg)) {
-                    await new Promise(resolve => setTimeout(resolve, 0));
-                    result = raidSimFinal(P, env, me, job.o);
+            const ranked = new Array(jobs.length);
+            const run = async ids => {
+                if (!ids.length) return;
+                let results;
+                try { results = await raidSimParallel({ ...P, fg: true }, ids.map(i=>jobs[i])); } catch(e) { if(P?.recoLease?.cancelled)throw e; }
+                for (const [j,i] of ids.entries()) {
+                    if(P?.recoLease?.cancelled)throw new Error('cancelled');
+                    let result = results?.[j];
+                    if (!Number.isFinite(result?.avg)) {
+                        await new Promise(resolve => setTimeout(resolve, 0));
+                        result = raidSimFinal(P, env, me, jobs[i].o);
+                    }
+                    ranked[i]=result;
                 }
-                ranked.push(result);
-            }
-            // 不重用另一種血量上限的逐刀截斷結果。
-            const expanded = plans.map(({ tg }, i) => ({ ...ranked[indices[i]], tg }));
+            };
+            const ids=jobs.map((_,i)=>i);
+            // 只要最佳打法時，以真正傷害上限淘汰不可能勝出的打法。全表模式仍精算所有打法。
+            const caps=!all&&jobs.length>=12&&typeof RaidSim!=='undefined'&&RaidSim.attackCap
+                ? jobs.map(j=>RaidSim.attackCap(base,j.o.tg,j.o.cap,P)) : null;
+            if(caps&&caps.every(c=>Number.isFinite(c)&&c>=0)&&Math.min(...caps)<Math.max(...caps)*0.9){
+                ids.sort((a,b)=>caps[b]-caps[a]||a-b);
+                const first=ids.slice(0,8);await run(first);
+                const best=Math.max(...first.map(i=>ranked[i].avg)),eps=Math.max(1,Math.abs(best))*1e-9;
+                await run(ids.slice(8).filter(i=>caps[i]+eps>=best));
+            }else await run(ids);
+            // 不重用另一種血量上限的逐刀截斷結果；保留原始順序及同傷害時的部位優先次序。
+            const expanded = plans.flatMap(({ tg }, i) => ranked[indices[i]] ? [{ ...ranked[indices[i]], tg }] : []);
             const bodyFirst=raidAllBody(env);
             expanded.sort((a,b) => b.avg - a.avg || (bodyFirst ? raidBodyTargetHp(b.tg,env.hp)-raidBodyTargetHp(a.tg,env.hp) : 0));
             return all ? expanded : expanded[0];
@@ -18027,7 +18052,7 @@
         async function raidSimEvalPool(P, env, me, all, n, progress, topN, lite, mid, screenOnly = false) { mid = mid && RAID_SIM_MID_ON;   // lite：配卡用的輕量版（模擬次數約減半，只是打分數不用那麼精準）
             // 晨星等特殊打法可略過 raidSimPlansFor，進入模擬前統一檢查。
             all = all.map(item => {
-                const plans = item.plans.filter(p => p.tg.length && raidPartsConnected(p.tg));
+                const seen=new Set(),plans = item.plans.filter(p => {if(!p.tg.length||!raidPartsConnected(p.tg))return false;const k=JSON.stringify([p.tg,p.cap,p.label]);if(seen.has(k))return false;seen.add(k);return true;});
                 return plans.length === item.plans.length ? item : { ...item, plans };
             }).map(item => { const plans = raidBodyPlanOrder(env,raidArmorFirstPlans(env, item.cards, item.plans)); return plans === item.plans ? item : { ...item, plans }; }).filter(item => item.plans.length);
             if (!all.length) return [];
@@ -18065,7 +18090,7 @@
                     const a = byC.get(o.cards.slice().sort().join('+')), pls = (a && (a.plansFull || a.plans)) || [], capOf = (tg) => { const pl = pls.find(p => p.tg.join() === tg.join()); return RaidSim.attackCap(baseFor(o.cards),tg,pl?.cap,P); };
                     const best = o.alts.find(x => x.tg.join() === (o.tg || []).join()), bRaw = best ? best.raw : null;
                     const x = o.alts.filter(x => x.tg.join() !== (o.tg || []).join() && x.raw !== bRaw).map(x => ({ x, v: Math.min(x.raw, capOf(x.tg)) })).sort((p, q) => q.v - p.v)[0];
-                    if (!x || !(x.v >= scr0[i] * (1 - RAID_SIM_RUNNER_UP))) continue;
+                    if (!x || !(x.v >= scr0[i] * (1 - RAID_SIM_RUNNER_UP)) || capOf(x.x.tg) + Math.max(1,o.avg)*1e-9 < o.avg) continue;
                     const pl = pls.find(p => p.tg.join() === x.x.tg.join());
                     jobs2.push({ kind: 'f', base: raidSimBase(env, me, o.cards), o: { ...o, plan: x.x.plan, tg: x.x.tg, cap: pl ? pl.cap : undefined, raw: x.x.raw, avg: x.v } }); idx2.push(i); }
                 const f2 = jobs2.length ? await raidSimParallel(P, jobs2) : null;
@@ -18121,6 +18146,14 @@
         async function raidBestSet(pool, n, take, untake, hp, requireMirror = false, minGain = 0, lease = null) {
             if (lease?.cancelled) throw new Error('cancelled');
             if (n > RAID_ATTACKS_PER_CYCLE) return raidBestSetLong(pool, n, take, untake, hp, requireMirror, minGain, lease);
+            // 先用全表建立完整解和可證明的上限，無法證明的牌組一張也不刪。每次補精算後重新收斂。
+            const upper=o=>{if(!hp||o.reserve||o.flakLater)return o.avg;const tg=o.tg||[],per=o.avg/Math.max(1,tg.length);return tg.reduce((s,k)=>s+Math.min(per,Math.max(0,hp[k]||0)),0);};
+            const contraction=raidConvergePools([pool],[n],upper,o=>o.cards.concat(o.fk||[]),requireMirror?true:null,rows=>{
+                const t=[],saved=hp&&{...hp};let sum=0;
+                try{for(const o of rows){const x=take(o);t.push(x);if(!(x.g>=minGain))return -Infinity;sum+=x.g;}return sum;}
+                finally{for(let i=t.length-1;i>=0;i--)untake(t[i]);if(saved)Object.assign(hp,saved);}
+            });
+            pool=contraction.lists[0];
             // 快收尾時，當前盤面最多只能打掉剩血。每種預留牌都共用同一張核心卡，至多各選一組。
             // 每組指定一張常見卡。同一張卡最多選一次，用各類的最高分算搜尋上限。
             const ids = new Map(), counts = [];
@@ -18146,7 +18179,7 @@
             const mirrors = pool.map((o,i) => o.cards.includes(RAID_MIRROR_CARD) ? i : -1).filter(i => i >= 0);
             const isMirror = new Uint8Array(pool.length); mirrors.forEach(i=>isMirror[i]=1);
             let chosenMirror = 0;
-            let best = [], high = -1, ticks = 0;
+            let best = contraction.seed || [], high = contraction.score, ticks = 0;
             const chosen = [];
             /* 照部位還剩多少血算上限（王快死時，用滿血的平均傷害當上限幾乎砍不掉分支，會變成沒完沒了的窮舉）：
                每組現在最多只能打到「平均分到每個部位、不超過剩血」；剩血只會越來越少，所以這個值不會低估。
@@ -18243,6 +18276,76 @@
             for (const _ of search(0, 0)) { if(lease?.cancelled)throw new Error('cancelled'); await raidMainYield(); }
             if(lease?.cancelled)throw new Error('cancelled');
             return best;
+        }
+        // 收斂：只剔除不可能達到已找到完整解的候選。候選的上限來自目前傷害表，不是 4 次模擬的統計猜測。
+        // 兩個候選指定同一張卡／名額鍵，不能同時選；各桶最高分之和是可證明的上限。
+        function raidConvergePools(lists, quotas, score, keysOf, mirrorNeed, feasible, initial = null) {
+            const wanted=quotas.reduce((a,b)=>a+b,0), all=lists.flat();
+            if(!wanted || wanted>RAID_ATTACKS_PER_CYCLE || all.length<32 || lists.some((L,i)=>L.length<quotas[i])) return {lists,seed:null,score:-1,removed:0};
+            const keys=new Map(), counts=new Map(), group=new Map(), values=new Map(), order=new Map();
+            let pos=0;
+            for(const o of all){const cs=[...new Set(keysOf(o))];keys.set(o,cs);order.set(o,pos++);values.set(o,score(o));for(const c of cs)counts.set(c,(counts.get(c)||0)+1);}
+            if(all.some(o=>!keys.get(o).length||!Number.isFinite(values.get(o))||values.get(o)<0))return {lists,seed:null,score:-1,removed:0};
+            const ranked=lists.map(L=>L.slice().sort((a,b)=>values.get(b)-values.get(a)));
+            const ids=new Map([...counts.keys()].map((k,i)=>[k,i])), useMask=ids.size<=64, masks=new Map();
+            for(const o of all){const cs=keys.get(o);group.set(o,cs.reduce((a,b)=>counts.get(a)>=counts.get(b)?a:b));if(useMask){let lo=0,hi=0;for(const k of cs){const i=ids.get(k);if(i<32)lo|=1<<i;else hi|=1<<(i-32);}masks.set(o,[lo,hi]);}}
+            const conflict=(a,b)=>{if(useMask){const x=masks.get(a),y=masks.get(b);return !!((x[0]&y[0])||(x[1]&y[1]));}return keys.get(a).some(c=>keys.get(b).includes(c));};
+            const isM=o=>o.cards.includes(RAID_MIRROR_CARD);
+            // 先找到合法完整組合作下限。試幾個起點只影響剪枝力度，不限制真正搜尋的候選。
+            let seed=null, high=-1;
+            const consider=sel=>{
+                if(!sel||sel.length!==wanted)return;
+                const ordered=sel.slice().sort((a,b)=>order.get(a)-order.get(b));
+                if(mirrorNeed!=null && ordered.some(isM)!==mirrorNeed)return;
+                const v=feasible(ordered);if(Number.isFinite(v)&&v>high){high=v;seed=ordered;}
+            };
+            const greedy=(forced,side)=>{
+                const picked=[], left=quotas.slice();
+                if(forced){if(!left[side] || (mirrorNeed===false&&isM(forced)))return;left[side]--;picked.push(forced);}
+                for(let s=0;s<lists.length;s++)for(const o of ranked[s]){
+                    if(!left[s])break;
+                    if((mirrorNeed===false&&isM(o))||picked.some(x=>conflict(o,x)))continue;
+                    picked.push(o);left[s]--;
+                }
+                if(left.every(x=>!x))consider(picked);
+            };
+            if(initial)consider(initial);
+            greedy(null,0);
+            for(let s=0;s<lists.length;s++){
+                for(const o of ranked[s].slice(0,8))greedy(o,s);
+                if(mirrorNeed)for(const o of ranked[s].filter(isM).slice(0,8))greedy(o,s);
+            }
+            if(!seed)return {lists,seed:null,score:-1,removed:0}; // 湊不滿／鏡子力不符，完全不縮。
+            const keep=new Set(seed), eps=Math.max(1,Math.abs(high))*1e-9;
+            // 在單側選 quota 個與 x 不撞卡、桶不重複的最高值。忽略桶以外的撞卡只會高估。
+            const bestOther=(L,x,k,excludeMirror=false)=>{
+                if(!k)return 0;
+                const seen=new Set();let sum=0;
+                for(const o of L){if(conflict(x,o)||(excludeMirror&&isM(o)))continue;const b=group.get(o);if(seen.has(b))continue;seen.add(b);sum+=values.get(o);if(seen.size===k)return sum;}
+                return -Infinity;
+            };
+            // ranked 依剩血限制後的 score 排序；輸出保留原本順序。忽略跨側共用卡只會放寬上限。
+            const reduced=lists.map((L,s)=>L.filter(x=>{
+                if(keep.has(x))return true;
+                if(!quotas[s]||(mirrorNeed===false&&isM(x)))return false;
+                let upper=values.get(x);
+                for(let t=0;t<lists.length;t++)upper+=bestOther(ranked[t],x,quotas[t]-(s===t?1:0),mirrorNeed===false);
+                if(upper+eps<high)return false;
+                if(mirrorNeed===true&&!isM(x)){
+                    // 必須有鏡子力。任一側沒有剩餘格數就不能從該側拿。
+                    let mUpper=-Infinity;
+                    for(let t=0;t<lists.length;t++){
+                        if(quotas[t]-(s===t?1:0)<=0)continue;
+                        const m=ranked[t].find(o=>isM(o)&&!conflict(x,o));if(!m)continue;
+                        let u=values.get(x)+values.get(m);
+                        for(let q=0;q<lists.length;q++)u+=bestOther(ranked[q],x,quotas[q]-(s===q?1:0)-(t===q?1:0));
+                        mUpper=Math.max(mUpper,u);
+                    }
+                    if(mUpper+eps<high)return false;
+                }
+                return true;
+            }));
+            return {lists:reduced,seed,score:high,removed:all.length-reduced.reduce((a,L)=>a+L.length,0)};
         }
         async function raidSimPickPool(P, env, me, pool, n, noFin, noPop, allMax, joint = false, requireMirror = null, minGain = 0) {
             if (allMax == null) allMax = RAID_SIM_ALLPART_MAX;

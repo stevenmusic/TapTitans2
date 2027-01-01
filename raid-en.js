@@ -214,6 +214,15 @@
 找不到這位玩家的官方卡片資料。=No official card data for this player.
 % ＝幾成的刀會帶。每類 6 張靠自己升，另外幾張放水晶。=% = share of attacks using it. Level 6 per type yourself; put the rest in crystals.
 卡應該夠了=enough cards
+下輪試算，沿用目前王、部位與血量。=Next-round estimate using the current boss, parts and HP.
+四肢肉體=Exposed limbs
+別集中打=avoid focused attacks
+各限 1 組=one deck each
+限 1 組=at most one deck each
+留 6 肉體給瘋狂無效=keep 6 body parts for Crushing Void
+頭肚晚破=break head and chest last
+雙肩=Both shoulders
+雙手=Both hands
 先別集中打（要比四肢晚破）=: don't focus yet (should break after the limbs)
 每人最多 1 組集中打（要比四肢晚破）=: focus with at most 1 deck each (should break after the limbs)
 先別集中打（留 6 肉體給瘋狂無效）=: don't focus yet (keep 6 body parts for Crushing Void)

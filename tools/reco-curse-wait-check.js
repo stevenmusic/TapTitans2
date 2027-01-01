@@ -1,0 +1,21 @@
+'use strict';
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),path=require('node:path');
+const html=fs.readFileSync(path.resolve(process.argv[2]||path.join(__dirname,'../index.html')),'utf8');
+const cut=(a,b)=>{const i=html.indexOf(a),j=html.indexOf(b,i);assert(i>=0&&j>i);return html.slice(i,j)};
+const S=require('../raid-sim/raidsim');S.init(require('../raid-sim/skills.json'));
+const ctx=vm.createContext({RaidSim:S,window:{},raidExposedMiss:p=>[1,p?.[1]||0],raidSimPartFns:scene=>({hitParts:()=>Object.keys(scene).filter(k=>['armor','body','cursed'].includes(scene[k]))}),raidSimPlansFor:(_c,_b,p)=>p,raidSimEvalPool:async(_p,E,_me,items,_n,_prog,_top,_lite,_mid,screenOnly)=>{assert.equal(E.board.Head.layer,'body');assert.equal(E.board.ChestUpper.layer,'body');assert(E.board.HandLeft.cursed);return items.map(x=>({cards:x.cards,tg:x.plans[0].tg,avg:900,final:!screenOnly}));}});
+vm.runInContext(cut('function raidCurseWaitParts','// 按拆甲順序獨立建立預留盤面'),ctx);
+const env={curse:{type:'Burst',per:.1},board:{Head:{layer:'armor',cursed:true},ChestUpper:{layer:'armor',cursed:true},HandLeft:{layer:'banned',under:'armor',cursed:true},HandRight:{layer:'body'}},hp:{Head:1200,ChestUpper:1600,HandLeft:900,HandRight:800},hpA:{Head:200,ChestUpper:600,HandLeft:900,HandRight:0},plans:[]};
+(async()=>{
+ assert.deepEqual(Array.from(ctx.raidCurseWaitParts(env)),['Head','ChestUpper']);
+ const next=ctx.raidCurseClearedEnv(env);
+ assert.equal(next.hp.Head,1000);assert.equal(next.hp.ChestUpper,1000);assert.equal(next.hpA.Head,0);assert.equal(next.board.HandLeft.cursed,true);assert.equal(env.board.Head.layer,'armor');
+ assert.equal(ctx.raidCurseWaitParts(next).length,0);
+ assert.equal(ctx.raidCurseWaitParts({...env,curse:{type:'Afflicted'}}).length,0);
+ const candidates=[{cards:['MoonBeam','TriangleSupport','MirrorForce']},{cards:['SkullBash','RazorWind','MentalFocus']},{cards:['Shadow','RuneAttack','SandsOfTime']}];
+ const res=await ctx.raidCurseReservePool({},env,{},candidates,6);
+ assert.equal(res.length,2);assert(res.every(o=>o.provisional&&o.curseLater));assert.notEqual(res[0].reserve,res[1].reserve);
+ assert((await ctx.raidCurseReservePool({},env,{},res,6,true)).every(o=>o.final&&!o.provisional));
+ assert(!html.includes("noN.add('CrushingVoid')"));
+ console.log('PASS: two attackable curse armors removed, banned curse retained, two distinct burst reserves; no forced Void on current titan');
+})().catch(e=>{console.error(e);process.exitCode=1});

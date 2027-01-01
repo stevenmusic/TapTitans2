@@ -7353,8 +7353,8 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_HTML_VER = '164';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
-        const RAID_RECO_VER = 189;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
+        const RAID_RECO_HTML_VER = '165';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
+        const RAID_RECO_VER = 190;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -13476,7 +13476,7 @@
            後面打同一個部位的組改打別的部位、或照打光後的盤面重新模擬。原本每組都假設部位滿血，兩組都去打同一塊詛咒甲，其實詛咒甲不夠吃 */
         async function raidSimNextDeplete(P, E, me, pick, items, pool, used) {
             if (!pick || !pick.length || !E || !E.hp) return pick;
-            const isWait = o => !!(o.voidLater || o.msLater || o.flakLater || o.curseLater), wait = pick.filter(isWait);   // 等時機再打的組：照那時的盤面算好了，不照開場的盤面重算
+            const isWait = o => !!(o.voidLater || o.msLater || o.flakLater || o.curseLater), wait = pick.filter(isWait).map(o=>({...o}));   // 等時機再打的組：照那時的盤面算好了，不照開場的盤面重算
             const dep = pick.filter(o => !isWait(o)).map(o => ({ ...o })); raidSimDeplete(dep, E);
             const envOf = (o) => o.hpAt ? raidSimProjectedEnv(E,o.hpAt) : E, re = dep.filter(o => o.reFinal);
             await Promise.all(re.filter(x => x.rePlan || x.bodyReplan).map(async o => {
@@ -13505,6 +13505,7 @@
                 if (best) dep[dep.indexOf(g)] = best;
             }
             dep.sort((a, b) => (a.depOrder ?? 99) - (b.depOrder ?? 99));
+            await raidCurseSharedRecalc(P,E,me,dep,wait.filter(o=>o.curseLater));
             return dep.concat(wait);
         }
         // 下一隻王也只精算入選的等待詛咒牌組，掉出排名就重選，避免精算全表。
@@ -15880,7 +15881,37 @@
             }).filter(o=>o.plans.length);
             if(!items.length)return [];
             const got=await raidSimEvalPool(P,E,me,items,n,null,exact?items.length:0,false,false,!exact);
-            return got.filter(o=>o.avg>0&&(!exact||o.final)).map(o=>({...o,reserve:'curse:'+o.cards.slice().sort().join('+'),curseLater:true,curseParts:parts,provisional:!exact,alts:[],peakBoard:E.board}));
+            return got.filter(o=>o.avg>0&&(!exact||o.final)).map(o=>({...o,reserve:'curse:'+o.cards.slice().sort().join('+'),curseLater:true,curseParts:parts,provisional:!exact,alts:[],peakBoard:E.board,peakHp:E.hp}));
+        }
+        async function raidCurseSharedRecalc(P,env,me,now,waiting) {
+            if(!waiting.length)return;
+            let E=raidCurseClearedEnv(env);
+            const removed=Object.fromEntries(Object.keys(E.hp).map(k=>[k,Math.max(0,(env.hp[k]||0)-E.hp[k])]));
+            const already={};
+            const reduce=(o,isNow)=>{
+                const hpAt={};
+                for(const [k,d] of raidProjectedHits(o,isNow?env.hp:E.hp)) {
+                    let hit=d;
+                    if(isNow){const prev=already[k]||0;already[k]=prev+d;hit=Math.max(0,prev+d-(removed[k]||0))-Math.max(0,prev-(removed[k]||0));}
+                    const h=Math.max(0,(E.hp[k]||0)-hit),a=Math.max(0,(E.hpA[k]||0)-hit);hpAt[k]=[a,Math.max(0,h-a)];
+                }
+                E={...raidSimProjectedEnv(E,hpAt),hpSim:{...E.hpSim,...hpAt}};
+            };
+            now.forEach(o=>reduce(o,true));
+            waiting.sort((a,b)=>b.avg-a.avg);
+            for(const o of waiting) {
+                const changed=Object.keys(E.hp).some(k=>E.hp[k]!==o.peakHp?.[k]);
+                if(changed) {
+                    const scene=Object.fromEntries(Object.entries(E.board).map(([k,b])=>[k,b.layer==='armor'&&b.cursed?'cursed':b.layer]));
+                    const {hitParts}=raidSimPartFns(scene), valid=hitParts(o.cards);
+                    const p=[...valid.map(k=>({tg:[k],cap:E.hp[k],label:''})),...(env.plans||[]).map(x=>({tg:x.tg.filter(k=>valid.includes(k)),label:''})).filter(x=>x.tg.length)];
+                    const plans=raidSimPlansFor(o.cards,E.board,p,k=>E.hp[k]);
+                    const f=plans.length?(await raidSimEvalPool(P,E,me,[{cards:o.cards,plans}],1,null,1))[0]:null;
+                    if(f?.final && f.avg>0)Object.assign(o,f,{alts:[],peakBoard:E.board,peakHp:E.hp});
+                    else {o.avg=0;o.lo=0;o.hi=0;}
+                }
+                reduce(o,false);
+            }
         }
         // 按拆甲順序獨立建立預留盤面，不改動當前血量、禁打或骨架。
         async function raidPeakReserves(P, env, me, order, candidates, exact = false, report = null) {
@@ -16221,12 +16252,13 @@
             { const nf = pick.map((o, i) => [o, i]).filter(([o]) => o && !o.final && !o.flakLater);
               if (nf.length) { const fr = await raidSimParallel(P, nf.map(([o]) => ({ kind: 'f', runs: RAID_SIM_FINAL_RUNS, base: raidSimBase(env, me, o.cards), o: { cards: o.cards, tg: o.tg, plan: o.plan, cap: o.cap != null ? o.cap : env.hp ? o.tg.reduce((t, k) => t + (env.hp[k] || 0), 0) : undefined } })));
                 nf.forEach(([o, i], j) => { const f = fr && fr[j] ? fr[j] : raidSimFinal(P, env, me, { cards: o.cards, tg: o.tg, plan: o.plan, cap: o.cap }); pick[i] = { ...o, ...f, cards: o.cards, tg: o.tg }; }); } }
+            await raidCurseSharedRecalc(P,env,me,pick,curseO);
             const rows = pick.map(o => ({ cards: byPartOrderCards(o.cards), rawCards: o.cards, targets: o.tg.map(k => ({ part: k, layer: env.board[k].layer === 'body' ? 'body' : 'armor', cursed: !!env.board[k].cursed })), allParts: o.tg.length >= 2 && o.tg.length >= env.open.length, simDmg: o, flakLater: !!o.flakLater }));
             // 顯示的應打乘上牌組校正（挑選時沒用）
             const scaleShow = (o) => { const f = showF(o.cards); if (f === 1) return; const cp = (x) => o.leftAt ? raidSimCapParts(x * f, o.leftAt) : x * f; o.avg = cp(o.avg); if (o.lo != null) o.lo = cp(o.lo); if (o.hi != null) o.hi = cp(o.hi); };
             pick.forEach(scaleShow); reservedO().forEach(scaleShow);
             rows.sort((x, y) => (x.simDmg.depOrder ?? 99) - (y.simDmg.depOrder ?? 99) || (y.simDmg.avg || 0) - (x.simDmg.avg || 0));   // 照打的順序（扣部位剩血時假設的順序），同順序再照應打
-            for (const o of reservedO().sort((a,b) => a.peakCount - b.peakCount)) {
+            for (const o of reservedO().sort((a,b) => Number(!!b.curseLater)-Number(!!a.curseLater) || (a.peakCount??0) - (b.peakCount??0))) {
                 const targets = o.tg.map(part => ({part, ...o.peakBoard[part]}));
                 rows.push({cards: byPartOrderCards(o.cards), rawCards:o.cards, targets, allParts:o.tg.length === env.open.length,
                     simDmg:o, voidLater:o.reserve === 'void', msLater:o.reserve === 'morning', flakLater:o.reserve === 'flak', curseLater:!!o.curseLater, curseParts:o.curseParts,
@@ -18525,9 +18557,24 @@
             const used = new Set(), cur = [];
             // 傷害效率：6 組合計，每個部位最多只算到它剩下的血（好幾組打同一個快沒血的部位，多的打不出來）
             const left = env && env.hp ? { ...env.hp } : null;
-            const take = (o) => { if (!left || o.reserve || o.flakLater) return { g: val(o), d: null }; const tg = o.tg && o.tg.length ? o.tg : []; const per = (o.avg || 0) * popW(o) / Math.max(1, tg.length); let g = 0; const d = {};
-                tg.forEach(k => { const u = Math.min(per, left[k] || 0); g += u; d[k] = u; left[k] = (left[k] || 0) - u; }); return { g, d }; };   // 部位血量權重
-            const untake = (t) => { if (t.d) Object.entries(t.d).forEach(([k, u]) => { left[k] += u; }); };
+            const cursePaid = {};
+            const take = (o) => {
+                if (!left || (o.reserve && !o.curseLater) || o.flakLater) return { g: val(o), d: null };
+                const tg = o.tg && o.tg.length ? o.tg : [], d = {}; let g=0;
+                const per=(o.avg||0)*popW(o)/Math.max(1,tg.length);
+                for (const k of tg) {
+                    let cap=Math.max(0,left[k]||0);
+                    if(o.curseLater) {
+                        const start=env.hp[k]||0,peak=o.peakHp?.[k]??start,paid=cursePaid[k]||0;
+                        const nowSpent=Math.max(0,start-cap-paid), removed=Math.max(0,start-peak);
+                        cap=Math.max(0,Math.min(cap,peak-paid-Math.max(0,nowSpent-removed)));
+                    }
+                    const u=Math.min(per,cap);g+=u;d[k]=u;left[k]=(left[k]||0)-u;
+                    if(o.curseLater)cursePaid[k]=(cursePaid[k]||0)+u;
+                }
+                return {g,d,curse:!!o.curseLater};
+            };
+            const untake = (t) => { if (t.d) Object.entries(t.d).forEach(([k, u]) => { left[k] += u;if(t.curse)cursePaid[k]-=u; }); };
             const dfs = (i, sum) => {
                 if (++steps > RAID_SIM_DFS_STEPS) return;
                 if (cur.length > best.length || (cur.length === best.length && sum > bestSum)) { best = cur.slice(); bestSum = sum; }

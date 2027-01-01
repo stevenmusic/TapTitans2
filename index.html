@@ -7354,7 +7354,7 @@
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
         const RAID_RECO_HTML_VER = '165';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
-        const RAID_RECO_VER = 192;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
+        const RAID_RECO_VER = 193;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -8090,7 +8090,7 @@
             }
             return raidSimDeckList;
         }
-        const RAID_SIM_PROVEN_USES = 30;   // 推薦只用公會打過 30 次以上的牌組（次數少的模擬沒驗證過，常常高估）
+        const RAID_SIM_PROVEN_USES = 30;   // 首頁快速摘要才用的歷史門檻；個人完整推薦無此門檻
         // 少見牌組（公會打過不到 30 次）：以前打九折保守估計；11/11 驗證這一場 900 刀，少見牌組實際 ÷ 應打 0.99～1.00、跟常用的一樣準，不再打折（打折會讓推薦偏向常用牌組）
         const RAID_SIM_RARE_FACTOR = 1;
         const RAID_SIM_SCEN_MIN = 3;   // 少見牌組：外部模擬器至少在幾個情境推過才放進候選
@@ -8098,27 +8098,25 @@
         // 模擬器已經用攻擊紀錄驗證過準的卡：含這些卡的牌組，公會打得少也收進候選、不打九折
         //   凱旋行軍（11/10 Takedar 骨架 6 個時 7 刀：實際 ÷ 模擬 0.95～1.02，平均 0.985）
         const RAID_SIM_VERIFIED_CARDS = ['FinisherAttack'];
-        function raidSimDeckFactor(cards) {
-            if (!raidSimDeckList) return 1;
-            if (!raidSimUsesMap) raidSimUsesMap = new Map(raidSimDeckList.map(d => [d.cards.slice().sort().join('+'), d.uses]));
-            if (cards.some(c => RAID_SIM_VERIFIED_CARDS.includes(c))) return 1;
-            return (raidSimUsesMap.get(cards.slice().sort().join('+')) || 0) >= RAID_SIM_PROVEN_USES ? 1 : RAID_SIM_RARE_FACTOR;
-        }
+        function raidSimDeckFactor() { return 1; } // 不按歷史使用次數加減推薦傷害
         // 推薦的候選牌組：公會打過 30 次以上的、前 15 名打過的（data.decks）、外部模擬器情境推過的（包含公會沒人打過的組合）
         // fast：首頁推薦用，只取公會最常打的 RAID_SIM_FAST_N 組（快）；玩家的推薦用完整候選（詳細）
         const RAID_SIM_FAST_N = 100;
         async function raidSimCandidateDecks(data, fast) {
-            const list = await raidSimLoadDeckList();
-            const uses = new Map((list || []).map(d => [d.cards.slice().sort().join('+'), d.uses]));
+            let list = await raidSimLoadDeckList();
+            if (!list && raidDeckRefresh) { await Promise.race([raidDeckRefresh,new Promise(r=>setTimeout(r,1500))]); list=raidSimDeckList; }
+            const uses = raidDeckUsesMap();
             const seen = new Set(), out = [];
-            const add = (cards) => { if (!Array.isArray(cards) || cards.length !== 3) return; const k = cards.slice().sort().join('+'); if (seen.has(k)) return; seen.add(k); out.push({ cards, uses: uses.get(k) || 0 }); };
+            const add = (cards) => { if (!Array.isArray(cards) || cards.length !== 3 || new Set(cards).size !== 3) return; const k = cards.slice().sort().join('+'); if (seen.has(k)) return; seen.add(k); out.push({ cards, uses: uses.get(k) || 0 }); };
+            // 完整推薦：所有曾攻擊過的牌組一次進表，不再靠常用牌組換卡來碰運氣。
+            if (!fast) for (const [k,count] of uses) if(count>0) add(k.split('+'));
             // 組數控制在約 200：公會打過 30 次以上的全部；少見牌組只收外部模擬器在 3 個以上情境推過的（只在單一情境出現的、只有前 15 名打過的都不收）
             (list || []).filter(d => d.uses >= RAID_SIM_PROVEN_USES).forEach(d => add(d.cards));
             // 含驗證過的卡（凱旋行軍）的牌組：公會紀錄打過 10 次以上的，加上最近這場有人打過的
             const isVer = (cards) => cards.some(c => RAID_SIM_VERIFIED_CARDS.includes(c));
             (list || []).filter(d => isVer(d.cards)).forEach(d => add(d.cards));
             (Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []).forEach(a => { const cs = (a.cards || []).map(c => c.name); if (cs.length === 3 && isVer(cs)) add(cs); });
-            ((data && data.decks) || []).forEach(d => { const k = Array.isArray(d.cards) ? d.cards.slice().sort().join('+') : ''; if ((uses.get(k) || 0) >= RAID_SIM_PROVEN_USES) add(d.cards); });
+            ((data && data.decks) || []).forEach(d => { const k = Array.isArray(d.cards) ? d.cards.slice().sort().join('+') : ''; if ((uses.get(k) || 0) >= (fast ? RAID_SIM_PROVEN_USES : 1)) add(d.cards); });
             // 這場有人實際打過的牌組也收（有真實紀錄，例如復仇鍊子＋炎燒地獄＋輻射萬花筒打過次數不到 30，但上班族大叔這場打出比推薦高的傷害）
             // 上一場打過的也收：剛開打時這場還沒幾刀，只看這場會讓候選一下子變少（開打前是看上一場，推薦才對；開打前後要用同一批）
             if (!fast) { const prevSa = serverSessionsSummary && serverSessionsSummary[1] && serverSessionsSummary[1].startedAt;
@@ -8126,7 +8124,7 @@
                 (Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []).forEach(a => { if (!a || a.placeholder) return; const cs = (a.cards || []).map(c => c.name); if (cs.length === 3) add(cs); });
                 // 上一場只收打過 2 次以上的（只打過 1 次的多半是試打、冷門組合；全收候選會從約 270 組變 500 組，推薦慢一倍）
                 const pc = new Map(); (Array.isArray(prev) ? prev : []).forEach(a => { if (!a || a.placeholder) return; const cs = (a.cards || []).map(c => c.name); if (cs.length !== 3) return; const kk = cs.slice().sort().join('+'); const e = pc.get(kk) || { n: 0, cs }; e.n++; pc.set(kk, e); });
-                pc.forEach(e => { if (e.n >= 2) add(e.cs); }); }
+                pc.forEach(e => add(e.cs)); }
             const scenCnt = new Map(), scenCards = new Map();
             (BY_PART_GAME_SCENARIOS || []).forEach(sc => new Set((sc.decks || []).filter(d => Array.isArray(d.cards) && d.cards.length === 3).map(d => { const k = d.cards.slice().sort().join('+'); scenCards.set(k, d.cards); return k; })).forEach(k => scenCnt.set(k, (scenCnt.get(k) || 0) + 1)));
             scenCnt.forEach((n, k) => { if (n >= RAID_SIM_SCEN_MIN || (uses.get(k) || 0) >= RAID_SIM_PROVEN_USES) add(scenCards.get(k)); });
@@ -13536,7 +13534,7 @@
             const E = split.envN, me = raidSimPlayerNow(v, E);
             const scene = {}; Object.keys(E.board).forEach(x => { const b = E.board[x]; scene[x] = b.layer === 'armor' ? (b.cursed ? 'cursed' : 'armor') : b.layer; });
             const { hitParts, playable } = raidSimPartFns(scene), usesM = raidDeckUsesMap();
-            const cands = (await raidSimCandidateDecks(data, false)).filter(d => (usesM.get(d.cards.slice().sort().join('+')) || 0) >= RAID_SIM_MIN_USES && !raidSimDeckBanned(d.cards) && d.cards.every(c => me.lv[c] > 0 && !used.has(c) && !RAID_SIM_EXCLUDE.has(c)) && playable(d.cards));
+            const cands = (await raidSimCandidateDecks(data, false)).filter(d => !raidSimDeckBanned(d.cards) && d.cards.every(c => me.lv[c] > 0 && !used.has(c) && !RAID_SIM_EXCLUDE.has(c)) && playable(d.cards));
             /* 帶刺的晨星、防空高砲、瘋狂無效：公會打過 RAID_SIM_MIN_USES 次以上的都要看（跟這隻王一樣），不然只剩常用的那幾組，強的會漏掉；
                等時機再打的照「那時的盤面」看能不能打，不要求一出場全盔甲就能打（例：瘋狂無效配肉體卡） */
             const late = []; { const TC = ['BarbedMorningstar', 'FlakShot', 'CrushingVoid'], have = new Set(cands.map(d => d.cards.slice().sort().join('+')));
@@ -13582,8 +13580,8 @@
         }
         // 同一個人、同樣的盤面（各部位層別）、同樣用過的卡和等級：晨星組、全部組合算過就直接用（盤面小變化、別人出刀不重算）
         const raidSimMemo = new Map();
-        function raidSimMemoKey(tag, r, info) { const P = (raidState && raidState.parts) || {}; const v = raidAccountInfo(r.player); const lv = v ? Object.entries(raidSimPlayerNow(v, { morale: 0, season: raidSimSeasonBonus() }).lv || {}).sort().map(([c, l]) => c + l).join(',') : '';
-            return [tag, info.cycle, info.previewMirror, r.player, raidBossId(), JSON.stringify(Object.values(P).map(p => [p.armor,p.body,p.armorMax,p.bodyMax])), (raidBannedParts || []).slice().sort().join(), Object.keys(P).sort().map(k => k + ((Number(P[k].armor) || 0) > 0 ? 'A' : (Number(P[k].body) || 0) > 0 ? 'B' : 'S')).join(''), [...(info.used || [])].sort().join(), lv, raidCalSig()].join('|'); }   /* 校正每小時更新：晨星、凱旋、全部組合的暫存也要跟著換，不然推薦跟攻擊紀錄的應打不一致 */
+        function raidSimMemoKey(tag, r, info) { const P = (raidState && raidState.parts) || {}; const v = raidAccountInfo(r.player), me = v ? raidSimPlayerNow(v, { morale: 0, season: raidSimSeasonBonus() }) : null; const lv = me ? JSON.stringify([Object.entries(me.lv||{}).sort(),me.tau,me.baseTau,me.necro]) : '';
+            return [tag, raidRecoModeKey(), raidRecoBuffLast, info.cycle, info.previewMirror, r.player, raidBossId(), JSON.stringify(Object.entries(P).sort().map(([k,p]) => [k,p.armor,p.body,p.armorMax,p.bodyMax,!!p.cursed])), (raidBannedParts || []).slice().sort().join(), Object.keys(P).sort().map(k => k + ((Number(P[k].armor) || 0) > 0 ? 'A' : (Number(P[k].body) || 0) > 0 ? 'B' : 'S')).join(''), [...(info.used || [])].sort().join(), lv, raidCalSig()].join('|'); }   /* 校正每小時更新：晨星、凱旋、全部組合的暫存也要跟著換，不然推薦跟攻擊紀錄的應打不一致 */
         async function raidSimMemoGet(tag, r, info, fn) { const k = raidSimMemoKey(tag, r, info); if (raidSimMemo.has(k)) return raidSimMemo.get(k); const p = fn().catch(() => null); raidSimMemo.set(k, p); if (raidSimMemo.size > 300) raidSimMemo.delete(raidSimMemo.keys().next().value); const v = await p; if (v == null) raidSimMemo.delete(k); return v; }
         async function raidSimMorningBest(r, info, data, progress) { return raidSimMemoGet('ms', r, info, () => raidSimMorningBest0(r, info, data, progress)); }
         const raidSpecialCacheKey = 'tt2_special_candidates_v3';
@@ -14185,14 +14183,14 @@
                     //   估計這輪等不到 → 照一般推薦
                     const usedVoid = !!(info.used && (info.used.has ? info.used.has('CrushingVoid') : info.used.includes('CrushingVoid')));
                     const hasVoid = raidRecoVoidOwned(r) && !usedVoid, sixNow = raidBodyNow() >= 6;
-                    const n0 = Math.min(info.remaining || 0, RAID_ATTACKS_MAX), skel = n0 >= 1 ? raidSkelReach(nextRound) : null;
+                    const n0 = Math.min(info.remaining || 0, RAID_ATTACKS_MAX), skel = raidSpecialPref !== false && n0 >= 1 ? raidSkelReach(nextRound) : null;
                     const voidLaterGo = raidSpecialPref !== false && hasVoid && n0 > 0;
                     // 照推薦打了其中一組、或只是別人出刀：其他都沒變（部位狀態、階段、校正、開關）就直接沿用，不重算
                     //   血量不看分段（每刀本來就上下差 50～100M，少一點就重算沒意義）：剩下的組打的部位吃不下才重算（raidRecoReuse）
                     //   （原本 n 組是卡片不重複、加總最高；拿掉打掉的那組，剩下 n−1 組在剩下的卡裡一定也是最高，否則加回那組會比原本更高）
                     if (!quick) await raidRecoCalWait(r);   /* 校正還沒算好（剛打開網頁，這兩場的應打還在載）就先等：不然先用沒校正的算一次，校正好了 2 分鐘後又整批重算 */
                     const split0 = raidNextOn() && (!nextRound || predicted) ? await raidNextBossSplit(Math.min(info.remaining || 0, RAID_ATTACKS_MAX), r.player).catch(() => null) : null;   // 要留幾組給下一隻王（王的血一直在掉，組數變了要重算）
-                    const reuseSig = JSON.stringify([raidNextOn() ? 'next' + (split0 ? split0.band + split0.m : 'off') : '', raidBossId(), (raidBannedParts || []).slice().sort(), Object.entries(raidState.parts).map(([k, x]) => k + ((Number(x.armor) || 0) > 0 ? (x.cursed ? 'a' : 'A') : (Number(x.body) || 0) > 0 ? 'B' : 'S')).sort(), (ph => ph ? ph.phase + ':' + (ph.order || []).join(',') : '')(raidPhaseInfo(await raidSimEnv())) , nextRound, voidLaterGo, sixNow, raidRecoFinPref.get(r.player), raidRecoVoidPref.get(r.player), !!(skel && skel.ok), raidRecoModeKey(), await (async () => { const e = await raidSimEnv(); return JSON.stringify([e.buff, e.extraSec, e.curse, e.morale, info.cycle, info.previewMirror, info.previewMirror ?? e.mirror]); })(), raidCalSig()]);   /* 凱旋行軍／瘋狂無效等不等得到變了也要重算；校正換了也重算（不然沿用舊校正算的推薦、伺服器共用的別台裝置舊結果，跟牌組頁、攻擊紀錄的應打對不上） */
+                    const reuseSig = JSON.stringify([raidNextOn() ? 'next' + (split0 ? split0.band + split0.m : 'off') : '', raidBossId(), (raidBannedParts || []).slice().sort(), Object.entries(raidState.parts).map(([k, x]) => k + ((Number(x.armor) || 0) > 0 ? (x.cursed ? 'a' : 'A') : (Number(x.body) || 0) > 0 ? 'B' : 'S')).sort(), (raidSpecialPref === false ? '' : (ph => ph ? ph.phase + ':' + (ph.order || []).join(',') : '')(raidPhaseInfo(await raidSimEnv()))) , nextRound, voidLaterGo, sixNow, raidRecoFinPref.get(r.player), raidRecoVoidPref.get(r.player), !!(skel && skel.ok), raidRecoModeKey(), await (async () => { const e = await raidSimEnv(); return JSON.stringify([e.buff, e.extraSec, e.curse, e.morale, info.cycle, info.previewMirror, info.previewMirror ?? e.mirror]); })(), raidCalSig()]);   /* 凱旋行軍／瘋狂無效等不等得到變了也要重算；校正換了也重算（不然沿用舊校正算的推薦、伺服器共用的別台裝置舊結果，跟牌組頁、攻擊紀錄的應打對不上） */
                     const meNow0 = (() => { const v = raidAccountInfo(r.player); return v ? raidSimPlayerNow(v, { morale: 0, season: raidSimSeasonBonus() }) : null; })(), lvNow = meNow0 ? meNow0.lv : {};
                     const pwNow = raidRecoPower(meNow0);   // 帳號整體強度（突襲等級、忠誠度、死靈熊研究）：變了也要重算（以前只看卡片等級，mfchen 升級後沿用的推薦應打少算 1.9%）   // 卡片等級（換水晶、攻擊紀錄等級更新）：沿用的組用到的卡等級變了就重算
                     const force = raidRecoForce.has(r.player);   // 手動按的：這次不沿用。算完才清掉（排隊時被新的一次取代，新的那次也要照樣重算，不能變成沿用）
@@ -14477,7 +14475,7 @@
         // 同一人同一個部位狀態的候選牌組傷害表：一般推薦、留瘋狂無效共用（不用整批重算）。取出來用複本，避免後面扣血、校正改到存的
         let RAID_SIM_SWAP_CARDS = null;   // 換卡時只換前幾強的卡（null＝全部）
         // 推薦只用打過幾次以上的牌組（公會歷史＋這場），沒驗證過的組合不推（0＝不限制）
-        let RAID_SIM_MIN_USES = 3;   /* 公會打過 3 次以上才列入候選（10 次會漏掉 mfchen 鏡子力＋破碎的爆炸＋稜角裂痕 712.6M 這種打過 6 次的強組；回測 3／5／10 次合計差不多） */ //   // 公會打過 3 次以上的牌組才推（原本 10 次會漏掉很少人打、但其實更強的組合，例如皎月光束＋靈魂鎖鏈＋圖騰之力）；3～9 次的挑選時打折（raidVerifyWeights）
+        let RAID_SIM_MIN_USES = 1;   /* 公會打過 3 次以上才列入候選（10 次會漏掉 mfchen 鏡子力＋破碎的爆炸＋稜角裂痕 712.6M 這種打過 6 次的強組；回測 3／5／10 次合計差不多） */ //   // 公會打過 3 次以上的牌組才推（原本 10 次會漏掉很少人打、但其實更強的組合，例如皎月光束＋靈魂鎖鏈＋圖騰之力）；3～9 次的挑選時打折（raidVerifyWeights）
         // 推薦只用驗證過的牌組：公會累計（伺服器紀錄＋這場）打過 RAID_SIM_MIN_USES 刀以上
         /* 只推有實際攻擊紀錄的牌組（公會打過 RAID_SIM_MIN_USES 次以上）：沒人打過的組合模擬再高也沒辦法驗證，實際常常差很多（例：頭骨碎擊＋閃電鞭＋瘋狂無效）。
            瘋狂無效、凱旋行軍、帶刺的晨星、剩 1～2 刀全部組合、自己組牌組都照這條 */
@@ -14500,7 +14498,7 @@
             cur.forEach((n, k) => { if (n > (m.get(k) || 0)) m.set(k, n); });
             return m;
         }
-        let RAID_SIM_SWAP_ON = true, RAID_SIM_SWAP_FEW = false, RAID_SIM_SWAP_ANY = false;   /* 換卡換成沒人打過的組合：12 人回測合計 −0.14%、慢 2.6 倍，先關 */   // 換卡：8 人回測平均 +1.9%、9 秒（全部組合都算 +2.2%、43 秒）   // 換卡找沒人打過的組合：關（太久）。候選改成收攻擊紀錄裡打過的牌組
+        let RAID_SIM_SWAP_ON = false, RAID_SIM_SWAP_FEW = false, RAID_SIM_SWAP_ANY = false;   /* 換卡換成沒人打過的組合：12 人回測合計 −0.14%、慢 2.6 倍，先關 */   // 換卡：8 人回測平均 +1.9%、9 秒（全部組合都算 +2.2%、43 秒）   // 換卡找沒人打過的組合：關（太久）。候選改成收攻擊紀錄裡打過的牌組
         let RAID_SIM_SWAP_MODE = 'pick', RAID_SIM_SWAP_ROUNDS = 3;   // 照挑出來的 6 組換卡（回測 8 人都 ≥ 舊法，多 1.5～3%）
         let RAID_SIM_SWAP_K = 10, RAID_SIM_SWAP_TOP = 24, RAID_SIM_SWAP_LITE = false;   // 換卡：前幾組、精算幾組、初篩用輕量
         const raidSimPoolMemo = new Map();
@@ -15975,7 +15973,8 @@
             const used = new Set(info.used || []);
             const n = Math.max(0, Math.min(info.remaining || 0, allIn ? RAID_ATTACKS_PER_CYCLE : RAID_ATTACKS_MAX));
             const phaseK = fast || allIn ? null : raidPhaseInfo(env), phaseSig = phaseK ? '|ph' + phaseK.phase + ':' + phaseK.order.join(',') : '', afSig = info.noArmorFirst === true ? 'af0' : 'af' + (info.noArmorFirst || '') + Object.entries(raidBodyKeep(env)).join(';');   // 階段變了（例如瘋狂無效都用完）推薦要重算
-            const dataSig = 'd' + (data && Array.isArray(data.decks) ? data.decks.length : 0) + 'u' + ((() => { try { const m = raidDeckUsesMap(); return m ? m.size : 0; } catch (e) { return 0; } })());   // 候選牌組資料不同（沒載完、比較舊）算出的推薦不能共用
+            const prevId=serverSessionsSummary?.[1]?.startedAt, prevAttacks=prevId&&sessionAttacksCache.get(prevId);
+            const dataSig = 'd' + raidSimHash(JSON.stringify((data?.decks||[]).map(d=>d.cards))) + 'u' + raidSimHash([...raidDeckUsesMap().keys()].sort().join('|'))+'p'+(prevId||'')+':'+(prevAttacks?.length||0);   // 候選牌組資料不同（沒載完、比較舊）算出的推薦不能共用
             const lvSig = 'L' + Object.keys(me.lv || {}).sort().map(c => c + (me.lv[c] || 0)).join(',') + '|power:' + raidSimStable([me.tau,me.baseTau,me.necro]);   // 卡片等級（換突襲水晶、升級）變了：暫存的推薦不能用
             const key = phaseSig + '|' + afSig + dataSig + '|' + lvSig + '|' + (info.extraDecks || []).map(c => c.slice().sort().join('+')).join(',') + '|' + (info.msCand ? 'ms' + (info.msCand.alts || [info.msCand]).map(o => o.cards.slice().sort().join('+')).join(',') : '') + '|' + (info.voidMode ? (info.voidNow ? 'voidnow|' : 'void|') : '') + 'r63|' + (raidLimbGuardOn(env) ? 'lg|' : '') + raidRecoModeKey() + JSON.stringify([env.hp, env.hpA]) + JSON.stringify(env.miss || {}) + '|' + raidCalSig() + '|' + name + '|' + [...used].sort().join() + '|' + n + '|' + (fast ? 'fast|' : '') + JSON.stringify([env.board, env.morale, raidState.bossName, env.mirror, env.strategy, env.curse, env.season, env.buff, env.extraSec, raidHpBuckets(env), Object.entries(me.lv).filter(([, l]) => l > 0).map(([c, l]) => c + l).sort().join()]) + (info.quick ? '|quick' : '');   // 卡片等級也算進去（換了水晶就重算）
             if (!info.force && !info.poolOut && raidSimPickCache.has(key)) return raidSimPickCache.get(key);   // poolOut：要拿候選表（兩隻王一起窮舉），不能直接回傳暫存的結果
@@ -16001,8 +16000,9 @@
                 const remote = await kvGet(kvKey);
                 if (remote && remote.sig === key && okRows(remote.rows)) { raidSimPickCache.set(key, remote.rows); return remote.rows; }
             }
+            const allCandidates = await raidSimCandidateDecks(data, fast);
             const usesM = RAID_SIM_MIN_USES > 0 ? raidDeckUsesMap() : null, usedEnough = (cards) => !usesM || (usesM.get(cards.slice().sort().join('+')) || 0) >= RAID_SIM_MIN_USES;
-            const cands = (await raidSimCandidateDecks(data, fast)).filter(d => usedEnough(d.cards)).filter(d => {
+            const cands = allCandidates.filter(d => {
                 return !raidSimDeckBanned(d.cards) && d.cards.every(c => me.lv[c] > 0 && !used.has(c) && !RAID_SIM_EXCLUDE.has(c)) && playable(d.cards);
             });
             // 不論盔甲與肉體比例，這組都可按當前傷害競爭，仍須有卡且本輪未用。
@@ -16036,11 +16036,13 @@
                   dfs(0, 0); disj = best; }
               if (n > 0 && !window.RAID_SELF_OFF && disj < n) {   // 只在公會牌組排不滿剩下的刀數時才自己組（實測：一般情況、甚至一輪超過 18 張卡但公會牌組夠用時，原本的做法比較好）
                   // 兼顧效率：自己組的組合先各粗算 1 次，只留前 RAID_SELF_KEEP 名進細算（傷害高的幾乎都會留下）
-                  const free = Object.keys(me.lv).filter(c => me.lv[c] > 0 && !used.has(c) && !RAID_SIM_EXCLUDE.has(c) && RAID_CARD_IMAGE[c]).sort((a, b) => (me.lv[b] || 0) - (me.lv[a] || 0)).slice(0, RAID_SELF_CARDS);
+                  const freeAll = Object.keys(me.lv).filter(c => me.lv[c] > 0 && !used.has(c) && !RAID_SIM_EXCLUDE.has(c) && RAID_CARD_IMAGE[c]).sort((a, b) => (me.lv[b] || 0) - (me.lv[a] || 0));
+                  const free = freeAll.slice(0, Math.max(RAID_SELF_CARDS, Math.min(3*n, 21)));
+                  if(freeAll.includes(RAID_MIRROR_CARD)&&!free.includes(RAID_MIRROR_CARD))free.push(RAID_MIRROR_CARD);
                   const self = [];
                   for (let a = 0; a < free.length; a++) for (let b2 = a + 1; b2 < free.length; b2++) for (let c2 = b2 + 1; c2 < free.length; c2++) {
                       const cards = [free[a], free[b2], free[c2]], k = cards.slice().sort().join('+'); if (seen.has(k)) continue; seen.add(k);
-                      if (raidSimDeckBanned(cards) || !playable(cards) || !usedEnough(cards)) continue; const it = build(cards); if (it) self.push(it); }
+                      if (raidSimDeckBanned(cards) || !playable(cards)) continue; const it = build(cards); if (it) self.push(it); }
                   if (self.length) { const rr = (await raidSimParallel(P, self.map(it => ({ kind: 'r', base: raidSimBase(env, me, it.cards), cards: it.cards, plans: it.plans })))) || null;
                       const rw = rr ? raidPhaseWeights(rr.map((x, i) => x ? { ...x, cards: self[i].cards } : null).filter(Boolean), phaseK) : null, rwOf = new Map((rw || []).map(x => [x.cards.slice().sort().join('+'), x.selW || 1]));   // 粗篩也照打王階段的優先部位加權（打優先部位的組不會先被刷掉）
                       const keep = rr ? self.map((it, i) => [it, rr[i] ? rr[i].avg * raidSimDeckFactor(it.cards) * (rwOf.get(it.cards.slice().sort().join('+')) || 1) : 0]).sort((x, y) => y[1] - x[1]).slice(0, Math.max(RAID_SELF_KEEP, (disj < n ? 2 : 1) * RAID_SELF_KEEP)).map(x => x[0]) : self.slice(0, RAID_SELF_KEEP);
@@ -16314,7 +16316,7 @@
         }
         // 玩家推薦的每一組下面補「應打」傷害（模擬：這個人的突襲等級、卡片等級、死靈熊研究，照推薦標的部位打）
         const raidLogRecoRows = new Map(), raidRowCycles = new WeakMap();
-        const raidSimDmgCache = new Map();
+        const raidSimDmgCache = new Map(), raidSimFillPresentation = new WeakMap();
         const raidSimFillBusy = new Map();   // 名字 -> 補完要不要再補一次
         async function raidSimFillRecoDamage(name, box) {
             if (raidSimFillBusy.has(name)) { raidSimFillBusy.set(name, true); return; }   // 正在補：補完再補一次（推薦換了或畫面重畫過）
@@ -16337,40 +16339,36 @@
             });
         }
         function raidJointTargets(groups, hp) {
-            const left = { ...hp }, path = [], suffix = [0];
-            const lists = groups.map(group => group.map(o => {
-                const hits = raidProjectedHits(o, hp);
-                return { o, hits };
-            }).sort((a,b) => b.o.avg - a.o.avg));
-            suffix[lists.length] = 0;
-            for (let i = lists.length - 1; i >= 0; i--) suffix[i] = suffix[i+1] + lists[i][0].o.avg;
-            let best = [], score = -1, steps = 0;
-            const ceiling = Object.values(hp).reduce((a,b) => a + b, 0);
-            function visit(i, sum) {
-                if (i === lists.length) {
-                    if (sum > score) { best = path.slice(); score = sum; }
-                    return;
-                }
-                for (const { o, hits } of lists[i]) {
-                    if (sum + o.avg + suffix[i+1] <= score + 1e-5 || score >= ceiling - 1e-5 || ++steps > RAID_SIM_DFS_STEPS) break;
-                    let gain = 0, cap = 0;
-                    const prior = [];
-                    for (const [k,d] of hits) {
-                        prior.push(left[k]);
-                        cap += left[k];
-                        const used = Math.min(left[k], d);
-                        left[k] -= used;
-                        gain += used;
-                    }
-                    const avg = Math.abs(gain - o.avg) < 1e-5 ? o.avg : gain;
-                    const scale = o.avg > 0 ? avg / o.avg : 0;
-                    path[i] = { ...o, avg, lo: o.lo * scale, hi: Math.min(o.hi * scale, cap), partDamage: Object.fromEntries(hits.map(([k],j) => [k, prior[j]-left[k]])) };
-                    visit(i+1, sum + avg);
-                    hits.forEach(([k], j) => { left[k] = prior[j]; });
+            if(groups.some(g=>!g?.length)) return [];
+            const keys=Object.keys(hp), m=keys.length, at=new Map(keys.map((k,i)=>[k,i])), left=Float64Array.from(keys,k=>Math.max(0,hp[k]||0)), path=[];
+            // 同一組的分部位傷害向量完全相同，或每個部位都不如先前的打法，則不可能提高任何後續攻擊的合計。
+            const lists=groups.map(group=>{
+                const rows=group.map(o=>{const d=new Float64Array(m);for(const [k,v] of raidProjectedHits(o,hp))if(at.has(k))d[at.get(k)]+=v;return {o,d,v:d.reduce((s,x)=>s+x,0)};}).sort((a,b)=>b.v-a.v||b.o.avg-a.o.avg);
+                const keep=[];
+                for(const row of rows)if(!keep.some(q=>q.d.every((v,k)=>v>=row.d[k])))keep.push(row);
+                return keep;
+            });
+            const n=lists.length, suffix=new Float64Array(n+1), room=Array.from({length:n+1},()=>new Float64Array(m));
+            for(let i=n-1;i>=0;i--){suffix[i]=suffix[i+1]+lists[i][0].v;for(let k=0;k<m;k++)room[i][k]=room[i+1][k]+Math.max(...lists[i].map(x=>x.d[k]));}
+            let best=[], score=-1;
+            const prior=Array.from({length:n},()=>new Float64Array(m));
+            const upper=i=>{let v=0;for(let k=0;k<m;k++)v+=Math.min(left[k],room[i][k]);return Math.min(v,suffix[i]);};
+            function visit(i,sum){
+                if(i===n){if(sum>score){best=path.slice();score=sum;}return;}
+                if(sum+upper(i)<=score)return;
+                const old=prior[i];old.set(left);
+                for(const row of lists[i]){
+                    if(sum+row.v+suffix[i+1]<=score)break;
+                    let gain=0;
+                    for(let k=0;k<m;k++){const use=Math.min(old[k],row.d[k]);left[k]=old[k]-use;gain+=use;}
+                    if(sum+gain+upper(i+1)>score){path[i]=row;visit(i+1,sum+gain);}
+                    left.set(old);
                 }
             }
-            visit(0, 0);
-            return best;
+            visit(0,0);
+            // 只在最後最佳葉節點建物件；搜尋中不配置大量 DOM 所需的傷害明細。
+            const remain=Float64Array.from(keys,k=>Math.max(0,hp[k]||0));
+            return best.map(({o,d})=>{let avg=0,cap=0;const partDamage={};for(let k=0;k<m;k++)if(d[k]>0){cap+=remain[k];const u=Math.min(remain[k],d[k]);remain[k]-=u;avg+=u;partDamage[keys[k]]=u;}const scale=o.avg>0?avg/o.avg:0;return {...o,avg,lo:o.lo*scale,hi:Math.min(o.hi*scale,cap),partDamage};});
         }
         async function raidSimFillRecoDamageInner(name, box) {
             const rows = raidLogRecoRows.get(name);
@@ -16381,7 +16379,13 @@
             const env = raidCycleEnv(await raidRecoEnv(), raidRowCycles.get(rows));
             const me = raidSimPlayerNow(v, env);
             // 與牌組頁共用精算。選牌時的 simDmg 可能來自舊盤面或先前的卡等。
-            const sig = JSON.stringify([P, env.season, env.hp, env.hpA, env.mirror, env.buff, env.morale, env.curse, me.lv, raidState.bossName, !!env.allIn]);
+            const sig = JSON.stringify([P, env.season, env.hp, env.hpA, env.board, env.hpSim, env.miss, env.decayMax, env.mirror, env.buff, env.extraSec, env.morale, env.curse, me.lv, me.tau, me.baseTau, me.necro, env.armorFirst, raidState.bossName, !!env.allIn, rows.map(r=>[r.rawCards||r.cards,r.targets,r.simDmg?.avg,r.simDmg?.lo,r.simDmg?.hi,r.simDmg?.tg,r.noKeep,r.nextBoss,r.reserve,r.voidLater,r.msLater,r.finLater,r.flakLater,r.curseLater])]);
+            const rendered=raidSimFillPresentation.get(rows);
+            if(rendered?.sig===sig&&rendered.html.length===rows.length&&raidLogRecoRows.get(name)===rows){
+                box=raidLogRecoBox(name)||box;
+                for(const [i,markup] of rendered.html){const el=box.querySelector('.rl-reco-dmg[data-i="'+i+'"]');if(el&&el.innerHTML!==markup)el.innerHTML=markup;}
+                return;
+            }
             let cache = raidSimDmgCache.get(name);
             if (!cache || cache.sig !== sig) {
                 cache = { sig, results: new Map() };
@@ -16475,6 +16479,7 @@
                 el.innerHTML = note + `應打 ${formatNumAlwaysM(res.avg)}` + (isFinite(res.lo) && isFinite(res.hi) ? `<span style="display:block; font-weight:600; color:#8a7a6a; font-size:12px; white-space:nowrap; margin:0 -8px; letter-spacing:-0.3px; text-align:center;">(${formatNumAlwaysM(res.lo)}～${formatNumAlwaysM(res.hi)})</span>` : '');   // 範圍算不出來（還沒精算）就只顯示應打
             }
             if (raidLogRecoRows.get(name) !== rows) return;
+            raidSimFillPresentation.set(rows,{sig,html:[...staged].map(([i,el])=>[i,el.innerHTML])});
             box = raidLogRecoBox(name) || box;
             for (const [i, el] of staged) {
                 const live = box.querySelector('.rl-reco-dmg[data-i="' + i + '"]');
@@ -17304,7 +17309,14 @@
         function raidMedAtkOf(sa) { const L0 = Array.isArray(serverAttackLogCache) ? serverAttackLogCache : [], mk = sa + '|' + L0.length; if (raidMedAtkMem.has(mk)) return raidMedAtkMem.get(mk);
             const x = L0.filter(a => a && !a.placeholder && a.raidStartedAt === sa && a.cards).map(a => a.totalDamage || 0).sort((a, b) => a - b), v = x.length ? x[x.length >> 1] : 5e8;
             if (raidMedAtkMem.size > 50) raidMedAtkMem.clear(); raidMedAtkMem.set(mk, v); return v; }
+        let raidPhaseGuildMemo = null;
         function raidPhaseGuild() {
+            const sa0=serverSessionsSummary?.[0]?.startedAt, logs=serverAttackLogCache, ranked=raidLogLastRanked, key=[logs,logs?.length,logs?.[logs.length-1],ranked,ranked?.length,raidClanData,sa0,raidLiveRoundNow(sa0)];
+            const memo=raidPhaseGuildMemo;
+            if(memo&&Date.now()-memo.at<1000&&memo.key.every((x,i)=>x===key[i]))return memo.value;
+            const value=raidPhaseGuild0();raidPhaseGuildMemo={key,at:Date.now(),value};return value;
+        }
+        function raidPhaseGuild0() {
             const sa = serverSessionsSummary && serverSessionsSummary[0] && serverSessionsSummary[0].startedAt;
             const L = (Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []).filter(a => a && !a.placeholder && a.raidStartedAt === sa && a.cards);
             const med = (x) => { x = x.slice().sort((a, b) => a - b); return x.length ? x[x.length >> 1] : 0; };
@@ -17339,17 +17351,16 @@
         let RAID_SIM_UNVERIFIED_W = 1;   /* 冷門打折拿掉（1＝不打折）：12 人回測打折讓合計少 2～2.7%；改成只用 RAID_SIM_MIN_USES 門檻 */ //   /* 2026-11 改：打過 3 次 75 折、照對數越常打折越少，200 次以上不折。12 人回測：冷門（<30 次）的組 10/48 → 1/48，合計 −0.3% */ //   /* 3 次 93 折，越常打折越少，20 次以上不折 */   // 8 人回測：95 折比不限制只少 0.04%，沒驗證過的組 5/48 → 2/48；硬擋（只用 ≥10 次）少 0.71%
         /* 公會常打的牌組挑選時略加分：10 次以下不加，100 次以上 +0.5%（中間照對數比例；1.5% 時 6 組累積會換掉合計高 1.6% 的組合，太多）。合計差不多時優先挑常打的（攻擊紀錄多、應打比較準，推薦也比較不會換來換去）；顯示的應打不變 */
         const RAID_SIM_POPULAR_W = 0;   /* 不再用小加分（加小沒作用、加大會換掉明顯比較高的組合）；改成 raidSimPickPool 裡「合計差不到 1% 的組合中挑常打的」 */
-        let RAID_SIM_POP_TOL = 0.01,   /* 使用者 2026-12-28：常打的牌組（攻擊紀錄多、應打比較準）優先，合計最多只少 1%（不加分時的合計） */ RAID_SIM_POP_STR = [0.05, 0.02];   // 容許少多少、常打牌組的偏好強度（先試強的，超過容許就試弱的）
-        function raidUseW(cards, m, str) { const w = str == null ? RAID_SIM_POPULAR_W : str; if (!(w > 0)) return 1; const u = (m || raidDeckUsesMap()).get(cards.slice().sort().join('+')) || 0; return u <= RAID_SIM_VERIFY_USES ? 1 : 1 + w * Math.min(1, Math.log10(u / RAID_SIM_VERIFY_USES)); }
+        let RAID_SIM_POP_TOL = 0,   /* 使用者 2026-12-28：常打的牌組（攻擊紀錄多、應打比較準）優先，合計最多只少 1%（不加分時的合計） */ RAID_SIM_POP_STR = [];   // 容許少多少、常打牌組的偏好強度（先試強的，超過容許就試弱的）
+        function raidUseW() { return 1; } // 使用次數只作紀錄，不影響推薦傷害
         /* 常打程度分數：每組 0（10 次以下）～1（100 次以上），照對數；挑「合計差不到 1% 的組合裡最常打的」用 */
         function raidPopScore(list, m) { m = m || raidDeckUsesMap(); return (list || []).reduce((t, o) => { const u = m.get(o.cards.slice().sort().join('+')) || 0; return t + (u <= RAID_SIM_VERIFY_USES ? 0 : Math.min(1, Math.log10(u / RAID_SIM_VERIFY_USES))); }, 0); }
         function raidPopChoose(opts) {   // opts：[{ sm, decks }]，合計最高的 1% 以內挑常打分數最高的（同分挑合計高的）
-            const ok = opts.filter(Boolean); if (!ok.length) return null; const mx = Math.max(...ok.map(x => x.sm)), m = raidDeckUsesMap();
-            return ok.filter(x => x.sm >= mx * (1 - RAID_SIM_POP_TOL)).map(x => ({ x, p: raidPopScore(x.decks, m) })).sort((a, b) => b.p - a.p || b.x.sm - a.x.sm)[0].x; }
+            const ok = opts.filter(Boolean); return ok.reduce((best,x)=>!best||x.sm>best.sm?x:best,null); }
         let RAID_SIM_COMMON_USES = 200, RAID_SIM_RARE_LOG = true;   // 打過幾次以上才不打折、打折照對數（false＝照次數線性）
         function raidRareW(u) { if (!(RAID_SIM_UNVERIFIED_W < 1) || u >= RAID_SIM_COMMON_USES) return 1; const a = RAID_SIM_MIN_USES, f = RAID_SIM_RARE_LOG ? Math.log(Math.max(u, a) / a) / Math.log(RAID_SIM_COMMON_USES / a) : Math.max(0, u - a) / Math.max(1, RAID_SIM_COMMON_USES - a);
             return RAID_SIM_UNVERIFIED_W + (1 - RAID_SIM_UNVERIFIED_W) * Math.min(1, Math.max(0, f)); }
-        function raidVerifyW(cards, m) { return raidRareW((m || raidDeckUsesMap()).get(cards.slice().sort().join('+')) || 0); }
+        function raidVerifyW() { return 1; }
         function raidVerifyWeights(pool) {
             if (!(RAID_SIM_UNVERIFIED_W < 1)) return pool;
             const m = raidDeckUsesMap();
@@ -18293,13 +18304,13 @@
         /* 累積超過 6 刀（漏打一輪）：要挑的組數多、卡片又常常湊不滿剩的刀數，一次窮舉會永遠算不完。
            先挑最強的 6 組，再用剩下的卡補滿，最後反覆「拿掉 3 組、用空出來的卡重新挑」，合計變高就換，直到換不動。
            只比合計：太弱的組呼叫前就先排除了（RAID_RECO_LONG_MIN），不為了多一組去換掉強的組 */
-        async function raidBestSetLong(pool, n, take, untake, hp, requireMirror, minGain = 0, lease = null) {
+        async function raidBestSetLong(pool, n, take, untake, hp, requireMirror, minGain = 0, lease = null, vector = null) {
             const keysOf = o => o.fk && o.fk.length ? o.cards.concat(o.fk) : o.cards;   // fk：集中打某個要保護的部位的名額，跟卡片一樣不能重複
             const sum = L => { const t = L.map(take), g = t.reduce((a, x) => a + x.g, 0); t.reverse().forEach(untake); return g; };
             const hasM = L => L.some(o => o.cards.includes(RAID_MIRROR_CARD));
             const fill = async (keep, needM) => { const k = Math.min(RAID_ATTACKS_PER_CYCLE, n - keep.length); if (k <= 0) return keep;
                 const used = new Set(keep.flatMap(keysOf)), t = keep.map(take);
-                try { return keep.concat(await raidBestSet(pool.filter(o => !keysOf(o).some(c => used.has(c))), k, take, untake, hp, needM, minGain, lease)); } finally { t.reverse().forEach(untake); } };
+                try { return keep.concat(await raidBestSet(pool.filter(o => !keysOf(o).some(c => used.has(c))), k, take, untake, hp, needM, minGain, lease, vector)); } finally { t.reverse().forEach(untake); } };
             let best = await fill([], requireMirror); if (requireMirror && !hasM(best)) return best;
             best = await fill(best, false); let high = sum(best), better = true;
             for (let round = 0; better && round < 20; round++) { better = false; const m = best.length;
@@ -18309,11 +18320,12 @@
                     if (v > high * (1 + 1e-9)) { best = L; high = v; better = true; break search; } } }
             return best;
         }
-        async function raidBestSet(pool, n, take, untake, hp, requireMirror = false, minGain = 0, lease = null) {
+        async function raidBestSet(pool, n, take, untake, hp, requireMirror = false, minGain = 0, lease = null, vector = null, tolerance = 0) {
             if (lease?.cancelled) throw new Error('cancelled');
-            if (n > RAID_ATTACKS_PER_CYCLE) return raidBestSetLong(pool, n, take, untake, hp, requireMirror, minGain, lease);
+            if (n > RAID_ATTACKS_PER_CYCLE) return raidBestSetLong(pool, n, take, untake, hp, requireMirror, minGain, lease, vector);
             // 先用全表建立完整解和可證明的上限，無法證明的牌組一張也不刪。每次補精算後重新收斂。
-            const upper=o=>{if(!hp||o.reserve||o.flakLater)return o.avg;const tg=o.tg||[],per=o.avg/Math.max(1,tg.length);return tg.reduce((s,k)=>s+Math.min(per,Math.max(0,hp[k]||0)),0);};
+            const hitsOf=vector || (o=>(o.tg||[]).map(k=>[k,o.avg/Math.max(1,o.tg.length)]));
+            const upper=o=>!hp||o.reserve||o.flakLater?o.avg:hitsOf(o).reduce((s,[k,d])=>s+Math.min(d,Math.max(0,hp[k]||0)),0);
             const contraction=raidConvergePools([pool],[n],upper,o=>o.cards.concat(o.fk||[]),requireMirror?true:null,rows=>{
                 const t=[],saved=hp&&{...hp};let sum=0;
                 try{for(const o of rows){const x=take(o);t.push(x);if(!(x.g>=minGain))return -Infinity;sum+=x.g;}return sum;}
@@ -18353,10 +18365,13 @@
             const parts = hp ? Object.keys(hp) : [], left = parts.map(k => hp[k]), nP = parts.length, SLACK = 1 + 1e-9;
             /* 搜尋每隔固定步數讓出主執行緒；精確上限不因步數降低搜尋品質。 */
             // 不以搜尋步數放寬傷害上限：只在分支確定不能超過目前合法最佳解時剪枝。
-            const enough = () => high;
-            const hits = hp && pool.map(o => { if (o.reserve || o.flakLater) return null; const tg = o.tg || []; return { per: (o.avg || 0) / Math.max(1, tg.length), at: tg.map(k => parts.indexOf(k)).filter(k => k >= 0) }; });
-            const gainOf = i => { const h = hits && hits[i]; if (!h) return pool[i].avg; let g = 0; for (const k of h.at) g += h.per < left[k] ? h.per : left[k] > 0 ? left[k] : 0; return g; };
-            const pay = i => { const h = hits[i]; if (!h) return null; return h.at.map(k => { const old = left[k]; left[k] = Math.max(0, old - h.per); return old; }); };
+            // 僅耗時的六組搜尋才允許 1% 上限差：找到完整合法解後，剩下分支的上限若 <= high/0.99，才可略過。
+            // 未湊滿、鏡子力未滿足、一般短搜尋一律精確；不減少模擬次數。
+            const tol=Math.max(0,Math.min(0.01,tolerance||0));
+            const enough = () => best.length===n&&ticks>=15000&&tol>0 ? high/(1-tol) : high;
+            const hits = hp && pool.map(o => { if (o.reserve || o.flakLater) return null; const entries=hitsOf(o).map(([k,d])=>[parts.indexOf(k),d]).filter(([k])=>k>=0); return { at:entries.map(x=>x[0]), d:entries.map(x=>x[1]) }; });
+            const gainOf = i => { const h = hits && hits[i]; if (!h) return pool[i].avg; let g = 0; for(let j=0;j<h.at.length;j++)g+=Math.min(h.d[j],Math.max(0,left[h.at[j]])); return g; };
+            const pay = i => { const h = hits[i]; if (!h) return null; return h.at.map((k,j) => { const old = left[k]; left[k] = Math.max(0, old - h.d[j]); return old; }); };
             const refund = (i, old) => { if (old) for (let q = old.length - 1; q >= 0; q--) left[hits[i].at[q]] = old[q]; };
             // 由大到小保留前 m 名
             const keepTop = (top, v, m) => { let q = top.length; if (q === m && !(v > top[q - 1])) return; if (q < m) top.push(v); else q--; while (q > 0 && top[q - 1] < v) { top[q] = top[q - 1]; q--; } top[q] = v; };
@@ -18372,7 +18387,7 @@
                     if (!free(j)) { gains[j] = -1; continue; }
                     const g = gains[j] = gainOf(j), b = bucket[j]; if (!useMask) { if (!(byCard.get(b)>=g)) byCard.set(b,g); } else if (!present[b]) { present[b]=1; order.push(b); byCard[b]=g; } else if (!(byCard[b]>=g)) byCard[b]=g;
                     const h = hits[j]; if (!h) { const k = kindOf(pool[j]); if (!(byKind.get(k) >= g)) byKind.set(k, g); }
-                    else for (const k of h.at) keepTop(per[k], h.per < left[k] ? h.per : left[k], need);
+                    else for(let q=0;q<h.at.length;q++){const k=h.at[q];keepTop(per[k],Math.min(h.d[q],left[k]),need);}
                 }
                 if(useMask) { for(const b of order) keepTop(top,byCard[b],need); } else byCard.forEach(g=>keepTop(top,g,need));
                 byKind.forEach(g => keepTop(later, g, need));
@@ -18524,14 +18539,14 @@
                 pool.forEach(o => { if (!o || o.reserve) return; const f = raidBodyFocus(env, o.cards, o.tg, keep); o.fk = f.length ? f.map(k => '@' + k) : undefined; if (!f.length) return;
                     const curA = (o.alts || []).find(a => a.tg.join() === o.tg.join()), sc = curA && curA.raw > 0 ? (o.raw || o.avg) / curA.raw : 1, cap = (a) => a.tg.reduce((t, k) => t + (hpL[k] != null ? hpL[k] : Infinity), 0);
                     const a = raidArmorFirstPlans(no, o.cards, o.alts || []).map(a => ({ a, v: Math.min(a.raw * sc, cap(a)) })).sort((x, y) => y.v - x.v)[0];
-                    if (a && a.v > 0) add.push({ ...o, fk: undefined, tg: a.a.tg, plan: a.a.plan, raw: a.a.raw * sc, avg: a.v, cap: isFinite(cap(a.a)) ? cap(a.a) : undefined, final: false, lo: undefined, hi: undefined, q25: undefined, q75: undefined }); });
+                    if (a && a.v > 0) add.push({ ...o, fk: undefined, tg: a.a.tg, plan: a.a.plan, raw: a.a.raw * sc, avg: a.v, cap: isFinite(cap(a.a)) ? cap(a.a) : undefined, final: false, lo: undefined, hi: undefined, q25: undefined, q75: undefined, partDamage: undefined }); });
                 add.forEach(x => pool.push(x)); }
             /* 全部位的組也放一個「只打 1～2 個部位」的版本進來比（用粗算的各打法比例換算，挑中再補精算） */
             if (allMax < 6 && !pool._varDone) { pool._varDone = true; const hpL = env && env.hp || {}; const add = [];
                 pool.forEach(o => { if (!o || !multi(o) || !(o.alts && o.alts.length)) return; const curA = o.alts.find(a => a.tg.join() === (o.tg || []).join()); const sc = curA && curA.raw > 0 ? (o.raw || o.avg) / curA.raw : 1;
                     const a = o.alts.filter(x => x.tg.length <= 2).map(x => ({ x, v: Math.min(x.raw * sc, x.tg.reduce((t, k) => t + (hpL[k] != null ? hpL[k] : Infinity), 0)) })).sort((p1, p2) => p2.v - p1.v)[0]; if (!a || !(a.v > 0)) return;
                     const cap = a.x.tg.reduce((t, k) => t + (hpL[k] || 0), 0);
-                    add.push({ ...o, tg: a.x.tg, plan: a.x.plan, raw: a.x.raw * sc, avg: a.v, cap: cap > 0 ? cap : undefined, final: false, lo: undefined, hi: undefined, q25: undefined, q75: undefined, _single: true }); });
+                    add.push({ ...o, tg: a.x.tg, plan: a.x.plan, raw: a.x.raw * sc, avg: a.v, cap: cap > 0 ? cap : undefined, final: false, lo: undefined, hi: undefined, q25: undefined, q75: undefined, partDamage: undefined, _single: true }); });
                 add.forEach(x => pool.push(x)); }
             /* 部位血量權重：同一組換打別的部位，加權後比較高的，也放一個那個打法的版本進來比（挑中再補精算） */
             if (RAID_SIM_PART_W && env && !env.allIn && env.hp && !pool._wDone) { pool._wDone = true; const hpL = env.hp, add = [];
@@ -18541,7 +18556,7 @@
                     const b = o.alts.filter(a => a.tg.join() !== (o.tg || []).join() && !(multi({ ...o, tg: a.tg }) && !multi(o))).filter(a => cv(a) >= top * (1 - RAID_SIM_PART_TOL)).map(a => ({ a, v: cv(a), w: cv(a) * raidSimPartShareW(env, a.tg, o.cards) })).sort((x, y) => y.w - x.w)[0];
                     if (!b || !(b.v > 0) || b.w <= base * 1.005) return;
                     const cap = b.a.tg.reduce((t, k) => t + (hpL[k] || 0), 0);
-                    add.push({ ...o, tg: b.a.tg, plan: b.a.plan, raw: b.a.raw * sc, avg: b.v, cap: cap > 0 ? cap : undefined, final: false, lo: undefined, hi: undefined, q25: undefined, q75: undefined, _wvar: true }); });
+                    add.push({ ...o, tg: b.a.tg, plan: b.a.plan, raw: b.a.raw * sc, avg: b.v, cap: cap > 0 ? cap : undefined, final: false, lo: undefined, hi: undefined, q25: undefined, q75: undefined, partDamage: undefined, _wvar: true }); });
                 add.forEach(x => pool.push(x)); }   // noFin：只拿來比合計（瘋狂、晨星各種搭配），不補跑 100 次
             // 挑牌組時就照部位份額算價值：只打得到小部位的牌組，價值只算到那些部位分到的份額（份額＝這幾刀的傷害照能打部位剩下血量的比例，多 3 成彈性），
             // 這樣會優先挑打得到血多部位（例如頭）的牌組，之後 raidSimDeplete 再照份額分配部位
@@ -18558,7 +18573,7 @@
                 return Math.max(...ok.map(a => { const per = a.raw * scale / a.tg.length; return a.tg.reduce((t, k) => t + Math.min(per, bud[k] || 0) + RAID_SIM_OVERFLOW * Math.max(0, per - (bud[k] || 0)), 0); }));   // 輪流打：每個部位平均分到傷害
             };
             const valMemo = new Map();   // 同一組的價值只算一次（搜尋時會被問上百萬次）；補精算後物件換新，自然重算
-            let popStr = 0; const usesM0 = raidDeckUsesMap(), popMemo = new Map();
+            let popStr = 0; const usesM0 = null, popMemo = new Map();
             const popW = (o) => { if (!popStr) return 1; const k = o.cards.slice().sort().join('+') + '|' + popStr; let w = popMemo.get(k); if (w === undefined) { w = raidUseW(o.cards, usesM0, popStr); popMemo.set(k, w); } return w; };
             const val = (o) => { let v = valMemo.get(o); if (v === undefined) { v = budVal(o); valMemo.set(o, v); } return popStr ? v * popW(o) : v; };   // selW：打王階段的挑選權重（沒打優先部位的組打折）
             pool.sort((a, b) => val(b) - val(a));
@@ -18568,11 +18583,19 @@
             // 傷害效率：6 組合計，每個部位最多只算到它剩下的血（好幾組打同一個快沒血的部位，多的打不出來）
             const left = env && env.hp ? { ...env.hp } : null;
             const cursePaid = {};
+            const vectorMemo = new WeakMap();
+            const partVector = o => {
+                if(vectorMemo.has(o))return vectorMemo.get(o);
+                const p=Object.entries(o.partDamage||{}).filter(([,d])=>Number.isFinite(d)&&d>0), sum=p.reduce((s,[,d])=>s+d,0);
+                const v=sum>0?p.map(([k,d])=>[k,d*o.avg/sum]):(o.tg||[]).map(k=>[k,o.avg/Math.max(1,o.tg.length)]);
+                vectorMemo.set(o,v);return v;
+            };
             const take = (o) => {
                 if (!left || (o.reserve && !o.curseLater) || o.flakLater) return { g: val(o), d: null };
-                const tg = o.tg && o.tg.length ? o.tg : [], d = {}; let g=0;
-                const per=(o.avg||0)*popW(o)/Math.max(1,tg.length);
-                for (const k of tg) {
+                const d = {}; let g=0;
+                for (const [k,raw] of partVector(o)) {
+                    if (!Object.prototype.hasOwnProperty.call(left,k)) continue;
+                    const per=raw*popW(o);
                     let cap=Math.max(0,left[k]||0);
                     if(o.curseLater) {
                         const start=env.hp[k]||0,peak=o.peakHp?.[k]??start,paid=cursePaid[k]||0;
@@ -18603,7 +18626,7 @@
             for (let round = 0; round < (joint || requireMirror !== null ? pool.length + 1 : 30); round++) {   // 粗算偏高的組補跑後常掉名次、換下一組上來：輪數要夠，不然會留下沒精算的組（M-51 mfchen 顯示 1.01B、實際 720M）
                 best = []; bestSum = -1; steps = 0;
                 pool.sort((a, b) => val(b) - val(a));
-                if (joint || requireMirror !== null || minGain > 0) best = await raidBestSet(pool, n, take, untake, left, requireMirror === true || (requireMirror === null && pool.some(o => o.cards.includes(RAID_MIRROR_CARD))), minGain, P?.recoLease);
+                if (joint || requireMirror !== null || minGain > 0) best = await raidBestSet(pool, n, take, untake, left, requireMirror === true || (requireMirror === null && pool.some(o => o.cards.includes(RAID_MIRROR_CARD))), minGain, P?.recoLease, partVector, n<=RAID_ATTACKS_PER_CYCLE ? 0.01 : 0);
                 else {
                 // 只在價值前 RAID_SIM_DFS_TOP 名裡搜尋（加上帶鏡子力的前 5 組）：候選很多時（換卡後 600～950 組）全部搜尋一次要好幾秒，又在主畫面跑
                 poolD = pool.length > RAID_SIM_DFS_TOP ? pool.slice(0, RAID_SIM_DFS_TOP).concat(pool.slice(RAID_SIM_DFS_TOP).filter(o => o.cards.includes(RAID_MIRROR_CARD)).slice(0, 5), pool.slice(RAID_SIM_DFS_TOP).filter(o => o.cards.includes('BarbedMorningstar') && !o.cards.includes(RAID_MIRROR_CARD)).slice(0, 16)) : pool.slice();

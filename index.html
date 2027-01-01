@@ -5241,7 +5241,8 @@
             const tpl = document.createElement('template'); tpl.innerHTML = html;
             // 推薦的應打是畫完才補的：同一組牌先沿用畫面上的數字，算好再換，不要每次都先變空白
             const deckOf = x => { const row = x.closest('[data-reco-deck]'); return row && row.dataset.recoDeck; };
-            const shown = new Map([...el.querySelectorAll('.rl-reco-dmg')].map(x => [deckOf(x), x.innerHTML]));
+            const sameRecoState = !reco || (!!raidRecoHtmlSig(html) && raidRecoSameTurn(raidRecoHtmlSig(el.innerHTML),raidRecoHtmlSig(html)));
+            const shown = new Map(sameRecoState ? [...el.querySelectorAll('.rl-reco-dmg')].map(x => [deckOf(x), x.innerHTML]) : []);
             tpl.content.querySelectorAll('.rl-reco-dmg').forEach(x => { const v = shown.get(deckOf(x)); if (v && !x.innerHTML.trim()) x.innerHTML = v; });
             const frag = document.adoptNode(tpl.content);   // template 屬於另一份文件：不先搬過來的話，沿用的圖一進一出會被瀏覽器清掉重載（全部閃一下）
             ttKeepImages(el, frag);
@@ -13253,13 +13254,24 @@
                     const band = raidSplitBand(raidState, raidBannedParts, rem.n);
                     if (!raidNextOn() || band === 'off' || !String(rem.sig).startsWith('["next' + band)) continue;
                 }
-                const lk = r.player + raidRecoModeKey(); if (vers[i] === RAID_RECO_VER && !raidRecoLast.has(lk)) raidRecoLast.set(lk, ent);
                 /* 只在同一隻王、他沒再出刀時顯示（出刀後、換王後的舊推薦不對）；沿用與否照樣交給 raidRecoReuse 判斷 */
                 { const ci = raidPlayerCycleInfo(r.player, r.attacks), nr = raidNextRaidPending() || ci.remaining <= 0, usedNow = nr ? [] : [...(ci.used || [])], nNow = Math.min(nr ? RAID_ATTACKS_PER_CYCLE : ci.remaining, RAID_ATTACKS_MAX);
-                  let bossOld = null, buffOld = null; try { const so = JSON.parse(rem.sig); bossOld = so[1]; const eo = JSON.parse(so[so.length - 2]); if (so[5] !== nr || eo[4] !== (ci.cycle ?? null) || eo[5] !== (nr ? (raidNextRaidPending() ? 0 : 0.35) : null)) continue; buffOld = JSON.stringify([eo[0], eo[1]]); } catch (e) {}
+                  let bossOld = null, buffOld = null; try {
+                    const so = JSON.parse(rem.sig), eo = JSON.parse(so[so.length - 2]);
+                    bossOld = so[1];
+                    const preview = nr ? (raidNextRaidPending() ? 0 : raidMirrorLiveBonus(true,ci.cycle||0)) : null;
+                    const actual = preview ?? raidMirrorLiveBonus(false,ci.cycle||0);
+                    if (so[5] !== nr || eo[4] !== (ci.cycle ?? null) || eo[5] !== preview || eo[6] !== actual || eo[7] !== raidRecoSessionKey() ||
+                        JSON.stringify(so[2]) !== JSON.stringify((raidBannedParts||[]).slice().sort()) ||
+                        JSON.stringify(so[3]) !== JSON.stringify(raidRecoBoardLayers())) continue;
+                    buffOld = JSON.stringify([eo[0], eo[1]]);
+                  } catch (e) { continue; }
                   if (buffOld !== await raidRecoBuffReady()) { raidRecoServerLast.why = '伺服器上那份是別的加成類型（上一場）算的，不顯示'; return null; }
                   const uOld = new Set(rem.used || []);
                   if (bossOld !== raidBossId() || rem.n !== nNow || uOld.size !== usedNow.length || usedNow.some(c => !uOld.has(c))) { raidRecoServerLast.why = '伺服器上那份是他出刀前或換王前算的，不顯示'; return null; } }
+                const now = raidRecoPower(raidSimPlayerNow(acct,{morale:0,season:raidSimSeasonBonus()}));
+                if (raidRecoPowerWhy(rem.pw,now)) continue;
+                const lk = r.player + raidRecoModeKey(); if (vers[i] === RAID_RECO_VER && !raidRecoLast.has(lk)) raidRecoLast.set(lk, ent);
                 return { ver: vers[i], rows: rem.rows }; } }
             raidRecoServerLast.why = '本機沒有這個帳號本版本的推薦';
             return null;
@@ -13939,7 +13951,7 @@
         /* 這場的加成類型（加成數值＋延長秒數）：換場次時加成不同，上一場加成算的推薦不能先拿出來顯示（Steven：換場後第一次按推薦，先跳出上一場加成的牌組）；加成一樣才沿用 */
         let raidRecoBuffLast = null;
         async function raidRecoBuffReady() { if (raidRecoBuffLast == null) { try { await raidSimEnv(); } catch (e) {} } return raidRecoBuffLast; }
-        function raidRecoSameTurn(sigA, sigB) { const a = String(sigA || '').split('|'), b = String(sigB || '').split('|'); return a.length >= 11 && [0, 1, 2, 3, 4, 5, 6, 8, 9, 10].every(i => a[i] === b[i]); }   // raidRecoStateSig：王、第幾輪、剩幾刀、用過的卡、加成類型
+        function raidRecoSameTurn(sigA, sigB) { return !!sigA && sigA === sigB; }   // raidRecoStateSig：王、第幾輪、剩幾刀、用過的卡、加成類型
         function raidRecoStaleHtml(name, pct) {
             let h = raidLogRecoStale.get(name); if (!h) return null;
             { const r = (raidLogLastRanked || []).find(x => x && x.player === name), m = h.match(/^<!--([^>]*)-->/); if (r && !(m && raidRecoSameTurn(m[1], raidRecoStateSig(r)))) return null; }
@@ -14070,22 +14082,48 @@
            以前打開過的框全部都會跟著重算，一次只能算一個，就一直「排隊中」 */
         const raidRecoDirty = new Set();
         function raidRecoBoxVisible(name) { const bx = raidLogRecoBox(name); if (!bx || bx.style.display === 'none' || document.hidden) return false; const rc = bx.getBoundingClientRect(); return rc.bottom > -50 && rc.top < (window.innerHeight || 800) + 50 && rc.height > 0; }
-        function raidRecoDirtyCheck() { if (!raidRecoDirty.size) return; [...raidRecoDirty].forEach(name => { if (!raidLogRecoOpen.has(name)) { raidRecoDirty.delete(name); return; } if (!raidRecoBoxVisible(name)) return; raidRecoDirty.delete(name); const r = (raidLogLastRanked || []).find(x => x && x.player === name); if (r) raidLogRenderPlayerReco(r); }); }
+        let raidRecoScrollRetry = null;
+        function raidRecoDirtyCheck() { if (!raidRecoDirty.size) return; if (raidUiInteracting()) { if (raidRecoScrollRetry == null) raidRecoScrollRetry=setTimeout(()=>{raidRecoScrollRetry=null;raidRecoDirtyCheck();},500); return; } [...raidRecoDirty].forEach(name => { if (!raidLogRecoOpen.has(name)) { raidRecoDirty.delete(name); return; } if (!raidRecoBoxVisible(name)) return; raidRecoDirty.delete(name); const r = (raidLogLastRanked || []).find(x => x && x.player === name); if (r) raidLogRenderPlayerReco(r); }); }
         { let t = null; const f = () => { if (t) return; t = setTimeout(() => { t = null; raidRecoDirtyCheck(); }, 300); }; window.addEventListener('scroll', f, { passive: true }); window.addEventListener('resize', f); document.addEventListener('visibilitychange', f); document.addEventListener('click', () => setTimeout(raidRecoDirtyCheck, 400), true); }
         function raidLogRestorePlayerRecos() {
             raidLogRecoOpen.forEach(name => {
                 const r = raidLogLastRanked.find(x => x.player === name);
-                if (!r || !raidLogIsLatestSession(r)) { raidLogRecoOpen.delete(name); return; }
-                { const bx = raidLogRecoBox(name); if (bx) { bx.style.display = 'block'; if (!bx.innerHTML.trim() && !raidLogRecoHtml.get(name)) ttSetHtml(bx, '<div style="font-size:12px;min-height:18px">顯示時更新推薦</div>'); } if (bx && raidLogRecoHtml.get(name)) { if (!bx.innerHTML.trim()) { ttSetHtml(bx, raidLogRecoHtml.get(name)); raidSimFillRecoDamage(name, bx); } if (!raidRecoBoxVisible(name)) { raidRecoDirty.add(name); return; } } }   // 展開著的一律保持展開；捲到畫面外的先放上次的結果，捲回來再算
+                // 搜尋或切換歷史場次不等於使用者收起推薦，保留展開狀態。
+                if (!r || !raidLogIsLatestSession(r)) return;
+                const bx = raidLogRecoBox(name), sig = raidRecoStateSig(r);
+                const cached = raidLogRecoHtml.get(name);
+                if (cached && !raidRecoSameTurn(raidRecoHtmlSig(cached),sig)) {
+                    raidLogRecoHtml.delete(name); raidLogRecoStale.delete(name); raidLogRecoRows.delete(name);
+                }
+                if (bx) {
+                    bx.style.display = 'block';
+                    const shown = raidRecoHtmlSig(bx.innerHTML);
+                    const staleSig=raidRecoHtmlSig(raidLogRecoStale.get(name));
+                    if ((shown && !raidRecoSameTurn(shown,sig)) || (!shown && raidRecoHasDecks(bx.innerHTML) && !raidRecoSameTurn(staleSig,sig))) ttSetHtml(bx,'<div style="font-size:12px;min-height:18px">更新推薦中…</div>');
+                    const ready = raidLogRecoHtml.get(name);
+                    if (ready && !raidRecoHasDecks(bx.innerHTML)) ttSetHtml(bx,ready);
+                    else if (!bx.innerHTML.trim()) ttSetHtml(bx,'<div style="font-size:12px;min-height:18px">顯示時更新推薦</div>');
+                }   // 展開著的一律保持展開；捲到畫面外的先放上次的結果，捲回來再算
                 if (!raidRecoBoxVisible(name) && !raidRecoUrgent.has(name)) { raidRecoDirty.add(name); return; }
                 // 打開推薦是使用者主動的：有人出刀、換王也保持打開，照新的狀態更新（只有血量變時沿用上次的計算，幾乎不花時間）
                 raidLogRenderPlayerReco(r);
             });
         }
-        function raidRecoStateSig(r) { const ci = raidPlayerCycleInfo(r.player, r.attacks); return ['s2', raidNextOn() ? raidSplitBand(raidState, raidBannedParts, ci.remaining) : 'off', raidNextRaidPending() ? 'next' : '', raidBossId(), ci.cycle, ci.remaining, [...(ci.used || [])].sort().join('+'), raidRecoFinPref.has(r.player) ? (raidRecoFinPref.get(r.player) ? 'F1' : 'F0') : 'Fa', raidRecoBuffLast || '?', raidClanCardSignature(r), 'm'+raidMirrorLiveBonus(ci.remaining <= 0, ci.cycle || 0)].join('|'); }
+        function raidRecoSessionKey() {
+            return JSON.stringify([serverSessionsSummary?.[0]?.startedAt || '', raidPreview ? [raidPreview.level, raidPreview.startAt, !!raidPreview.predicted] : null]);
+        }
+        function raidRecoBoardLayers() {
+            return Object.entries(raidState?.parts || {}).map(([k,x]) => k + ((Number(x.armor)||0)>0 ? (x.cursed?'a':'A') : (Number(x.body)||0)>0?'B':'S')).sort();
+        }
+        function raidRecoContextKey() {
+            return JSON.stringify([raidRecoSessionKey(), raidBossId(), (raidBannedParts||[]).slice().sort(), raidRecoBoardLayers(), raidSpecialPref===false?'allin':'best']);
+        }
+        function raidRecoHasDecks(html) { return typeof html==='string' && /\bdata-reco-deck=/.test(html) && /\bclass="rl-reco-grid"/.test(html); }
+        function raidRecoHtmlSig(html) { return typeof html==='string' ? html.match(/^<!--([^>]*)-->/)?.[1] || '' : ''; }
+        function raidRecoStateSig(r) { const ci = raidPlayerCycleInfo(r.player, r.attacks); return ['s2', raidNextOn() ? raidSplitBand(raidState, raidBannedParts, ci.remaining) : 'off', raidNextRaidPending() ? 'next' : '', raidBossId(), ci.cycle, ci.remaining, [...(ci.used || [])].sort().join('+'), raidRecoFinPref.has(r.player) ? (raidRecoFinPref.get(r.player) ? 'F1' : 'F0') : 'Fa', raidRecoBuffLast || '?', raidClanCardSignature(r), 'm'+raidMirrorLiveBonus(ci.remaining <= 0, ci.cycle || 0), raidRecoContextKey()].join('|'); }
         function raidClanCardSignature(r) {
             const p = raidAccountInfo(r.player)?.raw;
-            return p ? JSON.stringify([(p.cards || []).map(c => [c.skill_name, c.level]).sort(), (p.boosted_cards || []).map(c => [c.skill_name, c.boost_level]).sort()]) : '?';
+            return p ? JSON.stringify([(p.cards || []).map(c => [c.skill_name, c.level]).sort(), (p.boosted_cards || []).map(c => [c.skill_name, c.boost_level]).sort(), p.player_raid_level, p.loyalty_level, Object.entries(p.raid_research_tree||{}).sort()]) : '?';
         }
         const raidRecoGen = new Map();   // 每次重畫推薦加 1：只有最新那一次算完才寫畫面
         // 正在算的時候，畫面因為別人出刀、血量變而重畫：這個人自己的狀態（輪次、剩幾刀、用過的卡、開關）沒變就不從頭重算，
@@ -14106,6 +14144,7 @@
                 return;
             }
             const me = { sig, pending: false }; raidRecoBusy.set(r.player, me);
+            try {
             /* 兩段式：畫面上還沒有這個人的推薦（第一次打開、改版後）就先用快速模式算一份（幾秒，不排隊），
                標「快速估算・完整計算中」，接著照原本的完整算法算，算完自動換掉 */
             /* 這支手機什麼都沒有（無痕、換裝置、第一次開）：先拿伺服器上這個帳號上次算好的推薦（不管多久以前、哪個版本）畫出來，標「上次的推薦」，
@@ -14119,8 +14158,8 @@
               try { const old = await raidRecoServerLast(r); if (!old) raidRecoLogAdd({ p: r.player, ev: '沒有上次', why: raidRecoServerLast.why || '' });
                 if (raidSpecialPref !== false && old && !raidLogRecoHtml.get(r.player) && !raidLogRecoStale.get(r.player)) { raidRecoLogAdd({ p: r.player, ev: '先顯示上次', why: `本機 v${old.ver}` }); await raidLogRenderPlayerRecoRun(r, 'old', old.rows); } } catch (e) { console.error('reco old', e); raidRecoLogAdd({ p: r.player, ev: '沒有上次', why: '出錯：' + (e && e.message || e) }); } finally { raidRecoOldLoading.delete(r.player); } }
             if (!raidLogRecoHtml.get(r.player) && !raidLogRecoStale.get(r.player) && RAID_RECO_QUICK_ON) { try { await raidLogRenderPlayerRecoRun(r, true); } catch (e) { console.error('quick reco', e); } }
-            try { return await raidLogRenderPlayerRecoRun(r); }
-            finally {
+            return await raidLogRenderPlayerRecoRun(r);
+            } finally {
                 if (raidRecoBusy.get(r.player) === me) {
                     raidRecoUrgent.delete(r.player);
                     raidRecoBusy.delete(r.player);
@@ -14216,7 +14255,7 @@
                     return `<div data-reco-deck="${escapeHtml([...(x.rawCards || x.cards || [])].sort().join('+') + '@' + (x.targets || []).map(t => t.part).join())}" style="padding:4px 2px 6px; border-radius:7px; background:${x.nextBoss ? '#e6eaf2' : x.msLater || x.msNow ? '#fbe3e0' : x.finLater ? '#f6ecd2' : x.flakLater ? '#e3eef9' : x.voidLater || x.voidTag ? '#ede3f7' : later ? '#f4efe6' : '#fbf2e2'};${later ? ' opacity:0.75;' : ''}${x.nextBoss ? ' box-shadow:inset 0 0 0 1.5px #4a5f86;' : x.msLater || x.msNow ? ' box-shadow:inset 0 0 0 1.5px #b0453a;' : x.finLater ? ' box-shadow:inset 0 0 0 1.5px #b08a2e;' : x.flakLater ? ' box-shadow:inset 0 0 0 1.5px #1565c0;' : x.voidLater || x.voidTag ? ' box-shadow:inset 0 0 0 1.5px #8e5cc0;' : ''}"><div style="font-size:12px; font-weight:800; color:${x.nextBoss ? '#34496e' : x.msLater || x.msNow ? '#a0352b' : x.finLater ? '#8a6414' : x.flakLater ? '#1565c0' : x.voidLater || x.voidTag ? '#5e35b1' : '#8a7a6a'}; margin:0 0 4px 4px;">${x.nextBoss ? `下一隻 ${escapeHtml(x.nextBoss)}丨${x.nbEta ? `約 ${x.nbEta >= 10 ? Math.round(x.nbEta / 5) * 5 : x.nbEta} 分後換王` : '換王再打'}${x.nbWait ? '・' + x.nbWait.replace(/爆裂[丨・]詛咒甲拆完再打/g, '詛咒拆完再用爆裂卡') : ''}` : x.curseLater ? '詛咒拆完再用爆裂卡' : x.msLater ? (x.msMode === 'armor' ? '帶刺的晨星丨5 肉體再打盔甲' : '帶刺的晨星丨5 盔甲再打肉體') + (x.peakPart ? '（' + escapeHtml(raidPartLabel(x.peakPart)) + '破甲）' : '') : x.peakCount ? (x.flakLater ? '防空高砲' : '瘋狂無效') + '丨' + x.peakCount + '肉體（' + escapeHtml(raidPartLabel(x.peakPart)) + '破甲）' : x.msNow ? '帶刺的晨星丨現在打'  : x.finLater ? '凱旋行軍丨6 骨架再打' : x.flakLater ? '防空高砲丨1肉體再打' : x.voidTag ? '瘋狂無效丨現在打' : x.voidLater ? (x.voidNow ? '瘋狂無效丨現在打' : '瘋狂無效丨預留') : `第 ${i + 1} 組${later ? '丨之後' : ''}`}</div>${renderByPartRow(x)}<div class="rl-reco-dmg" data-i="${i}" style="text-align:center; margin-top:7px; font-size:12px; font-weight:800; color:#2e5d32; line-height:1.25;"></div></div>`;
                 }).join('')}
             </div>`;
-            let html;
+            let html, rowsToPaint = null;
             const bossDead = raidState && typeof raidState.currentHp === 'number' && raidState.currentHp <= 0;   // 王已經打死（突襲結束、或等下一隻出來）：剩下的部位血量不能拿來推薦
             if (bossDead) html = '<div style="font-size:12px; color:#8a7a6a;">這隻王已經打死了，推薦等下一隻王（或下一場突襲）出來再算。</div>';
             else if (info.remaining <= 0) html = head + '<div style="font-size:12px; color:#8a7a6a;">攻擊次數已經用完。</div>';
@@ -14275,7 +14314,7 @@
                     //   （原本 n 組是卡片不重複、加總最高；拿掉打掉的那組，剩下 n−1 組在剩下的卡裡一定也是最高，否則加回那組會比原本更高）
                     if (!quick) await raidRecoCalWait(r);   /* 校正還沒算好（剛打開網頁，這兩場的應打還在載）就先等：不然先用沒校正的算一次，校正好了 2 分鐘後又整批重算 */
                     const split0 = raidNextOn() && (!nextRound || predicted) ? await raidNextBossSplit(Math.min(info.remaining || 0, RAID_ATTACKS_MAX), r.player).catch(() => null) : null;   // 要留幾組給下一隻王（王的血一直在掉，組數變了要重算）
-                    const reuseSig = JSON.stringify([raidNextOn() ? 'next' + (split0 ? split0.band + split0.m : 'off') : '', raidBossId(), (raidBannedParts || []).slice().sort(), Object.entries(raidState.parts).map(([k, x]) => k + ((Number(x.armor) || 0) > 0 ? (x.cursed ? 'a' : 'A') : (Number(x.body) || 0) > 0 ? 'B' : 'S')).sort(), (raidSpecialPref === false ? '' : (ph => ph ? ph.phase + ':' + (ph.order || []).join(',') : '')(raidPhaseInfo(await raidSimEnv()))) , nextRound, voidLaterGo, sixNow, raidRecoFinPref.get(r.player), raidRecoVoidPref.get(r.player), !!(skel && skel.ok), raidRecoModeKey(), await (async () => { const e = await raidSimEnv(); return JSON.stringify([e.buff, e.extraSec, e.curse, e.morale, info.cycle, info.previewMirror, info.previewMirror ?? e.mirror]); })(), raidCalSig()]);   /* 凱旋行軍／瘋狂無效等不等得到變了也要重算；校正換了也重算（不然沿用舊校正算的推薦、伺服器共用的別台裝置舊結果，跟牌組頁、攻擊紀錄的應打對不上） */
+                    const reuseSig = JSON.stringify([raidNextOn() ? 'next' + (split0 ? split0.band + split0.m : 'off') : '', raidBossId(), (raidBannedParts || []).slice().sort(), Object.entries(raidState.parts).map(([k, x]) => k + ((Number(x.armor) || 0) > 0 ? (x.cursed ? 'a' : 'A') : (Number(x.body) || 0) > 0 ? 'B' : 'S')).sort(), (raidSpecialPref === false ? '' : (ph => ph ? ph.phase + ':' + (ph.order || []).join(',') : '')(raidPhaseInfo(await raidSimEnv()))) , nextRound, voidLaterGo, sixNow, raidRecoFinPref.get(r.player), raidRecoVoidPref.get(r.player), !!(skel && skel.ok), raidRecoModeKey(), await (async () => { const e = await raidSimEnv(); return JSON.stringify([e.buff, e.extraSec, e.curse, e.morale, info.cycle, info.previewMirror, info.previewMirror ?? e.mirror, raidRecoSessionKey()]); })(), raidCalSig()]);   /* 凱旋行軍／瘋狂無效等不等得到變了也要重算；校正換了也重算（不然沿用舊校正算的推薦、伺服器共用的別台裝置舊結果，跟牌組頁、攻擊紀錄的應打對不上） */
                     const meNow0 = (() => { const v = raidAccountInfo(r.player); return v ? raidSimPlayerNow(v, { morale: 0, season: raidSimSeasonBonus() }) : null; })(), lvNow = meNow0 ? meNow0.lv : {};
                     const pwNow = raidRecoPower(meNow0);   // 帳號整體強度（突襲等級、忠誠度、死靈熊研究）：變了也要重算（以前只看卡片等級，mfchen 升級後沿用的推薦應打少算 1.9%）   // 卡片等級（換水晶、攻擊紀錄等級更新）：沿用的組用到的卡等級變了就重算
                     const force = raidRecoForce.has(r.player);   // 手動按的：這次不沿用。算完才清掉（排隊時被新的一次取代，新的那次也要照樣重算，不能變成沿用）
@@ -14455,7 +14494,7 @@
                         // 算出來是空的（常見是剛打開網頁、這場的紀錄還沒載完）：過幾秒自動重算，最多 3 次
                         if (!all.length) { const k = (raidRecoEmptyRetry.get(r.player) || 0) + 1; raidRecoEmptyRetry.set(r.player, k); if (k <= 3) setTimeout(() => { if (!raidLogRecoOpen.has(r.player)) return; const r2 = (raidLogLastRanked || []).find(x => x && x.player === r.player) || r; raidLogRenderPlayerReco(r2); }, 4000 * k); }
                         else raidRecoEmptyRetry.delete(r.player);
-                        raidRowCycles.set(all, { previewMirror: info.previewMirror }); raidLogRecoRows.set(r.player, all);
+                        raidRowCycles.set(all, { previewMirror: info.previewMirror }); rowsToPaint = all;
                     } else {
                     const top = recoWith(info.used, Math.min(left, RAID_ATTACKS_MAX));
                     const topSigs = new Map(top.map((r, i) => [sigOf(r.rawCards || r.cards), i]));
@@ -14530,23 +14569,38 @@
                     byPartLabelTargets(fresh, pInfo, attackable, scene);
                     left -= best.length;
                     html = head + (all.length ? deckGrid(all) : '<div style="font-size:12px; color:#8a7a6a;">剩下的卡湊不出現在打得到的牌組。</div>');   // 只列排得出來的牌組，不另外說明少幾組
-                    raidRowCycles.set(all, { previewMirror: info.previewMirror }); raidLogRecoRows.set(r.player, all);
+                    raidRowCycles.set(all, { previewMirror: info.previewMirror }); rowsToPaint = all;
                     }
                 }
             }
             // 算的期間清單可能重畫過（有人出刀）：重新找一次這個玩家的區塊，使用者已經收起來就不寫
             if (!raidLogRecoOpen.has(r.player)) return;
             if (raidRecoVoidOn(r) !== wantVoid || raidRecoGen.get(r.player) !== gen) return;
+            const latestRank = (raidLogLastRanked || []).find(x=>x.player===r.player);
+            if (!latestRank || !raidLogIsLatestSession(latestRank) || !raidRecoSameTurn(sig0,raidRecoStateSig(latestRank))) {
+                const task = raidRecoBusy.get(r.player);
+                if (task) task.pending=true;
+                raidRecoDirty.add(r.player);
+                return;
+            }
             if (quick === 'old') {   // 伺服器上次的推薦：當「舊的推薦」顯示，不存成這次的結果
-                if (html.includes('<div style="display:grid;') && !raidLogRecoHtml.get(r.player)) { raidLogRecoStale.set(r.player, `<!--${sig0}-->` + raidRecoWrap(r, html)); raidLogUiSave(); box = raidLogRecoBox(r.player); if (box) { box.style.display = 'block'; ttSetHtml(box, raidRecoStaleHtml(r.player, 1)); raidSimFillRecoDamage(r.player, box); } }
+                if (raidRecoHasDecks(html) && !raidLogRecoHtml.get(r.player)) { raidLogRecoRows.set(r.player,rowsToPaint || []); raidLogRecoStale.set(r.player, `<!--${sig0}-->` + raidRecoWrap(r, html)); raidLogUiSave(); box = raidLogRecoBox(r.player); const stale = raidRecoStaleHtml(r.player,1); if (box && stale) { box.style.display = 'block'; ttSetHtml(box, stale); raidSimFillRecoDamage(r.player, box); } }
                 return; }
-            /* 新的結果沒有牌組（王打死了、統計沒載好、湊不出組）：不顯示空的，繼續顯示上次算好的推薦，上面寫原因 */
-            { const hasCards = (h) => !!h && h.includes('<div style="display:grid;');
-              if (!hasCards(html)) { const prev = [raidLogRecoHtml.get(r.player), raidLogRecoStale.get(r.player)].find(hasCards);
-                if (prev) { raidLogRecoStale.set(r.player, prev); raidLogRecoHtml.delete(r.player); raidRecoWritten.set(r.player, gen); raidLogUiSave();
-                  const why = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
-                  box = raidLogRecoBox(r.player); if (box) { box.style.display = 'block'; ttSetHtml(box, (raidRecoStaleHtml(r.player, 100) || '').replace(/<div data-prog data-stale="1"([^>]*)>[^<]*<\/div>/, `<div data-prog data-stale="1"$1>上次的推薦${why ? '（' + escapeHtml(why) + '）' : ''}</div>`)); raidSimFillRecoDamage(r.player, box); }
-                  return; } } }
+            // 僅暫時載入失敗可沿用同一狀態的舊畫面；王死亡／無合法牌組時顯示真正原因。
+            if (!raidRecoHasDecks(html) && !bossDead && /統計還沒載入好/.test(html)) {
+                const prev = [raidLogRecoHtml.get(r.player),raidLogRecoStale.get(r.player)].find(h=>raidRecoHasDecks(h)&&raidRecoSameTurn(raidRecoHtmlSig(h),sig0));
+                if (prev) {
+                    raidLogRecoStale.set(r.player,prev);
+                    const stale=raidRecoStaleHtml(r.player,100);
+                    if (stale) {
+                        raidLogRecoHtml.delete(r.player);raidRecoWritten.set(r.player,gen);raidLogUiSave();
+                        box=raidLogRecoBox(r.player);if(box){box.style.display='block';ttSetHtml(box,stale.replace(/<div data-prog data-stale="1"([^>]*)>[^<]*<\/div>/,`<div data-prog data-stale="1"$1>上次推薦（統計尚未載入）</div>`));}
+                        return;
+                    }
+                }
+            }
+            if (raidRecoHasDecks(html) && rowsToPaint) raidLogRecoRows.set(r.player, rowsToPaint);
+            else raidLogRecoRows.delete(r.player);
             if (quick) html = `<div style="font-size:12px; font-weight:800; color:#8a6414; background:#fbf2e2; border-radius:8px; padding:4px 8px; margin:0 0 6px;">⏳ 快速估算，正式結果計算中</div>` + html;
             html = `<!--${sig0}-->` + raidRecoWrap(r, html);
             raidLogRecoHtml.set(r.player, html); raidLogRecoStale.delete(r.player); raidRecoWritten.set(r.player, gen);
@@ -16465,8 +16519,15 @@
             for (const _ of search) {}
             return finish();
         }
+        function raidRecoDeckKey(row) { return row ? [...(row.rawCards||row.cards||[])].sort().join('+')+'@'+(row.targets||[]).map(t=>t.part).join() : ''; }
+        function raidRecoDmgNode(box, rows, i) {
+            const node = box?.querySelector('.rl-reco-dmg[data-i="'+i+'"]');
+            return node && node.closest('[data-reco-deck]')?.dataset.recoDeck === raidRecoDeckKey(rows[i]) ? node : null;
+        }
         async function raidSimFillRecoDamageInner(name, box) {
             const rows = raidLogRecoRows.get(name);
+            const frame = raidRecoContextKey();
+            const frameValid = () => raidLogRecoRows.get(name) === rows && raidRecoContextKey() === frame;
             const v = raidAccountInfo(name);
             if (!rows || !rows.length || !v || !raidState || !raidState.parts) return;
             let P;
@@ -16476,9 +16537,10 @@
             // 與牌組頁共用精算。選牌時的 simDmg 可能來自舊盤面或先前的卡等。
             const sig = JSON.stringify([P, env.season, env.hp, env.hpA, env.board, env.hpSim, env.miss, env.decayMax, env.mirror, env.buff, env.extraSec, env.morale, env.curse, me.lv, me.tau, me.baseTau, me.necro, env.armorFirst, raidState.bossName, !!env.allIn, rows.map(r=>[r.rawCards||r.cards,r.targets,r.simDmg?.avg,r.simDmg?.lo,r.simDmg?.hi,r.simDmg?.tg,r.noKeep,r.nextBoss,r.reserve,r.voidLater,r.msLater,r.finLater,r.flakLater,r.curseLater])]);
             const rendered=raidSimFillPresentation.get(rows);
-            if(rendered?.sig===sig&&rendered.html.length===rows.length&&raidLogRecoRows.get(name)===rows){
+            if (!frameValid()) return;
+            if(rendered?.sig===sig&&rendered.html.length===rows.length&&frameValid()){
                 box=raidLogRecoBox(name)||box;
-                for(const [i,markup] of rendered.html){const el=box.querySelector('.rl-reco-dmg[data-i="'+i+'"]');if(el&&el.innerHTML!==markup)el.innerHTML=markup;}
+                for(const [i,markup] of rendered.html){const el=raidRecoDmgNode(box,rows,i);if(el&&el.innerHTML!==markup)el.innerHTML=markup;}
                 return;
             }
             let cache = raidSimDmgCache.get(name);
@@ -16488,10 +16550,10 @@
             }
             // 先在離線節點組好結果。中途重畫或更換推薦時，不把部分傷害寫到新牌組。
             const current = [], pending = new Map(), staged = new Map(), heldParts = new Set();   // heldParts：要保護的肉體，名額已經給了哪幾個
-            if (raidLogRecoRows.get(name) !== rows) return;
+            if (!frameValid()) return;
             box = raidLogRecoBox(name) || box;
             for (let i = 0; i < rows.length; i++) {
-                const live = box.querySelector('.rl-reco-dmg[data-i="' + i + '"]');
+                const live = raidRecoDmgNode(box,rows,i);
                 if (!live) continue;
                 const el = document.createElement('div');
                 staged.set(i, el);
@@ -16536,14 +16598,14 @@
             }
             if (pending.size) {
                 for (const i of staged.keys()) {
-                    const live = box.querySelector('.rl-reco-dmg[data-i="' + i + '"]');
+                    const live = raidRecoDmgNode(box,rows,i);
                     if (live && !live.textContent.trim()) live.textContent = '應打 計算中…';   // 已經有數字就先留著，算好再換
                 }
                 await Promise.all(current.map(async entry => { entry.results = await entry.results; }));
             }
-            if (raidLogRecoRows.get(name) !== rows) return;
-            const selected = await raidJointTargets(current.map(x => x.results), env.hp, true, () => raidLogRecoRows.get(name) !== rows);
-            if (raidLogRecoRows.get(name) !== rows) return;
+            if (!frameValid()) return;
+            const selected = await raidJointTargets(current.map(x => x.results), env.hp, true, () => !frameValid());
+            if (!frameValid()) return;
             // 聯合搜尋用輪打估算分配部位，顯示時依出刀順序用剩血重新精算。
             const after = { ...env, board: { ...env.board }, hp: { ...env.hp }, hpA: { ...env.hpA }, hpSim: { ...env.hpSim }, miss: { ...env.miss } };
             for (const [j, { i, cards, plansAt }] of current.entries()) {
@@ -16553,7 +16615,7 @@
                     const plans = plansAt(after);
                     const same = plans.find(p => p.tg.join() === res.tg.join());
                     res = plans.length ? await raidSimDeck(P, after, me, cards, same ? [same] : plans) : null;
-                    if (raidLogRecoRows.get(name) !== rows) return;
+                    if (!frameValid()) return;
                     box = raidLogRecoBox(name) || box;
                 }
                 const el = staged.get(i);
@@ -16574,16 +16636,16 @@
                 const note = `<div class="rl-current-target" style="font-size:12px;color:#4a3728;margin-bottom:2px;">${badge}</div>`;
                 el.innerHTML = note + `應打 ${formatNumAlwaysM(res.avg)}` + (isFinite(res.lo) && isFinite(res.hi) ? `<span style="display:block; font-weight:600; color:#8a7a6a; font-size:12px; white-space:nowrap; margin:0 -8px; letter-spacing:-0.3px; text-align:center;">(${formatNumAlwaysM(res.lo)}～${formatNumAlwaysM(res.hi)})</span>` : '');   // 範圍算不出來（還沒精算）就只顯示應打
             }
-            if (raidLogRecoRows.get(name) !== rows) return;
+            if (!frameValid()) return;
             raidSimFillPresentation.set(rows,{sig,html:[...staged].map(([i,el])=>[i,el.innerHTML])});
             box = raidLogRecoBox(name) || box;
             for (const [i, el] of staged) {
-                const live = box.querySelector('.rl-reco-dmg[data-i="' + i + '"]');
+                const live = raidRecoDmgNode(box,rows,i);
                 if (live && live.innerHTML !== el.innerHTML) live.replaceChildren(...el.childNodes);
             }
             // 補好應打後再存一次畫面：之前存的是還沒補應打的版本，重畫或重開網頁時應打就不見了
             box = raidLogRecoBox(name) || box;
-            if (box.querySelector('.rl-reco-dmg') && !box.querySelector('[data-stale]') && ![...box.querySelectorAll('.rl-reco-dmg')].some(e => /計算中/.test(e.textContent))) { raidLogRecoHtml.set(name, box.innerHTML);   /* 畫面是「舊的推薦」時不存回去（不然外框也被存進去，下次再包一層變兩層） */ try { raidLogUiSave(); } catch (e) {} }
+            if (rows.every((_,i)=>raidRecoDmgNode(box,rows,i)) && !box.querySelector('[data-stale]') && raidRecoHtmlSig(box.innerHTML) === raidRecoHtmlSig(raidLogRecoHtml.get(name)) && ![...box.querySelectorAll('.rl-reco-dmg')].some(e => /計算中/.test(e.textContent))) { raidLogRecoHtml.set(name, box.innerHTML);   /* 畫面是「舊的推薦」時不存回去（不然外框也被存進去，下次再包一層變兩層） */ try { raidLogUiSave(); } catch (e) {} }
         }
 
         // 點排行榜上的玩家列，展開/收合他這場所有的配卡紀錄

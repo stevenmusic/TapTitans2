@@ -7353,8 +7353,8 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_HTML_VER = '162';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
-        const RAID_RECO_VER = 187;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
+        const RAID_RECO_HTML_VER = '163';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
+        const RAID_RECO_VER = 188;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -15411,7 +15411,7 @@
             const hp = hitParts(cards3).filter(k => !strict || !cards3.includes('BarbedMorningstar') || raidMorningFull(env.board,[k]));
             // 最多八部位。同樣數量也要比較不同位置（頭、四肢、層別加成不同）。
             const single = target || cards3.some(c => RAID_SIM_SINGLE.has(c));
-            const plans = raidDeckDamageTemplates(env,hp,single,target);
+            const plans = raidDeckDamageTemplates(env,hp,single,target).filter(p=>raidTargetPlanAllowed(cards3,p.tg));
             const fit = raidArmorFirstPlans(env, cards3, plans);
             // 共享的是只讀幾何模板，卡片規則照舊逐組檢查，回傳各自的可修改副本。
             return { scene, hp, plans: (strict || fit.length ? fit : raidKeepPlans(env, cards3, plans)).map(p=>({...p,tg:p.tg.slice()})) };   // 自己挑的牌組：沒有符合狀態的部位就照舊全部試
@@ -15647,8 +15647,41 @@
                 return !allowed || allowed.includes(part);
             });
         }
+        // 冷酷之影的疊層打法：單獨最多兩部位，氣體三部位，漩渦四部位。
+        function raidShadowTargetMax(cards) {
+            return !cards?.includes('Shadow') ? 8 : cards.includes('RuneAttack') ? 4 : cards.includes('MentalFocus') ? 3 : 2;
+        }
         function raidTargetPlanAllowed(cards, tg) {
-            return Array.isArray(tg) && tg.length > 0 && tg.every(k => raidTargetAllowed(cards, k));
+            return Array.isArray(tg) && tg.length > 0 && tg.length <= raidShadowTargetMax(cards) && tg.every(k => raidTargetAllowed(cards, k));
+        }
+        // 瘋狂無效計算的是盤面肉體數，不是必須點擊六個部位。
+        // 在剛好六肉體、殘血可能一刀內消失時，優先保留殘血部位不點。
+        function raidVoidFragileParts(env, cards) {
+            if (!cards.includes('CrushingVoid') || !env?.board || !env.hp) return [];
+            const body = Object.keys(env.board).filter(k => (env.board[k].layer === 'body' || (env.board[k].layer === 'banned' && env.board[k].under === 'body')));
+            if (body.length !== 6) return [];
+            const F = env.armorFirst || {};
+            const floor = Math.max(1e9, F.avgDmg || 0, F.voidDmg || 0) * 1.5 / 6;
+            return body.filter(k => env.board[k].layer === 'body' && env.hp[k] > 0 && env.hp[k] <= floor);
+        }
+        function raidVoidSafePlans(env,cards,plans) {
+            const fragile=raidVoidFragileParts(env,cards);
+            if (!fragile.length) return plans;
+            const safe=plans.filter(p=>p.tg.every(k=>!fragile.includes(k)));
+            // 例如所有部位都快死或部位限定卡沒有替代打法：保留原方案，照動態剩血精算。
+            return safe.length ? safe : plans;
+        }
+        function raidVoidAddPlans(env,cards,plans) {
+            const fragile=raidVoidFragileParts(env,cards);
+            if (!fragile.length) return plans;
+            const out=plans.slice(), seen=new Set(plans.map(p=>p.tg.join()));
+            for (const pl of plans) {
+                const tg=pl.tg.filter(k=>!fragile.includes(k)), key=tg.join();
+                if (tg.length && !seen.has(key) && raidPartsConnected(tg) && raidTargetPlanAllowed(cards,tg)) {
+                    seen.add(key);out.push({tg,label:'',cap:tg.reduce((n,k)=>n+(env.hp[k]||0),0)});
+                }
+            }
+            return out;
         }
         function raidSimPartFns(scene, loose) {
             const attackable = Object.keys(scene).filter(k => ['armor', 'cursed', 'body'].includes(scene[k]));
@@ -17118,6 +17151,20 @@
         const RAID_KPLANS_ON = true, RAID_SIM_RUNNER_UP = 0.05;
         function raidSimPlansFor(cards, a, b, hpOf) {   // hpOf：各部位的血（禁打試算用那隻王自己的；沒給就用現在這隻王的）
             let plans = Array.isArray(a) ? a : b;   // (cards, plans) 或 (cards, board, plans)
+            // 影子牌組必須真正比較所有連通的 1～2／3／4 部位，而非只刪除全部位。
+            if (cards.includes('Shadow') && Array.isArray(plans)) {
+                const uni=[...new Set(plans.flatMap(p=>p.tg))].filter(k=>raidTargetAllowed(cards,k));
+                const lim=raidShadowTargetMax(cards), seen=new Set(plans.map(p=>p.tg.join())), extra=[];
+                const caps=new Map(plans.filter(p=>p.tg.length===1 && p.cap!=null).map(p=>[p.tg[0],p.cap]));
+                for(let mask=1;mask<(1<<uni.length);mask++) {
+                    const tg=uni.filter((_,i)=>mask&(1<<i)), key=tg.join();
+                    if(tg.length<2||tg.length>lim||seen.has(key)||!raidPartsConnected(tg))continue;
+                    seen.add(key);
+                    const vals=tg.map(k=>caps.get(k) ?? (hpOf ? hpOf(k) : undefined));
+                    extra.push({tg,label:'',...(vals.every(Number.isFinite)?{cap:vals.reduce((x,y)=>x+y,0)}:{})});
+                }
+                plans=plans.concat(extra);
+            }
             plans = (plans || []).filter(p => raidTargetPlanAllowed(cards, p.tg) && raidPartsConnected(p.tg));
             if (cards.some(c => RAID_SIM_SINGLE.has(c))) return plans.filter(p => p.tg.length === 1);
             const out = plans.slice(), has = new Set(plans.map(p => p.tg.slice().sort().join()));
@@ -17139,7 +17186,7 @@
                 const nx = ord.find(x => !tg.includes(x) && raidPartsConnected(tg.concat([x]))); if (!nx) break; tg.push(nx);
                 const key = tg.slice().sort().join(); if (has.has(key)) continue; has.add(key);
                 const pl = { tg: tg.slice(), label: '' }; if (withCap) pl.cap = tg.reduce((t, x) => t + (capPer[x] ?? hp(x)), 0); out.push(pl); }
-            return out;
+            return out.filter(p=>raidTargetPlanAllowed(cards,p.tg));
         }
         // 爆裂詛咒、苦痛詛咒：詛咒甲會拖累全公會的傷害。牌組照最高傷害挑，挑好之後打得到詛咒甲的就改打詛咒甲
         const RAID_SIM_CURSE_KEEP = 0.98;   // 改打詛咒甲傷害不變（差 2% 以內）才改，不犧牲傷害
@@ -17309,7 +17356,7 @@
         /* 還有機會用瘋狂無效：這一輪還有人沒用（voidLeft），而且沒變骨架的部位還有 5 個以上（瘋狂無效最少要 5 個肉體） */
         function raidLimbGuardVoid(env) { const F = env && env.armorFirst, B = env && env.board, hp = (env && env.hp) || {}; if (!F || !B || !(F.voidLeft > 0)) return false;
             return Object.keys(B).filter(k => { const l = B[k] && (B[k].layer === 'banned' ? B[k].under : B[k].layer); return (l === 'armor' || l === 'body') && (hp[k] == null || hp[k] > 0); }).length >= 5; }   // 禁打部位也算（瘋狂無效照實際露出的肉體數）
-        const raidArmorFirstPlans = (env, cards, plans) => raidKeepPlans(env, cards, raidLimbGuardPlans(env, cards, raidLayerPlans(env, cards, plans.filter(p => raidTargetPlanAllowed(cards, p.tg)))));
+        const raidArmorFirstPlans = (env, cards, plans) => raidVoidSafePlans(env, cards, raidKeepPlans(env, cards, raidLimbGuardPlans(env, cards, raidLayerPlans(env, cards, plans.filter(p => raidTargetPlanAllowed(cards, p.tg))))));
         function raidKeepPlans(env, cards, plans) {
             const F = env && env.armorFirst; if (!F || !plans.length) return plans;
             const keep = raidBodyKeep(env); if (!Object.keys(keep).length) return plans;
@@ -18068,8 +18115,8 @@
         async function raidSimEvalPool(P, env, me, all, n, progress, topN, lite, mid, screenOnly = false) { mid = mid && RAID_SIM_MID_ON;   // lite：配卡用的輕量版（模擬次數約減半，只是打分數不用那麼精準）
             // 晨星等特殊打法可略過 raidSimPlansFor，進入模擬前統一檢查。
             all = all.map(item => {
-                const seen=new Set(),plans = item.plans.filter(p => {if(!p.tg.length||!raidPartsConnected(p.tg))return false;const k=JSON.stringify([p.tg,p.cap,p.label]);if(seen.has(k))return false;seen.add(k);return true;});
-                return plans.length === item.plans.length ? item : { ...item, plans };
+                const seen=new Set(),plans = raidVoidAddPlans(env,item.cards,item.plans).filter(p => {if(!p.tg.length||!raidPartsConnected(p.tg))return false;const k=JSON.stringify([p.tg,p.cap,p.label]);if(seen.has(k))return false;seen.add(k);return true;});
+                return plans.length === item.plans.length && plans.every((p,i)=>p===item.plans[i]) ? item : { ...item, plans };
             }).map(item => { const plans = raidBodyPlanOrder(env,raidArmorFirstPlans(env, item.cards, item.plans)); return plans === item.plans ? item : { ...item, plans }; }).filter(item => item.plans.length);
             if (!all.length) return [];
             // 多核心平行算（Web Worker）；不支援或出錯就照原本一組一組在主畫面算，結果一樣

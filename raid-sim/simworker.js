@@ -1,11 +1,12 @@
 // 推薦牌組的計算：主畫面把「快速篩選」「精算 100 次」的工作丟給 1 個 Worker，算 50ms 休息 50ms（單核最多約 50%）
 // 算法跟 index.html 的 raidSimScreen／raidSimFinal 完全一樣（同樣的亂數種子），結果不變，只是比較快
-importScripts('raidsim.js?v=54');
-let fastOn = true, SKILLS = null; try { importScripts('fastsim.js?v=4'); } catch (e) { fastOn = false; }   // 快速引擎：結果跟 raidsim.js 逐位元相同；載不到就用原本的
+importScripts('raidsim.js?v=55');
+let fastOn = true, SKILLS = null; try { importScripts('fastsim.js?v=5'); } catch (e) { fastOn = false; }   // 快速引擎：結果跟 raidsim.js 逐位元相同；載不到就用原本的
 const ready = fetch('skills.json?v=1').then(r => r.json()).then(sk => { SKILLS = sk; RaidSim.init(sk); });
 // 回傳 run(seed)，run.aim(部位) 換打法。check：每個 Worker 每副牌第一次精算時拿原模擬器核對一刀，有任何不同就整個退回原模擬器（挑中的牌一定都經過精算）
 const fastChecked = new Set();
 function engine(opt, P, check) {
+  if(opt.trackPart)opt={...opt,trackBounds:true};
   const slow = () => { let batch = {}, o = { ...opt }; const run = seed => { o.seed = seed; return batch.run ? batch.run(seed) : RaidSim.simAttack(o, P, batch); }; run.aim = tg => { o = { ...opt, targets: tg }; batch = {}; return true; }; return run; };
   if (!fastOn) return slow();
   const run = FastSim.compile(opt, P, SKILLS); if (!run) return slow();
@@ -63,7 +64,7 @@ async function screen(P, base, cards, plans, lite, known, nr, prefix) {   // lit
         if (BUSY_MS < 1e9) await tick();
         raw += trk(run(7001+r)).total / runs;
       }
-      per[kk] = { raw, mx: JM, mxp: JMP }; JM = Math.max(J0, JM);
+      per[kk] = { raw, mx: JM, mxp: JMP, completeBounds: !reuse || !!prev.completeBounds }; JM = Math.max(J0, JM);
       for (const l in JMP) if (!(P0j[l] >= JMP[l])) P0j[l] = JMP[l]; JMP = P0j;
     }
     rough.push({ plan: pl.label, tg: pl.tg, cap: pl.cap, raw, avg: Math.min(raw, capOf(pl)) }); }
@@ -106,7 +107,7 @@ onmessage = async (e) => {
   try {
     if (!P) throw new Error('缺模擬參數');
     await ready;
-    const out = []; for (const j of jobs) { JM = 0; JMP = {}; const r = await (j.kind === 's' ? screen(P, j.base, j.cards, j.plans, j.lite, j.known, j.runs, j.prefix) : j.kind === 'q' ? quickPick(P, j.base, j.plans, j.caps) : j.kind === 'm' ? meanOf(P, j) : j.kind === 'e' ? simMeanT(j.opt, j.runs, P) : j.kind === 'r' ? rough1(P, j.base, j.cards, j.plans) : final(P, j.base, j.o, j.runs)); if (r && typeof r === 'object' && (j.kind === 's' || j.kind === 'f')) { r.mx = JM; r.mxp = JMP; } out.push(r); }
+    const out = []; for (const j of jobs) { JM = 0; JMP = {}; const r = await (j.kind === 's' ? screen(P, j.base, j.cards, j.plans, j.lite, j.known, j.runs, j.prefix) : j.kind === 'q' ? quickPick(P, j.base, j.plans, j.caps) : j.kind === 'm' ? meanOf(P, j) : j.kind === 'e' ? simMeanT(j.opt, j.runs, P) : j.kind === 'r' ? rough1(P, j.base, j.cards, j.plans) : final(P, j.base, j.o, j.runs)); if (r && typeof r === 'object' && (j.kind === 's' || j.kind === 'f')) { r.mx = JM; r.mxp = JMP; r.completeBounds = !j.prefix || Object.values(j.prefix).every(x=>x.completeBounds); } out.push(r); }
     postMessage({ id, out });
   } catch (err) { postMessage({ id, error: String(err && err.message || err) }); }
 };

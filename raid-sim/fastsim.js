@@ -92,10 +92,10 @@ const FastSim = (() => {
     };
     const hp = new Float64Array(16), pd = new Float64Array(8), track = !!opt.trackPart;
     const rawHit = (loc, d) => {
-      if (!useHp) return d;
+      if (!useHp) { if(opt.trackBounds && d>0)pd[loc]+=d; return d; }
       const y = S.lay[loc];
       if (y === 2) return 0;
-      if (hpHas[loc] === 0 || !(d > 0)) return d;
+      if (hpHas[loc] === 0 || !(d > 0)) { if(opt.trackBounds && d>0)pd[loc]+=d; return d; }
       const i = loc * 2 + (y === 0 ? 0 : 1); pd[loc] += d;
       const h = hp[i]; if (d < h) { hp[i] = h - d; return d; }
       hp[i] = 0; const ny = y === 0 && hp[i + 1] > 0 ? 1 : 2, nk = loc * 4 + ny;
@@ -165,6 +165,37 @@ const FastSim = (() => {
       if (aBub[a] && n + 1 >= 5) { by[aDi[a]] += hit(loc, bubPow[hasPotion ? live(loc * nA + iPot, t) : 0] * mult(AFF, loc, t), aDi[a]); cnt[j] = 0; }
     };
     let burstN = 0, hay = 0, charge = 0, tap = 0, histN = 0, hitBits = 0, hitN = 0;
+    // Static burst-only decks: precompute hit values and use the same tap/RNG/addition order.
+    const simple = !useHp && !nA && !hasAstral && !hasTotem && !hasWeaken && bur.every((b,i)=>bCode[i]<=2&&bFx[i]<=8&&bFx[i]!==5);
+    const tD=simple?ALL.map(l=>tau*mult(TAP,l,0)*tapK):null;
+    const bD=simple?bur.map((b,i)=>ALL.map(l=>{
+      let m=1;const layer=S0.lay[l];
+      switch(bFx[i]){
+        case 1: if(l===1||isArm(l))m=1.5;break;
+        case 2: if(l===0||isLeg(l))m=1.5;break;
+        case 3: if(layer===1)m=1.5;break;
+        case 4: if(isLimb(l))m=1.5;break;
+        case 6: if(layer===0)m=S0.cur[l]?1.5*1.25:1.5;break;
+        case 7: m=layer===0?1+0.15*Math.min(5,S0.body):1+0.15*Math.min(5,S0.armor);break;
+        case 8: m=1+(opt.mirror||0);break;
+      }
+      return bPow[i][0]*m*mult(BURST,l,0);
+    })):null;
+    const simpleClick=loc=>{
+      const d=tD[loc];tap+=d;
+      if(opt.trackBounds&&d>0)pd[loc]+=d;
+      if(dealt)dealt[loc]+=d*(cal?cal.tap:1);
+      for(let b=0;b<nB;b++){
+        const c=bCode[b];
+        if(c===1){if(++hay<70)continue;hay=0;}
+        else if(c===2){charge=Math.min(100,charge+1);if(charge<8)continue;charge-=8;}
+        else if(bJit[b]){const x=acc[b]+bCh[b];let q=thr[b];if(q!==q)q=thr[b]=1+J*(2*R()-1)-R();if(!(x>=q)){acc[b]=x;continue;}acc[b]=x-q;thr[b]=1+J*(2*R()-1);}
+        else if(!(R()<bCh[b]))continue;
+        const v=bD[b][loc],di=bDi[b];by[di]+=v;
+        if(opt.trackBounds&&v>0)pd[loc]+=v;
+        if(dealt)dealt[loc]+=v*weights[di];
+      }
+    };
     const click = (loc, t, bonus) => {
       const layer = S.lay[loc];
       if (useHp && layer === 2) return;
@@ -213,7 +244,8 @@ const FastSim = (() => {
       S = S0; hp.set(hp0); pd.fill(0); if (dealt) dealt.fill(0); by.fill(0); acc.fill(0); thr.fill(NaN); weakenEnd.fill(-1); cnt.fill(0); keyN.fill(0); seen.fill(0);
       burstN = hay = charge = tap = histN = hitBits = hitN = 0;
       const fuseEven = hasFuse && nT > 1 ? (P.fuseEven ?? 1) : 1;   // 跟 raidsim.js 一樣：平均輪流點時核融炸彈打折
-      for (let i = 0, ti = 0; i < taps; i++) {
+      if(simple){for(let i=0,ti=0;i<taps;i++){simpleClick(T[ti]);if(++ti===nT)ti=0;}}
+      else for (let i = 0, ti = 0; i < taps; i++) {
         const t = i * dt;
         if (hasFuse) for (let q = 0; q < nTL; q++) { const l = TL[q], j = l * nA + iFuse; if (!cnt[j]) continue; const end = ends[j][0]; if (end > t + 1e-9) continue; cnt[j] = 0;
           by[aDi[iFuse]] += hit(l, fusePow[hasPotion ? live(l * nA + iPot, t) : 0] * (1 + 0.5 * (end - fuseStart[l]) * durX) * mult(AFF, l, t) * fuseEven, aDi[iFuse]); }

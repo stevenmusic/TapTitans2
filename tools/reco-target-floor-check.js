@@ -46,5 +46,13 @@ const pick=(rows,n,minimum=0,hp=null,needM=true)=>t.raidBestSet(rows.slice().sor
  const undo=x=>{for(const [k,v] of Object.entries(x.d))left[k]+=v;};
  const capped=await t.raidBestSet(b,2,take,undo,left,false,500);
  assert.equal(capped.length,2);assert(capped.some(o=>o.tg.includes('ChestUpper')));
+ // Multiple delayed Burst decks compete together; a weaker Void is not reserved.
+ const futureDecks=Array.from({length:6},(_,i)=>({...row([i===0?'MirrorForce':'x'+i,'y'+i,'z'+i],1000-i*10),...(i<3?{reserve:'curse:'+i,curseLater:true}:{})}));
+ const weakVoid={...row(['CrushingVoid','v1','v2'],500),reserve:'void'};
+ const best=await pick(futureDecks.concat(weakVoid),6,0,null,true);
+ assert.equal(best.length,6);assert.equal(best.filter(o=>o.curseLater).length,3);assert(!best.some(o=>o.cards.includes('CrushingVoid')));
+ const strongVoid={...weakVoid,avg:1200};
+ const stronger=await pick(futureDecks.concat(strongVoid),6,0,null,true);
+ assert(stronger.some(o=>o.cards.includes('CrushingVoid')));
  console.log('PASS: head/torso-only, incompatible targeting, unrestricted cards, 5-deck minimum, mirror, no duplicates, fallback, residual HP floor');
 })().catch(e=>{console.error(e);process.exitCode=1});

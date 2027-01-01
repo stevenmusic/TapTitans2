@@ -8189,7 +8189,7 @@
            新版另外存一份「p|」開頭的（舊網頁不認得，會原樣留著），讀的時候取版本最新的；自己也不准用舊版蓋新版 */
         const RAID_PICK_SAFE = 'p|';
         function raidPickRemoteList(data, valid) {
-            const m = new Map(); if (data && typeof data === 'object') Object.entries(data).forEach(([k0, v]) => { const k = k0.startsWith(RAID_PICK_SAFE) ? k0.slice(RAID_PICK_SAFE.length) : k0; if (!v || !valid.has(k)) return; const c = m.get(k); if (!c || (v.ver || 0) > (c.ver || 0)) m.set(k, v); });
+            const m = new Map(); if (data && typeof data === 'object') Object.entries(data).forEach(([k0, v]) => { const k = k0.startsWith(RAID_PICK_SAFE) ? k0.slice(RAID_PICK_SAFE.length) : k0; if (!v || !valid.has(k)) return; const c = m.get(k); if (!c || (v.ver || 0) > (c.ver || 0) || (v.ver===c.ver&&raidPickUsable(v)&&!raidPickUsable(c))) m.set(k, v); });
             return [...m.entries()];
         }
         const raidPickFailAt = new Map();
@@ -8204,6 +8204,37 @@
         function raidPickWorkKey(r) {
             const a=(r.attacks||[]).filter(x=>!x.placeholder);
             return JSON.stringify([r.identity,a.map(x=>[raidSimExpKey(x),!!x.simB])]);
+        }
+        // 完整六刀優先：先讓最多玩家得到正式百分比，不先算尚未滿輪的零散攻擊。
+        function raidPickPlan(attacks, fallbackSession, stored=raidPickStored) {
+            const groups=new Map(), eligible=[], missing=a=>!stored(a);
+            for(const a of attacks||[]) {
+                if(!a||a.placeholder)continue;
+                if(a.simB&&a.cards?.length===3&&missing(a))eligible.push(a);
+                const sa=a.raidStartedAt||fallbackSession;
+                if(!sa||a.cycle==null||!Number.isFinite(Number(a.cycle)))continue;
+                const k=JSON.stringify([sa,Number(a.cycle)]);
+                if(!groups.has(k))groups.set(k,[]);
+                groups.get(k).push(a);
+            }
+            const waves=[];
+            const add=W=>{
+                if(W.length!==RAID_ATTACKS_PER_CYCLE)return;
+                if(W.some(a=>{const v=stored(a);return v?!raidPickUsable(v):!a.simB||a.cards?.length!==3;}))return;
+                const pending=W.filter(missing);if(pending.length)waves.push(pending);
+            };
+            for(const L of groups.values()){
+                if(L.every(a=>Number.isInteger(a.attacksRemaining)&&a.attacksRemaining>=0)){
+                    L.sort((a,b)=>b.attacksRemaining-a.attacksRemaining);
+                    for(let i=0;i+RAID_ATTACKS_PER_CYCLE<=L.length;i+=RAID_ATTACKS_PER_CYCLE){
+                        const W=L.slice(i,i+RAID_ATTACKS_PER_CYCLE);
+                        if(W.every((a,j)=>a.attacksRemaining===W[0].attacksRemaining-j))add(W);
+                    }
+                }else add(L);
+            }
+            waves.sort((a,b)=>a.length-b.length);
+            const order=[...new Set([...waves.flat(),...eligible])];
+            return {order,first:waves[0]?.length||0};
         }
         function raidPickRoundSummary(attacks, fallbackSession, stored=raidPickStored) {
             const groups=new Map(); let valid=0, processed=0, total=0, po=0,px=0,pv=0,cycles=0;
@@ -8268,65 +8299,105 @@
         let raidPickCands = null;   // 配卡的候選牌組（跟推薦同一份）   // 配卡用的傷害表（玩家＋部位狀態）
         let raidSimPickAutoBusy = false, raidSimPickRerenderTimer = null, raidSimPickRerenderAt = 0;
         // 背景配卡：每分鐘最多跑一次；算好的每一刀存到伺服器暫存（kv，每場一份），別人打開直接拿、沒變就不重算
-        let raidSimPickAutoAt = 0, raidSimPickAutoTimer = null;
+        let raidSimPickAutoAt = 0, raidSimPickAutoTimer = null, raidSimPickAutoDue=0;
+        const raidPickRunInflight=new Map();
+        let raidPickSyncBusy=false,raidPickSyncDirty=null,raidPickSyncAt=0;
+        async function raidPickRemoteRequest(key,data) {
+            const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),2500);
+            try{
+                const opt=data===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({data})};
+                const r=await fetch(kvUrl(key),{...opt,signal:ctrl.signal});
+                if(!r.ok)return {ok:false};
+                return data===undefined?{ok:true,data:(await r.json())?.data??null}:{ok:true};
+            }catch(e){return {ok:false};}finally{clearTimeout(timer);}
+        }
+        // 共用快取同步不阻塞本機配卡。讀不到既有內容時不覆寫遠端，稍後重試。
+        async function raidPickSyncFlush() {
+            if(raidPickSyncBusy||!raidPickSyncDirty||Date.now()-raidPickSyncAt<12000)return;
+            const job=raidPickSyncDirty;raidPickSyncBusy=true;raidPickSyncAt=Date.now();
+            try{
+                const read=await raidPickRemoteRequest('sim_pick_v10_'+job.sa);
+                if(!read.ok||serverSessionsSummary?.[0]?.startedAt!==job.sa)return;
+                const out=read.data&&typeof read.data==='object'?read.data:{};
+                const keys=(serverAttackLogCache||[]).filter(a=>!a.placeholder&&a.raidStartedAt===job.sa).map(raidSimExpKey);
+                for(const k of keys){
+                    const v=raidSimPickStore[k],e=raidCsExpMem.get(k);if(!v||v.ver!==RAID_SIM_PICK_VER)continue;
+                    const nk=RAID_PICK_SAFE+k;
+                    if(!(out[nk]?.ver>v.ver)&&(!raidPickUsable(out[nk])||raidPickUsable(v)))out[nk]={v:v.v,o:v.o,x:v.x,t:v.t,ver:v.ver};
+                    if(!(out[k]?.ver>v.ver)&&(!raidPickUsable(out[k])||raidPickUsable(v)))out[k]={...v,...(e>0?{e:Math.round(e),eb:raidCsExpBy.get(k),ev:RAID_WEB_EXP_VER}:out[k]?.ev===RAID_WEB_EXP_VER?{e:out[k].e,ev:out[k].ev}:{})};
+                }
+                const wrote=await raidPickRemoteRequest('sim_pick_v10_'+job.sa,out);
+                if(wrote.ok&&raidPickSyncDirty===job)raidPickSyncDirty=null;
+            }catch(e){console.warn('raid pick sync',e);}
+            finally{raidPickSyncBusy=false;if(raidPickSyncDirty&&!document.hidden&&raidLogPanelShown())raidPickAutoSchedule(12000);}
+        }
+        document.addEventListener('visibilitychange',()=>{if(!document.hidden&&raidLogPanelShown())raidPickAutoSchedule(250);});
+        function raidPickAutoSchedule(delay=500) {
+            if(document.hidden||!raidLogPanelShown())return;
+            const due=Date.now()+delay;
+            if(raidSimPickAutoTimer){if(raidSimPickAutoDue<=due)return;clearTimeout(raidSimPickAutoTimer);}
+            raidSimPickAutoDue=due;
+            raidSimPickAutoTimer=setTimeout(()=>{raidSimPickAutoTimer=null;raidSimPickAutoDue=0;raidSimPickAuto();},delay);
+        }
         let raidSimPickRemoteAt = 0, raidSimPickRemoteSession = null; const raidSimPickOffset = Math.floor(Math.random() * 1000);
         async function raidSimPickAuto() {
-            if (raidSimPickAutoBusy || raidLogDemoActive || document.hidden) return;
-            if (raidUiInteracting() || raidRecoActive()) { if (!raidSimPickAutoTimer) raidSimPickAutoTimer = setTimeout(() => { raidSimPickAutoTimer = null; raidSimPickAuto(); }, RAID_UI_QUIET_MS); return; }
-            const wait = 60000 - (Date.now() - raidSimPickAutoAt);
-            if (wait > 0) { if (!raidSimPickAutoTimer) raidSimPickAutoTimer = setTimeout(() => { raidSimPickAutoTimer = null; raidSimPickAuto(); }, wait); return; }
+            if (raidSimPickAutoBusy || raidLogDemoActive || document.hidden || !raidLogPanelShown()) return;
+            if (raidUiInteracting() || raidRecoActive()) { raidPickAutoSchedule(RAID_UI_QUIET_MS); return; }
+            const wait = 8000 - (Date.now() - raidSimPickAutoAt);
+            if (wait > 0) { raidPickAutoSchedule(wait); return; }
             raidSimPickAutoBusy = true; raidSimPickAutoAt = Date.now();
             const sa = serverSessionsSummary && serverSessionsSummary[0] && serverSessionsSummary[0].startedAt;
             const kvKey = sa ? `sim_pick_v10_${sa}` : null;   // 名稱固定（伺服器暫存名稱已滿，不能再開新的）；每一筆自己帶 ver，舊版的會被略過
             const sessKeys = () => (Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []).filter(a => a && !a.placeholder && a.raidStartedAt === sa).map(a => raidSimExpKey(a));
             const doneCount = () => sessKeys().filter(k => raidSimPickStore[k] && raidSimPickStore[k].ver === RAID_SIM_PICK_VER).length;
-            let before = 0;
+            let before = 0,continued=false;
             try {
-                await new Promise(r => setTimeout(r, 1500));
-                // 先拿伺服器上別人算好的：省流量（Render 每月 5GB），自己全部算好了就不拿，要拿也最多 5 分鐘一次
+                if(raidPickSyncDirty?.sa!==sa)raidPickSyncDirty=null;
+                raidPickSyncFlush();
+                // 不再固定等待1.5秒；先拿伺服器上別人算好的：省流量（Render 每月 5GB），自己全部算好了就不拿，要拿也最多 5 分鐘一次
                 if (kvKey && doneCount() < sessKeys().length && (raidSimPickRemoteSession !== sa || Date.now() - raidSimPickRemoteAt > 5 * 60 * 1000)) { raidSimPickRemoteAt = Date.now();
                     raidSimPickRemoteSession = sa;
-                    const data = await kvGet(kvKey);
+                    const read=await raidPickRemoteRequest(kvKey),data=read.data;
+                    if(!read.ok)raidSimPickRemoteAt=Date.now()-4*60*1000;
                     if (serverSessionsSummary?.[0]?.startedAt !== sa) return;
                     const valid = new Set(sessKeys());
                     const remote = data && Object.fromEntries(Object.entries(data).filter(([k]) => valid.has(k)));
                     let added = 0;
                     // 別人算好的新版應打（每一刀的 e）：直接用，不用自己重算
                     if (remote && typeof remote === 'object') Object.entries(remote).forEach(([k, v]) => { if (v && v.eb && v.ev === RAID_WEB_EXP_VER && !raidCsExpBy.has(k)) raidCsExpBy.set(k, v.eb); if (v && v.e > 0 && v.ev === RAID_WEB_EXP_VER && !(raidCsExpMem.get(k) > 0)) raidCsExpMem.set(k, v.e); });
-                    raidPickRemoteList(data, valid).forEach(([k, v]) => { const cur = raidSimPickStore[k]; if (raidPickUsable(v) && (!cur || cur.ver !== RAID_SIM_PICK_VER) && !(cur && cur.ver === v.ver)) { raidSimPickStore[k] = v; added++; } });
+                    raidPickRemoteList(data, valid).forEach(([k, v]) => { const cur = raidSimPickStore[k]; if (raidPickUsable(v) && !raidPickUsable(cur)) { raidSimPickStore[k] = v; added++; } });
                     if (added) { raidSimPickSave(); if (raidLogPanelShown()) raidLogScheduleRender(); }
                 }
                 before = doneCount();
-                (Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []).forEach(a => { if (a && !a.placeholder && a.raidStartedAt === sa) raidPickStored(a); });   // 檢查是否已有本版結果
-                let doneThisRun = 0;
-                // 先算首頁「最近攻擊」裡的玩家（才能盡快標有沒有照推薦打），其他照排行榜順序
-                const recentNames = new Set((raidRecentAttacks || []).map(a => a.player));
-                const rk = (raidLogLastRanked || []).slice(), off = rk.length ? raidSimPickOffset % rk.length : 0;   // 每台裝置從不同的人開始算（大家一起分攤，不重複算同一批）
-                const order = rk.slice(off).concat(rk.slice(0, off)).sort((a, b) => (recentNames.has(b.player) ? 1 : 0) - (recentNames.has(a.player) ? 1 : 0));
-                // 先算完全沒有數字的刀；都有了才回頭重算「先用舊數字頂著」的
-                const lacks = (r) => !raidPickMissTried.has(raidPickWorkKey(r)) && r.attacks.some(a => { if (a.placeholder || !a.simB) return false; const st = raidPickStored(a); return !st || (st.ver !== RAID_SIM_PICK_VER && !raidPickUsable(st)); }), missOnly = rk.some(r => r.identity && lacks(r));
-                for (const r of order) {
-                    const box = document.getElementById('raid-log-query-result');
-                    if (!box || box.style.display === 'none' || box.offsetParent === null || document.visibilityState !== 'visible') break;   // 攻擊紀錄沒出現在畫面上（停在首頁、切到背景）就停，不在背景一直算
-                    if (!r.identity) continue;
-                    const isPending = () => r.attacks.some(a => { if (a.placeholder || !a.simB) return false; const st = raidPickStored(a); return !st || st.ver !== RAID_SIM_PICK_VER; }), pending = isPending();
-                    if (!pending) continue;
-                    if (Date.now() - (raidPickFailAt.get(raidPickWorkKey(r)) || 0) < 10 * 60000) continue;   // 剛算過還是有刀算不出來：10 分鐘內先不重試，讓後面的人先算
-                    if (missOnly && !lacks(r)) continue;
-                    while (raidSimRankBusy > 0 || raidRecoActive() || raidUiInteracting()) { if (document.hidden || !raidLogPanelShown()) return; await new Promise(res => setTimeout(res, 300)); }   // 有人按「推薦」在算：背景配卡先等它算完
-                    if (++doneThisRun > 2) { raidSimPickAutoAt = 0; setTimeout(raidSimPickAuto, 2000); break; }   // 每算 2 個人存一次伺服器、拿一次別人算好的，接著繼續（只用 1 核）
-                    raidSimWorkerLimit = 1; raidBgMode++;   // 背景作業：只在每分鐘前 30 秒、算 35ms 休息 35ms
-                    try { await raidSimPickRun(r.identity, true, missOnly); if (missOnly) raidPickMissTried.add(raidPickWorkKey(r)); else if (isPending()) raidPickFailAt.set(raidPickWorkKey(r), Date.now()); } finally { raidSimWorkerLimit = 0; raidBgMode--; }
+                const fallback=raidSessionFilter?.startedAt;
+                const recentNames=new Set((raidRecentAttacks||[]).map(a=>a.player));
+                const rk=(raidLogLastRanked||[]).filter(r=>r.identity),off=rk.length?raidSimPickOffset%rk.length:0;
+                const order=rk.slice(off).concat(rk.slice(0,off)).map(r=>({r,p:raidPickPlan(r.attacks,fallback),key:raidPickWorkKey(r)}))
+                    .filter(x=>x.p.order.length&&Date.now()-(raidPickFailAt.get(x.key)||0)>=60000)
+                    .sort((a,b)=>Number(b.r.pickInfo?.ratio==null&&b.p.first>0)-Number(a.r.pickInfo?.ratio==null&&a.p.first>0)||
+                        (a.p.first||99)-(b.p.first||99)||Number(recentNames.has(b.r.player))-Number(recentNames.has(a.r.player)));
+                let doneThisRun=0;
+                for(const {r,key} of order){
+                    if(document.hidden||!raidLogPanelShown()||serverSessionsSummary?.[0]?.startedAt!==sa)break;
+                    if(raidUiInteracting()||raidRecoActive()||raidSimRankBusy>0){continued=true;break;}
+                    const prev=raidPickPlan(r.attacks,fallback).order.length;if(!prev)continue;
+                    // 每人最多補一組六刀；算出完整百分比就換下一個，減少等待中的人數。
+                    await raidSimPickRun(r.identity,true,false);
+                    const next=raidPickPlan(r.attacks,fallback).order.length;
+                    if(next>=prev){if(raidPickFailAt.size>=256)raidPickFailAt.delete(raidPickFailAt.keys().next().value);raidPickFailAt.set(key,Date.now());}
+                    if(++doneThisRun>=4){continued=true;break;}
+                    if(next&&next<prev)continued=true;
                 }
-                if (kvKey && doneCount() > before) {   // 有新算好的：跟伺服器上的合併後存回去
-                    const remote = (await kvGet(kvKey)) || {};
-                    const out = (remote && typeof remote === 'object') ? remote : {};
-                    sessKeys().forEach(k => { const v = raidSimPickStore[k], e = raidCsExpMem.get(k); if (!v || v.ver !== RAID_SIM_PICK_VER) return;
-                        const nk = RAID_PICK_SAFE + k; if (!(out[nk] && out[nk].ver > v.ver)) out[nk] = { v: v.v, o: v.o, x: v.x, t: v.t, ver: v.ver };
-                        if (!(out[k] && out[k].ver > v.ver)) out[k] = { ...v, ...(e > 0 ? { e: Math.round(e), eb: raidCsExpBy.get(k), ev: RAID_WEB_EXP_VER } : out[k] && out[k].ev === RAID_WEB_EXP_VER ? { e: out[k].e, ev: out[k].ev } : {}) }; });
-                    kvSet(kvKey, out);
+                if(kvKey&&doneCount()>before){raidPickSyncDirty={sa};raidPickSyncFlush();}
+            } catch(e){console.warn('raid pick auto',e);}
+            finally {
+                raidSimPickAutoBusy=false;
+                if(!document.hidden&&raidLogPanelShown()){
+                    const pending=(raidLogLastRanked||[]).some(r=>r.identity&&raidPickPlan(r.attacks,raidSessionFilter?.startedAt).order.length);
+                    if(pending){if(continued)raidSimPickAutoAt=0;raidPickAutoSchedule(continued?500:8000);}
+                    else if(raidPickSyncDirty)raidPickAutoSchedule(12000);
                 }
-            } finally { raidSimPickAutoBusy = false; }
+            }
         }
         // 首頁「最近攻擊」有沒有照自己的推薦打：重現「他出這一刀之前按推薦會看到的那幾組」
         //（出刀前的部位狀態、他這輪還沒用的卡、剩下的刀數、他自己的等級），這一刀的牌組在裡面就算照推薦打。算過的存在手機上
@@ -8449,8 +8520,15 @@
             return L.filter(x => x && !x.placeholder && x.raidStartedAt === a.raidStartedAt && x.cycle === a.cycle && x.ts > a.ts && (x.cards || []).some(c => (c.name || c) === 'CrushingVoid')).length;
         }
         async function raidSimPickRun(identity, auto, missOnly) {
-            const r = (raidLogLastRanked || []).find(x => x.identity === identity);
-            if (!r) return;
+            const r=(raidLogLastRanked||[]).find(x=>x.identity===identity);if(!r)return;
+            const key=JSON.stringify([identity,[...new Set(r.attacks.filter(a=>!a.placeholder).map(a=>a.raidStartedAt||raidSessionFilter?.startedAt||''))].sort()]);
+            const prior=raidPickRunInflight.get(key);if(prior)return prior;
+            const task=raidSimPickRunInner(r,auto,missOnly);
+            raidPickRunInflight.set(key,task);
+            try{return await task;}finally{if(raidPickRunInflight.get(key)===task)raidPickRunInflight.delete(key);}
+        }
+        async function raidSimPickRunInner(r,auto,missOnly) {
+            const identity=r.identity;
             const v = (raidClanData && raidClanData.byCode.get(identity)) || raidAccountInfo(r.player);
             // 背景自動算的：最多每 5 秒重畫一次排行榜（47 人整張重畫一次要 0.3～1 秒，每算完一人就重畫會一直卡）
             const rerender = () => {
@@ -8467,7 +8545,7 @@
             if (!auto && !keepOld()) { raidPickProgressSet(workKey, { busy: '載入中…' }); rerender(); }
             let P;
             try {
-                P = await raidSimLoad();
+                P = {...await raidSimLoad(),fg:!auto,bg:!!auto,pickJob:true,pickWorkers:auto?((navigator.hardwareConcurrency||2)>=4?2:1):0};
                 await raidSimLoadDeckList(); if (!raidSimDeckList && raidDeckRefresh) await raidDeckRefresh;   // 清單第一次還在下載：等它，不要直接當失敗
                 if (!raidSimDeckList) throw new Error('deck-list');
             } catch (e) { if (!keepOld()) raidPickProgressSet(workKey, { busy: '載入失敗' }); rerender(); return; }
@@ -8481,13 +8559,18 @@
             atks.forEach(a => { if (a.cards.some(x => x.name === 'MagicPotion')) return; const m = sessLv.get(a.raidStartedAt) || new Map(); a.cards.forEach(c => { const l = Number(c.level) || 0; if (l > (m.get(c.name) || 0)) m.set(c.name, l); }); sessLv.set(a.raidStartedAt, m); });
             // 他這場實際用過的牌組也當候選（少見牌組不在推薦候選裡時，照樣比得到）
             const ownDecks = [...new Map(atks.map(a => a.cards.map(c => c.name)).filter(c => c.length === 3).map(c => [c.slice().sort().join('+'), { cards: c }])).values()];
+            const plan=raidPickPlan(r.attacks,raidSessionFilter?.startedAt);
+            const todo=auto?plan.order.slice(0,plan.first||RAID_ATTACKS_PER_CYCLE):plan.order;
             let so = 0, sb = 0;
-            for (let i = 0; i < atks.length; i++) {
-                const a = atks[i];
+            for (let i = 0; i < todo.length; i++) {
+                if(auto&&(document.hidden||!raidLogPanelShown()))break;
+                const a = todo[i];
                 const stored = raidPickStored(a);
                 if (stored && stored.v > 0 && (stored.ver === RAID_SIM_PICK_VER || (missOnly && raidPickUsable(stored)))) { if (stored.o > 0) { so += stored.o; sb += stored.v; } continue; }
-                if (!auto && !keepOld()) { raidPickProgressSet(workKey, { busy: `計算中 ${Math.round(i / atks.length * 100)}%` }); progress(); }
-                while (auto && (raidSimRankBusy > 0 || raidSimHomeInflight)) await new Promise(res => setTimeout(res, 300));   // 首頁推薦或有人按推薦在算：背景配卡讓它先算
+                if (!auto && !keepOld()) { raidPickProgressSet(workKey, { busy: `計算中 ${Math.round(i / Math.max(1,todo.length) * 100)}%` }); progress(); }
+                while(auto&&(raidSimRankBusy>0||raidSimHomeInflight||raidRecoActive()||raidUiInteracting())){
+                    if(document.hidden||!raidLogPanelShown())return;await new Promise(res=>setTimeout(res,150));
+                }   // 首頁推薦或有人按推薦在算：背景配卡讓它先算
                 // 分母＝這個部位狀態下「一整輪照推薦打的 6 組」平均，不扣掉他這輪已經用過的卡：
                 // 以前扣掉用過的卡，先打強牌的人後面分母只剩弱牌平均，完全照推薦打整輪也會到 110% 以上（跟出牌順序有關，不公平）
                 const me = raidSimPlayer(v, env0.morale, env0.season, { boss: a.boss, rl: a.raidLevel, realLoyalty: true });
@@ -8543,6 +8626,8 @@
                 if (!own) { raidSimPickStore[raidSimExpKey(a)] = { v: Math.round(best.v), o: 0, x: 0, t: Date.now(), ver: RAID_SIM_PICK_VER }; continue; }   // 沒有部位明細、比不了：記下來，不要一直重算（這一輪不列入）
                 raidSimPickStore[raidSimExpKey(a)] = { v: Math.round(best.v), o: Math.round(own.o), x: Math.round(own.x), t: Date.now(), ver: RAID_SIM_PICK_VER }; raidSimPickSave();   // 算完一刀就存，中途關掉也不會白算
                 so += own.o; sb += best.v;
+                if(a.raidStartedAt&&a.raidStartedAt===serverSessionsSummary?.[0]?.startedAt){raidPickSyncDirty={sa:a.raidStartedAt};raidPickSyncFlush();}
+                if(auto)rerender(); // 背景逐刀完成即合併更新，最多每5秒重畫一次。
             }
             if (sb > 0) raidPickProgressSet(workKey, { ratio: so / sb }); else if (!keepOld()) raidPickProgressSet(workKey, { busy: '沒有可比的刀' });
             raidSimPickSave();
@@ -18360,7 +18445,7 @@
         /* 模擬參數的識別碼：照內容算，只影響排程的欄位不算。校正更新時 k、deckK、rangeQ 都是整個換新物件（raidDeckCalApply），
            所以每個欄位都還是同一份就沿用上次算的，不用每一批都把整份參數（約 23KB）再雜湊一次。
            snap：算識別碼當下的複本，送給 Worker 的是這一份——算到一半校正更新，也不會把新參數記在舊識別碼底下 */
-        const RAID_SIM_P_SKIP = new Set(['fg', 'lowPri', 'idle', 'quickRuns', 'bg', 'who', 'recoLease']), raidSimPKeys = [], raidSimPSnap = new Map();
+        const RAID_SIM_P_SKIP = new Set(['fg', 'lowPri', 'idle', 'quickRuns', 'bg', 'who', 'recoLease', 'pickWorkers', 'pickJob']), raidSimPKeys = [], raidSimPSnap = new Map();
         function raidSimParamKey(P) {
             const ks = Object.keys(P).filter(k => !RAID_SIM_P_SKIP.has(k));
             const hit = raidSimPKeys.find(e => e.ks.length === ks.length && ks.every(k => k in e.v && Object.is(e.v[k], P[k]))); if (hit) return hit.pk;
@@ -18490,11 +18575,11 @@
             // 粗篩每次模擬很短，批次送出以減少訊息往返。精算小批量避免核心閒置。
             const CH = jobs.every(j => j.kind === 's' || j.kind === 'r') ? Math.min(12, Math.max(1, Math.ceil(jobs.length / (pool.n * 3)))) : jobs.length <= pool.n * 2 ? 1 : 2, chunks = [];
             /* 大的工作先送（打法多、次數多的先算），最後不會剩一個核心在算大份、其他核心閒著；結果照原本的位置放回去，一模一樣 */
-            const costOf = (j) => (Array.isArray(j.plans) ? j.plans.length : 1) * (j.runs || (j.kind === 'f' ? 100 : 16)), ord = jobs.map((j, i) => [i, costOf(j)]).sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(x => x[0]);
+            const costOf = (j) => P?.pickJob&&j.kind==='s'&&j.lite?(j.plans?.length||1)+8:(Array.isArray(j.plans) ? j.plans.length : 1) * (j.runs || (j.kind === 'f' ? 100 : 16)), ord = jobs.map((j, i) => [i, costOf(j)]).sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(x => x[0]);
             // 一批限制運算量，不讓 12 副多部位牌組共用同一個逾時。保留每份工作完整的種子與次數。
             for (let i = 0; i < ord.length;) {
                 const ix = [ord[i++]]; let cost = costOf(jobs[ix[0]]);
-                while (i < ord.length && ix.length < CH && cost + costOf(jobs[ord[i]]) <= 384) { cost += costOf(jobs[ord[i]]); ix.push(ord[i++]); }
+                while (i < ord.length && ix.length < CH && cost + costOf(jobs[ord[i]]) <= (bg&&P?.pickWorkers?96:384)) { cost += costOf(jobs[ord[i]]); ix.push(ord[i++]); }
                 chunks.push([ix, ix.map(k => jobs[k])]);
             }
             const out = new Array(jobs.length); let next = 0, done = 0, stopped = false;
@@ -18502,7 +18587,7 @@
                 const idleRun = () => P && P.idle && raidRecoIdleBox;   // 背景輪巡（自己按了同一個人就不算輪巡）
                 /* 可以用幾核：輪巡只用 2 核、背景只用 1 個 Worker、推薦（fg）一律全部。只送 1 小份的工作（挑組合時補精算，同時會送幾十份）輪流派給不同核心，
                    以前永遠派給第 1 個，等於單核（禁打一隻王 45 秒，其中 31 秒卡在這裡） */
-                const cap = Math.max(1, Math.min(pool.n, bg ? 1 : idleRun() ? RAID_RECO_IDLE_WORKERS : P && P.fg ? pool.n : (raidSimWorkerLimit || pool.n))), want = Math.min(cap, Math.max(1, chunks.length));
+                const cap = Math.max(1, Math.min(pool.n, bg ? (P?.pickWorkers||1) : idleRun() ? RAID_RECO_IDLE_WORKERS : P && P.fg ? pool.n : (raidSimWorkerLimit || pool.n))), want = Math.min(cap, Math.max(1, chunks.length));
                 const off = want < cap ? (pool.rr = ((pool.rr || 0) + want) % cap) : 0, idx = Array.from({ length: want }, (_, i) => (off + i) % cap); while (pool.ws.length <= Math.max(...idx)) pool.add();
                 await Promise.all(idx.map(i => pool.ws[i]).map(async (w) => {
                     while (next < chunks.length && !stopped) {

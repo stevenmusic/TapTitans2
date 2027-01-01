@@ -29,7 +29,17 @@ const pick=(rows,n,minimum=0,hp=null)=>{
  assert(capped.some(o=>o.tg.includes('ChestUpper')));
  assert(html.includes('allIn ? pickN(candidates,n,0) : raidRecoBalancedPick'));
  assert(html.includes('if (!allIn && raidCurseWaitParts(env).length)'));
- assert(html.includes('if (raidSpecialPref !== false && simPick && !split'));
+ assert(html.includes('if (!allIn && !fast && !info.quick && raidFinCurrentReady(env))'));
+ assert(html.includes("peaks.push({...o,reserve:'fin'"));
+ assert(!html.includes('raidRecoFinBgRun('));
+ // 凱旋組可以在當前盤面競爭；未來凱旋在梭哈仍排除。
+ const fin=row(['FinisherAttack','x','y'],1050);
+ const finPick=await pick(raidRecoNowOnly(now.concat([fin])),6);
+ assert(finPick.some(o=>o.cards.includes('FinisherAttack')));
+ const lowFin={...fin,avg:50};
+ const noFin=await pick(raidRecoNowOnly(now.concat([lowFin])),6);
+ assert(!noFin.some(o=>o.cards.includes('FinisherAttack')));
+ assert(!raidRecoNowOnly([ {...fin,finLater:true} ]).length);
  assert(html.includes('allIn: true, armorFirst: null'));
  assert(html.includes("raidNextOn = () => raidSpecialPref !== false"));
  console.log('PASS: current-only six, no reserve, no minimum damage floor, optional Void, MirrorForce, unique cards, remaining HP');

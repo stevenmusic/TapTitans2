@@ -39,7 +39,21 @@ function targetMismatch(r, a) {
 }
 const VER_CARDS = { 5: ['DecayingAttack'], 6: ['PlagueAttack'], 7: ['InnerTruth'], 8: ['TriangleSupport'], 9: armorMismatch, 10: ['WhipOfLightning'], 11: ['WhipOfLightning', 'PowerBubble'], 12: ['PowerBubble'], 13: ['PowerBubble'], 14: ['PowerBubble'], 16: ['DecayingAttack'], 17: ['Fuse'], 22: ['Fuse'], 23: ['TotemFairySkill'], 18: targetMismatch, 19: (_, a) => attackTargets(a).length > 1, 20: (_, a) => attackTargets(a).length > 1 && a.cards?.filter(c => c.name === 'Shadow' || c.name === 'DecayingAttack').length === 1,
   21: (r, a) => a.cards?.some(c => c.name === 'Fuse') || (a.cards?.some(c => c.name === 'FlakShot') && targetMismatch(r, a)) };
-function simFresh(r, a) {
+function mirrorBonus(log, session, round) {
+  if (!session || Number(round) < 2) return 0;
+  const rows = (log || []).filter(a => a && !a.placeholder && a.raidStartedAt === session);
+  const codes = new Map(), users = new Set();
+  for (const a of rows) if (a.player && a.playerCode) codes.set(a.player, String(a.playerCode));
+  for (const a of rows) {
+    if (Number(a.cycle) !== Number(round)-1 || !a.cards?.some(c => (typeof c==='string' ? c : c?.name || c?.id)==='MirrorForce')) continue;
+    const id = a.playerCode ? 'c:'+a.playerCode : codes.has(a.player) ? 'c:'+codes.get(a.player) : a.player ? 'n:'+a.player : '';
+    if (id) users.add(id);
+  }
+  return Math.min(35, users.size)/100;
+}
+function mirrorSensitive(a) { return Number(a?.cycle)>=2 && a.cards?.some(c=>c.name==='MirrorForce'); }
+function simFresh(r, a, mirror) {
+  if (mirrorSensitive(a) && (!Number.isFinite(r?.mirror) || (Number.isFinite(mirror) && Math.abs(r.mirror-mirror)>0.0001))) return false;
   if (!r || !(r.v >= 4)) return false;
   if (r.v >= SIM_VER) return true;
   const cards = new Set(((a && a.cards) || []).map(c => c && c.name));
@@ -112,7 +126,7 @@ function createSimExp(deps) {
     const necro = { armor: g('ArmorDamage'), body: g('BodyDamage'), head: g('HeadDamage'), chest: g('ChestDamage'), limb: g('LimbDamage'), enemy: ei ? g('RaidEnemy' + ei + 'Damage') : 0, boss: a.boss || '' };   // boss：王名（只是記著，模擬器不照王修正；王的差別在 enemy 研究）
     const rl = Number(a.raidLevel) || Number(p.player_raid_level) || 0;
     const tau = 4.002 * Math.pow(rl, 0.884) * LOY[Math.max(0, Math.min(12, Number(p.loyalty_level) || 0))] * (1 + env.morale);
-    const mirror = (Number(a.cycle) || 1) >= 2 ? 0.35 : 0;
+    const mirror = Number.isFinite(env.mirrorActual) ? env.mirrorActual : mirrorBonus(sessionAttacks,a.raidStartedAt,a.cycle);
     // 出刀前的盔甲記錄不準（遊戲記錄打在盔甲的傷害比以為剩的盔甲還多）：照遊戲記錄，盔甲至少有這麼多——
     //   不然會以為一刀之內破甲、盔甲加成中途消失而低估（快來加入 M-48：以為剩 460M、實際打在盔甲 678M，應打 527M、實際 678M）
     if (env.hpAB && Array.isArray(a.parts)) {
@@ -142,7 +156,7 @@ function createSimExp(deps) {
     const h = env.hp ? LOCS.map(l => toM((Number(env.hp[l]) || 0) / 1e6)) : null;   // 每個部位剩多少血（百萬），網頁算配卡用
     const ha = env.hpAB ? LOCS.map(l => toM((Number((env.hpAB[l] || [])[0]) || 0) / 1e6)) : null;   // 其中盔甲剩多少（百萬）：網頁算配卡時照剩的盔甲模擬（一刀之內破甲）
     const ms = miss ? LOCS.map(l => miss[l] || null) : null;   // 每個部位 [盔甲缺血比例, 肉體缺血比例]：網頁重算這一刀（配卡、範圍）時腐敗突擊用同一組
-    const replay = { exp: exp ? Math.round(exp) : null, t: tTap, by, cap, tg: tgAct, b, u, c, h, ha, ms, v: SIM_VER };   // v2：模擬器含瘟疫＋無效、電擊＋沙、整組修正（網頁看到 v2 就不再補修正）   // 配卡太花 CPU（一刀約 4,000 次模擬），伺服器只算打法；配卡在網頁展開玩家時才算
+    const replay = { exp: exp ? Math.round(exp) : null, t: tTap, by, cap, tg: tgAct, b, u, c, h, ha, ms, mirror, v: SIM_VER };   // v2：模擬器含瘟疫＋無效、電擊＋沙、整組修正（網頁看到 v2 就不再補修正）   // 配卡太花 CPU（一刀約 4,000 次模擬），伺服器只算打法；配卡在網頁展開玩家時才算
     if (!deps.withBest) return replay;
     // 配卡：他能用的牌組（這一輪之前用過的卡不能用）
     const season = seasonBonus(sessionAttacks, byCode);
@@ -184,8 +198,9 @@ function createSimExp(deps) {
         const job = queue.shift();
         try {
           const key = attackDedupKey(job.a);
-          if (simFresh(results.get(key), job.a)) continue;
-          const sessionAttacks = deps.withBest ? (await getAllAttacks()).filter(x => x.raidStartedAt === job.a.raidStartedAt) : [];
+          if (simFresh(results.get(key), job.a, job.env.mirrorActual)) continue;
+          // Only mirror decks (or optional full best-deck analysis) need previous-cycle history.
+          const sessionAttacks = deps.withBest || (mirrorSensitive(job.a) && !Number.isFinite(job.env.mirrorActual)) ? (await getAllAttacks()).filter(x => x.raidStartedAt === job.a.raidStartedAt) : [];
           const r = await compute(job.a, job.env, sessionAttacks);
           if (!r) continue;
           results.set(key, Number(job.a.ts) || 0, { ...r, ts: Number(job.a.ts) || 0 });
@@ -200,7 +215,7 @@ function createSimExp(deps) {
   function enqueue(a, env) {
     try {
       const key = attackDedupKey(a);
-      if (!env || simFresh(results.get(key), a) || queued.has(key)) return;
+      if (!env || simFresh(results.get(key), a, env.mirrorActual) || queued.has(key)) return;
       queued.add(key); queue.push({ a, env }); setImmediate(worker);
     } catch (e) {}
   }
@@ -209,8 +224,9 @@ function createSimExp(deps) {
   async function backfill(sessionStartedAt, seedRaid, bansByName, env0) {
     if (!seedRaid) return 0;
     await dbReady;
-    const atk = (await getAllAttacks()).filter(x => x.raidStartedAt === sessionStartedAt && x.bossOrdinal).sort((x, y) => x.ts - y.ts);
-    const state = {}; let n = 0;
+    const sessionLog = (await getAllAttacks()).filter(x => x.raidStartedAt === sessionStartedAt);
+    const atk = sessionLog.filter(x => x.bossOrdinal).sort((x, y) => x.ts - y.ts);
+    const state = {}; let n = 0; const mirrorByRound = new Map();
     for (const a of atk) {
       const name = seedRaid.seq[a.bossOrdinal - 1] || a.boss;
       const t = seedRaid.titans.find(x => x.n === name); if (!t) continue;
@@ -229,7 +245,10 @@ function createSimExp(deps) {
       const hp = Object.fromEntries(Object.entries(st).map(([l, v]) => [l, Math.max(0, v[0]) + Math.max(0, v[1])]));
       const hpAB = Object.fromEntries(Object.entries(st).map(([l, v]) => [l, [Math.max(0, v[0]), Math.max(0, v[1])]]));
       const hpMax = Object.fromEntries(Object.entries(t.p).map(([l, e]) => [l, [Math.max(Number(e[0]) || 0, Number(e[1]) || 0), Number(e[2]) || 0]]));   // seed：e[0] 盔甲上限、e[1] 出場盔甲、e[2] 肉體上限
-      if (!simFresh(old, a)) { enqueue(a, { ...env0, board, curse, hp, hpAB, hpMax }); n++; }   // 舊版（v2）的這一場全部用新版重算
+      const cycle = Number(a.cycle)||1;
+      if (!mirrorByRound.has(cycle)) mirrorByRound.set(cycle,mirrorBonus(sessionLog,sessionStartedAt,cycle));
+      const mirrorActual = mirrorByRound.get(cycle);
+      if (!simFresh(old, a, mirrorActual)) { enqueue(a, { ...env0, board, curse, hp, hpAB, hpMax, mirrorActual }); n++; }   // 舊版（v2）的這一場全部用新版重算
       (a.parts || []).forEach(p => { if (st[p.part]) st[p.part][p.layer === 'armor' ? 0 : 1] -= Number(p.damage) || 0; });
     }
     return n;
@@ -240,4 +259,4 @@ function createSimExp(deps) {
     status: () => ({ ready, queue: queue.length, busy, done: results.size, ver: SIM_VER, commit: String(process.env.RENDER_GIT_COMMIT || '').slice(0, 7) }),   // ver／commit：從外面確認 Render 有沒有部署到新版
   };
 }
-module.exports = { createSimExp, missOf, attackTargets, simFresh };
+module.exports = { createSimExp, missOf, attackTargets, simFresh, mirrorBonus };

@@ -7367,7 +7367,7 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_HTML_VER = '166';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
+        const RAID_RECO_HTML_VER = '167';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
         const RAID_RECO_VER = 193;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
@@ -8173,8 +8173,8 @@
         }
         // 配卡算過的每一刀記在這台裝置上，之後打開網頁不重算（模擬器規則改了也保留，不再換名稱清掉）
         const RAID_SIM_PICK_KEY = 'tt2_sim_pick';
-        const RAID_SIM_PICK_VER = 23;   // 個人校正全移除，舊分子分母一律重算
-        const RAID_WEB_EXP_VER = 'c31';   // 存的是原始應打（不含牌組滾動校正）   // 網頁重算的應打存到伺服器的版本（模擬校正 calibration 改版就要跟著改）   // 11：詛咒甲只給撼地破甲、毀了雨的牌組打
+        const RAID_SIM_PICK_VER = 24;   // 個人校正全移除，舊分子分母一律重算
+        const RAID_WEB_EXP_VER = 'c32';   // 存的是原始應打（不含牌組滾動校正）   // 網頁重算的應打存到伺服器的版本（模擬校正 calibration 改版就要跟著改）   // 11：詛咒甲只給撼地破甲、毀了雨的牌組打
           // 10：剛開打時賽季加成沿用上一場（之前變成沒加成，分母偏低）
           // 9：6 組一定要有一組帶鏡子力
           // 8：分母照目標部位剩下的血封頂、挑組時算部位份額
@@ -8339,10 +8339,10 @@
             const plans = []; const addPlan = (tg, label) => { if (tg.length && !plans.some(p => p.tg.join() === tg.join())) plans.push({ tg, label }); };
             open.forEach(k => addPlan([k], '')); addPlan(open.filter(k => k === 'Head' || k === 'ChestUpper'), ''); addPlan(open.filter(k => k !== 'Head' && k !== 'ChestUpper'), ''); addPlan(open, '');
             const hpSim = a.simHA && a.simH ? raidHpSimOf(LOCS, (k) => (Number(a.simHA[LOCS.indexOf(k)]) || 0) * 1e6, (k) => Math.max(0, (Number(a.simH[LOCS.indexOf(k)]) || 0) - (Number(a.simHA[LOCS.indexOf(k)]) || 0)) * 1e6, LOCS.filter(k => board[k].layer === 'banned')) : null;   // 出刀前剩的盔甲／肉體（伺服器 v4 起）
-            const env = { ...(await raidSimEnvForAttack(env0, a)), board, open, plans, curse: a.simC ? { type: a.simC[0], per: a.simC[1] } : null, mirror: a.cycle >= 2 ? 0.35 : 0, hpSim, decayHistory: raidDecayHistory(a.simH, a.simHA), miss: raidMissOfAttack(a.simMs) };
+            const env = { ...(await raidSimEnvForAttack(env0, a)), board, open, plans, curse: a.simC ? { type: a.simC[0], per: a.simC[1] } : null, mirror: raidMirrorAttackBonus(a), hpSim, decayHistory: raidDecayHistory(a.simH, a.simHA), miss: raidMissOfAttack(a.simMs) };
             const { hitParts, playable } = raidSimPartFns(scene);
             const n = Math.max(1, Math.min(RAID_ATTACKS_PER_CYCLE, (Number(a.attacksRemaining) || 0) + 1));
-            const pkey = [r.identity, a.simB, JSON.stringify(a.simC), a.cycle >= 2, a.boss, a.raidLevel, JSON.stringify(hpSim || {})].join('|');
+            const pkey = [r.identity, a.simB, JSON.stringify(a.simC), env.mirror, a.boss, a.raidLevel, JSON.stringify(hpSim || {})].join('|');
             let pool = raidRecoAtPools.get(pkey);
             if (!pool) {
                 const seen = new Set(), all = [];
@@ -8465,9 +8465,9 @@
                     // 部位剩下的血（出刀前 simH，百萬）
                     const hpNow = a.simH ? Object.fromEntries(LOCS.map((l, k) => [l, (Number(a.simH[k]) || 0) * 1e6])) : null, hpANow = a.simHA ? Object.fromEntries(LOCS.map((l, k) => [l, Math.max((Number(a.simHA[k]) || 0) * 1e6, armLog[l] || 0)])) : null;
                     // armorFirst：跟推薦同一套「先打甲、留 6 肉體」，照推薦打的人才不會被扣分（當時還有幾人沒用瘋狂無效：看那一輪在這刀之後打了幾刀）
-                    const env = { ...(await raidSimEnvForAttack(env0, a)), hp: hpNow, hpA: hpANow, armorFirst: hpNow ? { voidLeft: raidVoidUsedAfter(a), voidDmg: 6e8, avgDmg: raidMedAtkOf(a.raidStartedAt) } : null, board, open, plans, curse: a.simC ? { type: a.simC[0], per: a.simC[1] } : null, mirror: a.cycle >= 2 ? 0.35 : 0, hpSim, decayHistory: raidDecayHistory(a.simH, a.simHA), miss: raidMissOfAttack(a.simMs) };
+                    const env = { ...(await raidSimEnvForAttack(env0, a)), hp: hpNow, hpA: hpANow, armorFirst: hpNow ? { voidLeft: raidVoidUsedAfter(a), voidDmg: 6e8, avgDmg: raidMedAtkOf(a.raidStartedAt) } : null, board, open, plans, curse: a.simC ? { type: a.simC[0], per: a.simC[1] } : null, mirror: raidMirrorAttackBonus(a), hpSim, decayHistory: raidDecayHistory(a.simH, a.simHA), miss: raidMissOfAttack(a.simMs) };
                     // 同一人、同一個部位狀態：他所有牌組的傷害表只算一次，連續幾刀共用
-                    const pkey = [raidSimParamKey(P), Object.entries(raidBodyKeep(env)).join(';') + (raidLimbGuardOn(env) ? 'lg' : ''), identity, a.raidStartedAt, simB, JSON.stringify(a.simC), a.cycle >= 2, a.boss, a.raidLevel, JSON.stringify(hpSim || {})].join('|');
+                    const pkey = [raidSimParamKey(P), Object.entries(raidBodyKeep(env)).join(';') + (raidLimbGuardOn(env) ? 'lg' : ''), identity, a.raidStartedAt, simB, JSON.stringify(a.simC), env.mirror, a.boss, a.raidLevel, JSON.stringify(hpSim || {})].join('|');
                     let pool = raidPickPools.get(pkey);
                     const { hitParts } = raidSimPartFns(scene);
                     const plansOf = (cards) => { const hp = hitParts(cards); return hp.length ? raidArmorFirstPlans(env, cards, raidSimPlansFor(cards, board, plans.map(x => ({ tg: x.tg.filter(k => hp.includes(k)), label: '' })).filter((x, i, arr) => x.tg.length && arr.findIndex(q => q.tg.join() === x.tg.join()) === i))) : []; };
@@ -8556,7 +8556,7 @@
             return !!sx && !(sx.v >= 23) && a.cards?.some(c => c.name === 'TotemFairySkill');
         }
         function raidReplayStale(a, sx) {
-            if (raidTotemReplayStale(a, sx)) return true;
+            if (raidMirrorReplayStale(a, sx) || raidTotemReplayStale(a, sx)) return true;
             if (raidTargetMismatch(a, sx)) return true;
             if (raidFuseStale(a, sx)) return true;
             if (!sx || sx.v >= 20 || !a.parts?.length || raidAttackTargets(a, sx).length < 2) return false;
@@ -8584,8 +8584,13 @@
                 if (raidLogPanelShown() && !document.hidden) raidLogScheduleRender();
             }, 5000);
         }
+        const raidCsMirrorStamp = new Map();
         function raidCsExp(a, sx, restorePast = false) {
             const k = raidSimExpKey(a);
+            const isMirror = a.cards?.some(c=>c.name==='MirrorForce'), mirror = raidMirrorAttackBonus(a);
+            if (isMirror && raidCsMirrorStamp.get(k) !== mirror) {
+                raidCsMirrorStamp.set(k,mirror); raidCsExpMem.delete(k); raidCsExpBy.delete(k); raidCsExpPending.delete(k); raidCsExpRetry.delete(k);
+            }
             const cached = raidCsExpMem.get(k);
             if (cached > 0) return cached;
             if (raidCsExpPending.has(k)) return null;
@@ -8608,7 +8613,7 @@
                     // 出刀前每個部位剩的血（伺服器有 ha 時）：照樣扣剩血，但盔甲至少是遊戲記錄打在盔甲上的傷害（伺服器記的盔甲可能不準）
                     const armLog = {}; (a.parts || []).forEach(pp => { if (pp && pp.layer === 'armor') armLog[pp.part] = (armLog[pp.part] || 0) + (Number(pp.damage) || 0); });
                     const hpSimCs = sx.ha && sx.h ? raidHpSimOf(LOCS, (k) => Math.max((Number(sx.ha[LOCS.indexOf(k)]) || 0) * 1e6, armLog[k] || 0), (k) => Math.max(0, (Number(sx.h[LOCS.indexOf(k)]) || 0) - (Number(sx.ha[LOCS.indexOf(k)]) || 0)) * 1e6, LOCS.filter(k => board[k].layer === 'banned')) : null;
-                    const env = { ...(await raidSimEnvForAttack(env0, a)), board, curse: sx.c ? { type: sx.c[0], per: sx.c[1] } : null, mirror: a.cycle >= 2 ? 0.35 : 0, hpSim: hpSimCs, decayHistory: raidDecayHistory(sx.h, sx.ha), miss: raidMissOfAttack(sx.ms) };   // 這一刀那一場自己的加成（顯示下一場時 env0 是下一場的）
+                    const env = { ...(await raidSimEnvForAttack(env0, a)), board, curse: sx.c ? { type: sx.c[0], per: sx.c[1] } : null, mirror: raidMirrorAttackBonus(a), hpSim: hpSimCs, decayHistory: raidDecayHistory(sx.h, sx.ha), miss: raidMissOfAttack(sx.ms) };   // 這一刀那一場自己的加成（顯示下一場時 env0 是下一場的）
                     const me = raidSimPlayer(v, a.raidStartedAt === latest ? env0.morale : RAID_PREVIEW_MORALE, {}, { boss: a.boss, rl: a.raidLevel, realLoyalty: true });
                     a.cards.forEach(c => { me.lv[c.name] = Number(c.level) || me.lv[c.name] || 1; });   // 這刀實際的等級（已含水晶、賽季加成、放大的等級加成）
                     me.fromAttack = true;   // 攻擊紀錄的等級已含放大加成，模擬時不要再加一次
@@ -8706,9 +8711,9 @@
                     const needsUpdate = sx && (sx !== saved || raidReplayStale(a, sx) || (sx.v < 15 && latest && sessionBuffFor(latest) === 'afflictionDuration')
                         || (sx.v < 22 && a.cards?.some(c => c.name === 'Fuse'))
                         || (sx.v < 16 && a.cards?.some(c => c.name === 'DecayingAttack')));
-                    const restorePast = (sx !== saved || raidTotemReplayStale(a, sx)) && !!serverSessionsSummary?.some(s => s.startedAt === a.raidStartedAt && s.buffType);
+                    const restorePast = (sx !== saved || raidTotemReplayStale(a, sx) || raidMirrorReplayStale(a,sx)) && !!serverSessionsSummary?.some(s => s.startedAt === a.raidStartedAt && s.buffType);
                     if ((armMis || needsUpdate) && sx.b && raidAttackTargets(a, sx).length && latest && (a.raidStartedAt === latest.startedAt || restorePast)) { const w = raidCsExp(a, sx, restorePast); a.simExp = w ? raidExpAdjusted(a, w) : null; }
-                    else if (raidTargetMismatch(a, sx) || raidTotemReplayStale(a, sx)) { a.simExp = null; }
+                    else if (raidTargetMismatch(a, sx) || raidTotemReplayStale(a, sx) || raidMirrorReplayStale(a,sx)) { a.simExp = null; }
                     else if (sx && sx.v >= 3 && sx.by && sx.exp) {   // 伺服器新版（v3）：模擬器跟網頁同一版，帶每張卡的傷害——直接套網頁最新的校正，跟推薦同一套算法，不用再背景重算
                         const k = raidSimExpKey(a); raidCsExpBy.set(k, { t: sx.t || 0, b: sx.by });
                         a.simExp = raidExpAdjusted(a, sx.exp);
@@ -13073,6 +13078,40 @@
             return !!(latest && r && (r.notYet || (r.attacks && r.attacks[0] && r.attacks[0].raidStartedAt === latest)) && raidState && raidState.parts);
         }
         // identityAttacks：排行榜裡這個玩家（同一人改過名字也算同一人）這場的攻擊，用來找出他所有的名字與玩家代碼
+        // 鏡子力：上一輪每位實際使用成員 +1%，上限 35%。依場次隔離，玩家代碼去重，排除漏刀占位資料。
+        const raidMirrorUsageMemo = new WeakMap();
+        function raidMirrorUsageByCycle(log, session) {
+            if (!Array.isArray(log) || !session) return new Map();
+            const old = raidMirrorUsageMemo.get(log);
+            if (old && old.session === session && old.len === log.length && old.last === log[log.length-1]) return old.counts;
+            const rows = log.filter(a => a && !a.placeholder && a.raidStartedAt === session), codes = new Map(), sets = new Map();
+            for (const a of rows) if (a.player && a.playerCode) codes.set(a.player, String(a.playerCode));
+            for (const a of rows) {
+                if (!a.cards?.some(c => (typeof c === 'string' ? c : c?.name || c?.id) === 'MirrorForce')) continue;
+                const c = Number(a.cycle), id = a.playerCode ? 'c:'+a.playerCode : codes.has(a.player) ? 'c:'+codes.get(a.player) : a.player ? 'n:'+a.player : '';
+                if (!Number.isInteger(c) || c < 1 || !id) continue;
+                if (!sets.has(c)) sets.set(c, new Set()); sets.get(c).add(id);
+            }
+            const counts = new Map([...sets].map(([c, ids]) => [c, ids.size]));
+            raidMirrorUsageMemo.set(log, { session, len:log.length, last:log[log.length-1], counts });
+            return counts;
+        }
+        function raidMirrorBonus(log, session, round) {
+            return Number(round) >= 2 ? Math.min(35, raidMirrorUsageByCycle(log, session).get(Number(round)-1) || 0) / 100 : 0;
+        }
+        function raidMirrorLiveBonus(next = false, round = 0) {
+            if (raidPreview) return 0;
+            const session = serverSessionsSummary?.[0]?.startedAt, log = serverAttackLogCache || [];
+            const cyc = round || log.reduce((m,a) => a?.raidStartedAt === session && !a.placeholder ? Math.max(m,Number(a.cycle)||0) : m, raidLiveRoundNow(session)||1);
+            return raidMirrorBonus(log,session,cyc+(next?1:0));
+        }
+        function raidMirrorAttackBonus(a) {
+            const sa = a?.raidStartedAt, log = sa === serverSessionsSummary?.[0]?.startedAt ? serverAttackLogCache : sessionAttacksCache.get(sa);
+            return raidMirrorBonus(log,sa,a?.cycle);
+        }
+        function raidMirrorReplayStale(a,sx) {
+            return !!sx && a.cards?.some(c=>c.name==='MirrorForce') && Math.abs((Number.isFinite(sx.mirror) ? sx.mirror : Number(a.cycle)>=2 ? 0.35 : 0) - raidMirrorAttackBonus(a)) > 0.0001;
+        }
         function raidPlayerCycleInfo(playerName, identityAttacks) {
             const log = Array.isArray(serverAttackLogCache) ? serverAttackLogCache : [];
             const cycles = log.map(a => a.cycle).filter(c => typeof c === 'number');
@@ -13619,13 +13658,13 @@
         // 同一個人、同樣的盤面（各部位層別）、同樣用過的卡和等級：晨星組、全部組合算過就直接用（盤面小變化、別人出刀不重算）
         const raidSimMemo = new Map();
         function raidSimMemoKey(tag, r, info) { const P = (raidState && raidState.parts) || {}; const v = raidAccountInfo(r.player), me = v ? raidSimPlayerNow(v, { morale: 0, season: raidSimSeasonBonus() }) : null; const lv = me ? JSON.stringify([Object.entries(me.lv||{}).sort(),me.tau,me.baseTau,me.necro]) : '';
-            return [tag, raidRecoModeKey(), raidRecoBuffLast, info.cycle, info.previewMirror, r.player, raidBossId(), JSON.stringify(Object.entries(P).sort().map(([k,p]) => [k,p.armor,p.body,p.armorMax,p.bodyMax,!!p.cursed])), (raidBannedParts || []).slice().sort().join(), Object.keys(P).sort().map(k => k + ((Number(P[k].armor) || 0) > 0 ? 'A' : (Number(P[k].body) || 0) > 0 ? 'B' : 'S')).join(''), [...(info.used || [])].sort().join(), lv, raidCalSig()].join('|'); }   /* 校正每小時更新：晨星、凱旋、全部組合的暫存也要跟著換，不然推薦跟攻擊紀錄的應打不一致 */
+            return [tag, raidRecoModeKey(), raidRecoBuffLast, info.cycle, info.previewMirror ?? raidMirrorLiveBonus(), r.player, raidBossId(), JSON.stringify(Object.entries(P).sort().map(([k,p]) => [k,p.armor,p.body,p.armorMax,p.bodyMax,!!p.cursed])), (raidBannedParts || []).slice().sort().join(), Object.keys(P).sort().map(k => k + ((Number(P[k].armor) || 0) > 0 ? 'A' : (Number(P[k].body) || 0) > 0 ? 'B' : 'S')).join(''), [...(info.used || [])].sort().join(), lv, raidCalSig()].join('|'); }   /* 校正每小時更新：晨星、凱旋、全部組合的暫存也要跟著換，不然推薦跟攻擊紀錄的應打不一致 */
         async function raidSimMemoGet(tag, r, info, fn) { const k = raidSimMemoKey(tag, r, info); if (raidSimMemo.has(k)) return raidSimMemo.get(k); const p = fn().catch(() => null); raidSimMemo.set(k, p); if (raidSimMemo.size > 300) raidSimMemo.delete(raidSimMemo.keys().next().value); const v = await p; if (v == null) raidSimMemo.delete(k); return v; }
         async function raidSimMorningBest(r, info, data, progress) { return raidSimMemoGet('ms', r, info, () => raidSimMorningBest0(r, info, data, progress)); }
         const raidSpecialCacheKey = 'tt2_special_candidates_v3';
         const raidSpecialPending = new Map();
         function raidSpecialSig(card, r, env, me) {
-            return JSON.stringify([card==='BarbedMorningstar'?'BarbedMorningstar-v3':card,r.identity || r.player, Object.entries(me.lv).sort(), Object.entries(env.board).sort().map(([k,b])=>card==='BarbedMorningstar'?[k,b.layer,!!b.cursed,b.under]:[k,b.layer,!!b.cursed]),env.buff,env.curse,env.strategy,raidCalSig()]);
+            return JSON.stringify([card==='BarbedMorningstar'?'BarbedMorningstar-v3':card,r.identity || r.player, Object.entries(me.lv).sort(), Object.entries(env.board).sort().map(([k,b])=>card==='BarbedMorningstar'?[k,b.layer,!!b.cursed,b.under]:[k,b.layer,!!b.cursed]),env.buff,env.curse,env.strategy,env.mirror,raidCalSig()]);
         }
         // 保留有出刀紀錄的搭配。未使用過的組合只展開等級前 16 張，避免把歷史隊友全部兩兩重組。
         function raidSpecialPairs(items, own, uses) {
@@ -13900,7 +13939,7 @@
         /* 這場的加成類型（加成數值＋延長秒數）：換場次時加成不同，上一場加成算的推薦不能先拿出來顯示（Steven：換場後第一次按推薦，先跳出上一場加成的牌組）；加成一樣才沿用 */
         let raidRecoBuffLast = null;
         async function raidRecoBuffReady() { if (raidRecoBuffLast == null) { try { await raidSimEnv(); } catch (e) {} } return raidRecoBuffLast; }
-        function raidRecoSameTurn(sigA, sigB) { const a = String(sigA || '').split('|'), b = String(sigB || '').split('|'); return a.length >= 10 && [0, 1, 2, 3, 4, 5, 6, 8, 9].every(i => a[i] === b[i]); }   // raidRecoStateSig：王、第幾輪、剩幾刀、用過的卡、加成類型
+        function raidRecoSameTurn(sigA, sigB) { const a = String(sigA || '').split('|'), b = String(sigB || '').split('|'); return a.length >= 11 && [0, 1, 2, 3, 4, 5, 6, 8, 9, 10].every(i => a[i] === b[i]); }   // raidRecoStateSig：王、第幾輪、剩幾刀、用過的卡、加成類型
         function raidRecoStaleHtml(name, pct) {
             let h = raidLogRecoStale.get(name); if (!h) return null;
             { const r = (raidLogLastRanked || []).find(x => x && x.player === name), m = h.match(/^<!--([^>]*)-->/); if (r && !(m && raidRecoSameTurn(m[1], raidRecoStateSig(r)))) return null; }
@@ -14043,7 +14082,7 @@
                 raidLogRenderPlayerReco(r);
             });
         }
-        function raidRecoStateSig(r) { const ci = raidPlayerCycleInfo(r.player, r.attacks); return ['s2', raidNextOn() ? raidSplitBand(raidState, raidBannedParts, ci.remaining) : 'off', raidNextRaidPending() ? 'next' : '', raidBossId(), ci.cycle, ci.remaining, [...(ci.used || [])].sort().join('+'), raidRecoFinPref.has(r.player) ? (raidRecoFinPref.get(r.player) ? 'F1' : 'F0') : 'Fa', raidRecoBuffLast || '?', raidClanCardSignature(r)].join('|'); }
+        function raidRecoStateSig(r) { const ci = raidPlayerCycleInfo(r.player, r.attacks); return ['s2', raidNextOn() ? raidSplitBand(raidState, raidBannedParts, ci.remaining) : 'off', raidNextRaidPending() ? 'next' : '', raidBossId(), ci.cycle, ci.remaining, [...(ci.used || [])].sort().join('+'), raidRecoFinPref.has(r.player) ? (raidRecoFinPref.get(r.player) ? 'F1' : 'F0') : 'Fa', raidRecoBuffLast || '?', raidClanCardSignature(r), 'm'+raidMirrorLiveBonus(ci.remaining <= 0, ci.cycle || 0)].join('|'); }
         function raidClanCardSignature(r) {
             const p = raidAccountInfo(r.player)?.raw;
             return p ? JSON.stringify([(p.cards || []).map(c => [c.skill_name, c.level]).sort(), (p.boosted_cards || []).map(c => [c.skill_name, c.boost_level]).sort()]) : '?';
@@ -14165,9 +14204,10 @@
             const info0 = raidPlayerCycleInfo(r.player, r.attacks);
             const predicted = raidNextRaidPending();   // 上面顯示的是預估的下一場：每個人都照下一場第一輪算（卡片全部能用、6 刀）
             const nextRound = predicted || info0.remaining <= 0;
-            const info = nextRound ? { ...info0, previewMirror: predicted ? 0 : 0.35, used: new Set(), remaining: RAID_ATTACKS_PER_CYCLE } : raidSpecialPref === false ? { ...info0, remaining: Math.min(info0.remaining, RAID_ATTACKS_PER_CYCLE) } : info0;
+            const info = nextRound ? { ...info0, previewMirror: predicted ? 0 : raidMirrorLiveBonus(true, info0.cycle || 0), used: new Set(), remaining: RAID_ATTACKS_PER_CYCLE } : raidSpecialPref === false ? { ...info0, remaining: Math.min(info0.remaining, RAID_ATTACKS_PER_CYCLE) } : info0;
+            const nextMirrorText = nextRound && !predicted ? '（鏡子力 +' + Math.round(info.previewMirror * 100) + '%）' : '';
             const head = predicted ? `<div style="font-size:12px; font-weight:700; color:#8a7a6a; margin:2px 0 4px;">下一場 M-${raidPreview.level} 第一隻 ${escapeHtml(raidState.bossName || '')} 的推薦牌組（開打前預估）</div>`
-                : nextRound ? '<div style="font-size:12px; font-weight:700; color:#8a7a6a; margin:2px 0 4px;">下輪試算，沿用目前王、部位與血量。</div>' : '';   // 按「推薦」打開的，平常上面不寫字
+                : nextRound ? '<div style="font-size:12px; font-weight:700; color:#8a7a6a; margin:2px 0 4px;">下輪試算，沿用目前王、部位與血量。' + nextMirrorText + '</div>' : '';   // 按「推薦」打開的，平常上面不寫字
             const deckGrid = (rows) => { byPartBadgeBanned = raidBannedParts || []; try { return deckGridInner(rows); } finally { byPartBadgeBanned = null; } };
             const deckGridInner = (rows) => `<div class="rl-reco-grid">
                 ${rows.map((x, i) => {
@@ -15539,7 +15579,7 @@
                 : !r ? '' : r.none ? '<div style="text-align:center; font-size:13px; color:#5a4a3a;">這一場還沒算好（後台算好就會出現）</div>' : r.busy ? '<div style="text-align:center; font-size:13px; color:#5a4a3a;">計算中…</div>'
                 : r.err ? `<div style="text-align:center; font-size:13px; line-height:1.6; color:#c0392b; white-space:pre-line;">${escapeHtml(r.err)}</div>`
                 : `<div style="padding:8px 10px; background:#eef6ee; border-radius:10px;">
-                    <div style="text-align:center; font-size:12px; color:#4a3728;">${escapeHtml(r.boss)}・打 ${escapeHtml(deckTargetLabel(r.tg, deckTargetAll(r.tg, env.board)))}${r.tg.length > 2 ? '（' + r.tg.map(k => escapeHtml(raidPartLabel(k))).join('、') + '）' : ''}${r.mirror ? '・鏡子力 +35%' : ''}</div>
+                    <div style="text-align:center; font-size:12px; color:#4a3728;">${escapeHtml(r.boss)}・打 ${escapeHtml(deckTargetLabel(r.tg, deckTargetAll(r.tg, env.board)))}${r.tg.length > 2 ? '（' + r.tg.map(k => escapeHtml(raidPartLabel(k))).join('、') + '）' : ''}${r.cards?.includes('MirrorForce') ? '・鏡子力 +' + Math.round((r.mirror || 0)*100) + '%' : ''}</div>
                     <div style="text-align:center; font-size:22px; font-weight:900; color:#2e7d32;">應打 ${formatNumAlwaysM(r.avg)}</div>
                     <div style="text-align:center; font-size:12px; color:#5a4a3a;">八成的刀落在 ${formatNumAlwaysM(r.lo)}～${formatNumAlwaysM(r.hi)}${r.info.cap ? '｜打到部位沒血為止' : ''}</div>
                     <div style="text-align:center; font-size:12px; color:#5a4a3a;">用這場實際等級模擬</div>
@@ -17048,6 +17088,7 @@
                 if (sx.cap>0 && Math.max(a.totalDamage,sx.exp||0)>=.97*sx.cap) return null;
                 if (a.tapDamage!=null && a.tapDamage<.25*sx.t) return null;
                 if (sx.v<22 && a.cards.some(c=>c.name==='Fuse')) return null;
+                if (raidMirrorReplayStale(a,sx)) return null;   // 不用舊的 35% 結果反向校正卡片
                 if (sx.v<23 && a.cards.some(c=>c.name==='TotemFairySkill')) {
                     // 只有本版網頁已完成重播才採用，不能拿舊伺服器的圖騰結果校正新版。
                     const local=typeof raidCsExpMem!=='undefined' && raidCsExpMem.get(k)>0 && raidCsExpBy.get(k);
@@ -17776,10 +17817,8 @@
             addPlan(open, '輪流打');
             addPlan(open.filter(k => board[k].layer === 'armor' && board[k].cursed), '詛咒甲輪流打');
             if (open.length >= 6) addPlan(open.filter(k => board[k].layer === 'armor'), '只打盔甲');
-            // 鏡子力的 +35% 只有第 2 輪起才有：照這場目前進行到第幾輪
-            const latest = serverSessionsSummary && serverSessionsSummary[0] && serverSessionsSummary[0].startedAt;
-            const cyc = Math.max(raidLiveRoundNow(latest) || 0, ...(Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []).filter(a => !latest || a.raidStartedAt === latest).map(a => Number(a.cycle) || 0));
-            const mirror = cyc >= 2 && !raidPreview ? 0.35 : 0;   // 下一場（預告／預估）是第 1 輪：沒有鏡子力
+            // 只用上一輪實際卡片紀錄；下一場第一輪沒有加成。
+            const mirror = raidMirrorLiveBonus();
             // 每個部位現在剩多少血（盔甲＋肉體）：一刀的應打不能超過目標部位剩下的血，推薦好幾組時也照這個分配
             const hp = {}; RAID_PARTS.forEach(({ key }) => { const pt = raidState.parts[key] || {}; hp[key] = Math.max(0, Number(pt.armor) || 0) + Math.max(0, Number(pt.body) || 0); });
             const hpA = {}; RAID_PARTS.forEach(({ key }) => { const pt = raidState.parts[key] || {}; hpA[key] = Math.max(0, Number(pt.armor) || 0); });   // 盔甲剩多少
@@ -18989,7 +19028,7 @@
         }
 
         // 單刀「應打」的範圍（P25～P75）：伺服器只存平均，展開的玩家才在 Worker 補算（跟推薦一樣跑 200 次），存成相對平均的比例
-        const RAID_ATK_RANGE_KEY = 'tt2_atk_range_v3';   // v2：範圍改成攻擊紀錄實測的八成
+        const RAID_ATK_RANGE_KEY = 'tt2_atk_range_v4';   // v2：範圍改成攻擊紀錄實測的八成
         let raidAtkRange = {};
         try { raidAtkRange = JSON.parse(localStorage.getItem(RAID_ATK_RANGE_KEY) || '{}') || {}; } catch (e) {}
         let raidAtkRangeBusy = false;
@@ -19017,7 +19056,7 @@
                     const me = raidSimPlayer(v, env0.morale, env0.season, { boss: a.boss, rl: a.raidLevel, realLoyalty: true });
                     a.cards.forEach(c => { me.lv[c.name] = Number(c.level) || me.lv[c.name] || 1; }); me.fromAttack = true;
                     const board = {}; LOCS.forEach((l, i) => { const ch = a.simB[i]; board[l] = ch === 'X' || ch === 'x' ? { layer: 'banned', cursed: ch === 'x', under: raidBannedUnder(a.simU, i) } : ch === 'A' || ch === 'a' ? { layer: 'armor', cursed: ch === 'a' } : ch === 'B' ? { layer: 'body' } : { layer: 'skeleton' }; });
-                    const env = { ...(await raidSimEnvForAttack(env0, a)), board, hpSim: raidDecayHistory(a.simH, a.simHA), curse: a.simC ? { type: a.simC[0], per: a.simC[1] } : null, mirror: a.cycle >= 2 ? 0.35 : 0, decayHistory: raidDecayHistory(a.simH, a.simHA), miss: raidMissOfAttack(a.simMs) };
+                    const env = { ...(await raidSimEnvForAttack(env0, a)), board, hpSim: raidDecayHistory(a.simH, a.simHA), curse: a.simC ? { type: a.simC[0], per: a.simC[1] } : null, mirror: raidMirrorAttackBonus(a), decayHistory: raidDecayHistory(a.simH, a.simHA), miss: raidMissOfAttack(a.simMs) };
                     const cards = a.cards.map(c => c.name);
                     jobs.push({ kind: 'f', base: raidSimBase(env, me, cards), o: { cards, tg: a.simTg } }); keys.push(k);
                 }
@@ -20345,7 +20384,7 @@
             // 每輪目標：第 2 輪起鏡子力 +35%，照這場第 1 輪鏡子力佔傷害的比例加權（同即時的打王進度）
             let mD = 0, r1D = 0;
             attacks.forEach(a => { if (a.cycle === 1) { r1D += Number(a.totalDamage) || 0; mD += Number((a.cardDamage || {}).MirrorForce) || 0; } });
-            const pastW = (c) => c === 1 ? 1 : 1 + 0.35 * (r1D > 0 ? mD / r1D : 0.125);
+            const pastW = (c) => 1 + raidMirrorBonus(attacks,s.startedAt,c) * (r1D > 0 ? mD / r1D : 0.125);
             const pastTarget = (c) => { let tw = 0; for (let i = 1; i <= n; i++) tw += pastW(i); return total * pastW(c) / tw; };
             const td = 'padding:6px 3px; border-top:1px solid #eadfcb; text-align:right; white-space:nowrap;';
             const th = 'padding:4px 3px; text-align:right;';
@@ -20524,7 +20563,8 @@
                 r1Dmg += Number(a.totalDamage) || 0; mirrorDmg += Number((a.cardDamage || {}).MirrorForce) || 0;
             });
             const mirrorShare = r1Dmg > 0 && (serverAttackLogCache || []).filter(a => a.cycle === 1).length >= 30 ? mirrorDmg / r1Dmg : 0.125;
-            const roundW = (c) => c === 1 ? 1 : 1 + 0.35 * mirrorShare;
+            const mirrorRound = raidLiveRoundNow(rsa) || lastCycle || 1;
+            const roundW = (c) => 1 + raidMirrorBonus(serverAttackLogCache,rsa,Math.min(c,mirrorRound+1)) * mirrorShare;
             const targetOf = (c, k) => { let tw = 0; for (let i = 1; i <= k; i++) tw += roundW(i); return sumFull * roundW(c) / tw; };
             // 自動選幾輪打完：只看「已經打完的輪」的加總（進行中的那一輪剛開打一定是負的，不能拿來判斷）
             const raidOver = !!(raidLiveInfo && raidLiveInfo.ended);

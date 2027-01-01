@@ -3997,7 +3997,7 @@
                 const row = header.querySelector('.nav-title-row');
                 if (!row) return;
                 row.classList.add('app-nav-row');
-                row.innerHTML = `
+                const navMarkup = `
                     <div class="app-nav-scroll">
                         ${APP_NAV_ITEMS.map(it => {
                             const active = !!it.view && currentView === it.view;
@@ -4008,8 +4008,14 @@
                     <button class="app-nav-more" onclick="toggleAppNavMenu(event)" aria-label="更多">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
                     </button>`;
-                const activeBtn = row.querySelector('.app-nav-item.active');
-                if (activeBtn && header.offsetParent !== null) activeBtn.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+                if (row._navMarkup === navMarkup && row.firstElementChild) return;
+                row._navMarkup = navMarkup; row.innerHTML = navMarkup;
+                const activeBtn = row.querySelector('.app-nav-item.active'), sc = row.querySelector('.app-nav-scroll');
+                if (activeBtn && sc && header.offsetParent !== null) {
+                    const a = activeBtn.getBoundingClientRect(), b = sc.getBoundingClientRect();
+                    if (a.left < b.left) sc.scrollLeft += a.left - b.left;
+                    else if (a.right > b.right) sc.scrollLeft += a.right - b.right;
+                }
             });
             document.querySelectorAll('[data-nav-label]').forEach(el => {
                 el.textContent = APP_NAV_EXTRA_LABELS[el.dataset.navLabel][currentLang === 'en' ? 1 : 0];
@@ -4638,9 +4644,12 @@
             }
         }
 
+        const RAID_VIEW_SESSION_KEY = 'tt2_view:' + location.pathname;
+        const RAID_RESTORE_VIEWS = new Set(['raidStatus','deckSim','raidCrystal','analysis','players','abyssList','skillPlan']);
         function showView(view) {
             if (view === 'home') view = 'raidStatus'; // 首頁改成直接顯示突襲狀態（功能列在最上方）
             currentView = view;
+            if (RAID_RESTORE_VIEWS.has(view)) { try { sessionStorage.setItem(RAID_VIEW_SESSION_KEY, view); } catch (e) {} }
             closeAppNavMenu();
             const reportModal = document.getElementById('raid-report-modal');
             if (reportModal) reportModal.remove(); // 切換頁面時順便關掉戰報彈窗，不要蓋在別的頁面上
@@ -4676,7 +4685,6 @@
             renderAppNav();
             syncHeaderHeight();
             syncBodyBackground();
-            setTimeout(() => window.scrollTo(0, 0), 60);
         }
 
         /* ── DOMContentLoaded ── */
@@ -4711,10 +4719,10 @@
             // 不用先進首頁再手動點——LINE 選單卡片的連結會用到這個
             const HASH_VIEW_MAP = { deck: 'deck', analysis: 'analysis', raid: 'raidStatus', raidStatus: 'raidStatus', players: 'players', abyss: 'abyssList', crystal: 'raidCrystal' };
             const targetView = HASH_VIEW_MAP[window.location.hash.replace('#', '')];
-            showView(targetView || 'raidStatus');
-
-            setTimeout(() => window.scrollTo(0, 0), 60);
-            setTimeout(() => window.scrollTo(0, 0), 300);
+            let previousView = null;
+            try { previousView = sessionStorage.getItem(RAID_VIEW_SESSION_KEY); } catch (e) {}
+            showView(targetView || (RAID_RESTORE_VIEWS.has(previousView) ? previousView : 'raidStatus'));
+            // 不再於載入後 60/300ms 強制跳回頂部，避免使用者剛滑動又被拉回。
             setTimeout(syncCardPoolCardSize, 300);
         });
 
@@ -5224,7 +5232,12 @@
                 im.replaceWith(old);
             });
         }
+        // V194 UI: identical recommendation markup never needs to detach the live card nodes.
+        const ttRecoMarkup = new WeakMap();
         function ttSetHtml(el, html) {
+            const reco = el.hasAttribute('data-reco-player');
+            if (reco && el.hasChildNodes() && ttRecoMarkup.get(el) === html) return;
+            if (reco && el.innerHTML === html) { ttRecoMarkup.set(el, html); return; }
             const tpl = document.createElement('template'); tpl.innerHTML = html;
             // 推薦的應打是畫完才補的：同一組牌先沿用畫面上的數字，算好再換，不要每次都先變空白
             const deckOf = x => { const row = x.closest('[data-reco-deck]'); return row && row.dataset.recoDeck; };
@@ -5233,6 +5246,7 @@
             const frag = document.adoptNode(tpl.content);   // template 屬於另一份文件：不先搬過來的話，沿用的圖一進一出會被瀏覽器清掉重載（全部閃一下）
             ttKeepImages(el, frag);
             el.replaceChildren(frag);
+            if (reco) ttRecoMarkup.set(el, html);
         }
         /* 只改有變的地方：拿新畫面跟上一次的畫面比，沒變的元素完全不碰（點一張卡，其他圖不會離開畫面）。
            比的是兩次的 HTML、不是現在的元素，深色模式和翻譯改過的顏色、文字才不會被蓋回去。 */
@@ -7361,7 +7375,27 @@
         let raidLogUiLoaded = null;
         try { raidLogUiLoaded = JSON.parse(localStorage.getItem(RAID_LOG_UI_KEY) || 'null'); } catch (e) {}
         if (raidLogUiLoaded) { (raidLogUiLoaded.expanded || []).forEach(x => raidLogExpandedPlayers.add(x)); (raidLogUiLoaded.details || []).forEach(x => raidLogOpenDetails.add(x)); }
-        function raidLogUiSave() {
+        // 合併連續寫入；滑動時不做大型 JSON 序列化，離開頁面時立即保存。
+        const raidUiPendingWrites = new Map();
+        function raidUiSaveLater(key, write) {
+            if (raidUiPendingWrites.has(key)) return;
+            const deadline = Date.now() + 2000;
+            const run = () => {
+                if (!document.hidden && raidUiInteracting() && Date.now() < deadline) {
+                    raidUiPendingWrites.set(key, { write, timer: setTimeout(run, 250) }); return;
+                }
+                raidUiPendingWrites.delete(key); write();
+            };
+            raidUiPendingWrites.set(key, { write, timer: setTimeout(run, 350) });
+        }
+        function raidUiFlushWrites() {
+            for (const {write, timer} of raidUiPendingWrites.values()) { clearTimeout(timer); write(); }
+            raidUiPendingWrites.clear();
+        }
+        window.addEventListener('pagehide', raidUiFlushWrites);
+        document.addEventListener('visibilitychange', () => { if (document.hidden) raidUiFlushWrites(); });
+        function raidLogUiSave() { raidUiSaveLater('log-ui', raidLogUiSaveNow); }
+        function raidLogUiSaveNow() {
             try {
                 const html = {}; (typeof raidLogRecoOpen !== 'undefined' ? [...raidLogRecoOpen] : []).forEach(n => { const h = raidLogRecoHtml.get(n) || (typeof raidLogRecoStale !== 'undefined' && raidLogRecoStale.get(n)); if (h && h.length < 60000) html[n] = h; });
                 localStorage.setItem(RAID_LOG_UI_KEY, JSON.stringify({ expanded: [...raidLogExpandedPlayers], details: [...raidLogOpenDetails].slice(-300), recos: typeof raidLogRecoOpen !== 'undefined' ? [...raidLogRecoOpen] : [], html, htmlVer: RAID_RECO_HTML_VER }));
@@ -12964,7 +12998,7 @@
             const tpl = document.createElement('template'); tpl.innerHTML = nextMarkup;
             const oldRows = new Map([...listEl.children].map(row=>[row.querySelector('[data-reco-player]')?.dataset.recoPlayer,row]));
             const rows = [...tpl.content.children];
-            rows.forEach(row => { for (const x of [row.firstElementChild, row.lastElementChild]) if (x) x._raw = x.outerHTML; });
+            rows.forEach(row => { row._raidRowStyle = row.style.cssText; for (const x of [row.firstElementChild, row.lastElementChild]) if (x) x._raw = x.outerHTML; });
             rows.forEach((row,i)=>{
                 const fresh = row.querySelector('[data-reco-player]'), old = oldRows.get(fresh?.dataset.recoPlayer);
                 if (!old || !fresh) return;
@@ -12975,17 +13009,21 @@
                 const swap = (o, f) => {
                     const raw = f.outerHTML; if (o._raw === raw || o.outerHTML === raw) return;
                     f._raw = raw;
-                    if (o === oldHeader && raidLogPatchHeader(o, f, o._raw)) { o._raw = raw; return; }
+                    if (raidLogPatchHeader(o, f, o._raw)) { o._raw = raw; return; }
                     ttKeepImages(o, f); o.replaceWith(f);
                 };
                 swap(oldHeader, newHeader);
                 swap(old.lastElementChild, row.lastElementChild);
                 prev.id=fresh.id;
-                old.style.cssText=row.style.cssText;
+                if (old._raidRowStyle !== row._raidRowStyle) {
+                    if (old._raidRowStyle != null) old.style.cssText = row._raidRowStyle;
+                    old._raidRowStyle = row._raidRowStyle;
+                }
                 rows[i]=old;
             });
             rows.forEach((row,i)=>{if(listEl.children[i]!==row)listEl.insertBefore(row,listEl.children[i]||null);});
             while(listEl.children.length>rows.length)listEl.lastElementChild.remove();
+            for (const [name, node] of raidRecoBoxMemo) if (!node.isConnected) raidRecoBoxMemo.delete(name);
             listEl._raidMarkup=nextMarkup;
             raidLogRestorePlayerRecos();   // 打開中的玩家推薦牌組，重畫後補回去
             // 推薦由瀏覽器本機暫存，不再定期向伺服器預抓。
@@ -13785,14 +13823,15 @@
         // 上次的推薦存在手機上：重新整理、重開網頁時先拿來沿用（盤面沒破甲、他沒出刀就不重算），不會一打開就換成另一版
         const RAID_RECO_LAST_KEY = 'tt2_reco_last_v' + RAID_RECO_VER + 'm';
         try { const o = JSON.parse(localStorage.getItem(RAID_RECO_LAST_KEY) || '{}'); Object.entries(o).forEach(([k, x]) => { if (x && x.rows && Date.now() - (x.at || 0) < 12 * 3600 * 1000) raidRecoLast.set(k, { ...x, used: new Set(x.used || []) }); }); } catch (e) {}
-        function raidRecoLastSave() {
+        function raidRecoLastSave() { raidUiSaveLater('reco-last', raidRecoLastSaveNow); }
+        function raidRecoLastSaveNow() {
             try { const o = {}; raidRecoLast.forEach((x, k) => { if (Date.now() - (x.at || 0) < 12 * 3600 * 1000) o[k] = { ...x, used: [...x.used], rows: x.rows.map(r => ({ ...r, simDmg: r.simDmg ? { ...r.simDmg, alts: undefined } : r.simDmg })) }; }); localStorage.setItem(RAID_RECO_LAST_KEY, JSON.stringify(o)); } catch (e) {}
         }
         /* 推薦重算紀錄（存在這支手機，最多 500 筆）：每次真的重算記下時間、誰、原因、花多久，之後追查「為什麼一直重算」用。
            查看：網址後面加 #recolog（例：…/index.html#recolog），會跳出紀錄和「複製」按鈕，貼給 AI 就能查 */
         const RAID_RECO_LOG_KEY = 'tt2_reco_log';
         let raidRecoLogArr = (() => { try { return JSON.parse(localStorage.getItem(RAID_RECO_LOG_KEY) || '[]'); } catch (e) { return []; } })();
-        function raidRecoLogAdd(e) { try { const d = new Date(), z = (x) => String(x).padStart(2, '0'); raidRecoLogArr.push({ t: `${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`, v: RAID_RECO_VER, boss: raidState && raidState.bossName, hp: raidState && Math.round((Number(raidState.currentHp) || 0) / 1e8) / 10, ...e }); if (raidRecoLogArr.length > 500) raidRecoLogArr = raidRecoLogArr.slice(-500); localStorage.setItem(RAID_RECO_LOG_KEY, JSON.stringify(raidRecoLogArr)); } catch (err) {} }
+        function raidRecoLogAdd(e) { try { const d = new Date(), z = (x) => String(x).padStart(2, '0'); raidRecoLogArr.push({ t: `${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`, v: RAID_RECO_VER, boss: raidState && raidState.bossName, hp: raidState && Math.round((Number(raidState.currentHp) || 0) / 1e8) / 10, ...e }); if (raidRecoLogArr.length > 500) raidRecoLogArr = raidRecoLogArr.slice(-500); raidUiSaveLater('reco-log', () => { try { localStorage.setItem(RAID_RECO_LOG_KEY, JSON.stringify(raidRecoLogArr)); } catch (e) {} }); } catch (err) {} }
         function raidRecoLogText() { return raidRecoLogArr.map(e => `${e.t}｜v${e.v}｜${e.boss || ''} ${e.hp ?? ''}B｜${e.p}｜${e.ev}${e.why ? '｜' + e.why : ''}${e.ms != null ? '｜' + (e.ms / 1000).toFixed(1) + 's' : ''}`).join('\n'); }
         function raidRecoLogShow() {
             let ov = document.getElementById('raid-reco-log'); if (ov) ov.remove();
@@ -13947,9 +13986,14 @@
         const raidRecoDoneAt = new Map();
         function raidRecoProgStop(name) { const g = raidRecoProg.get(name); if (g && g.timer) clearInterval(g.timer); raidRecoProg.delete(name); }   // 收起來、不算了：停掉進度計時器（不寫 100%）
         function raidRecoProgDone(name) { const g = raidRecoProg.get(name); if (g && g.timer) clearInterval(g.timer); raidRecoProg.delete(name); const bx = raidLogRecoBox(name); const pct = bx && bx.querySelector('[data-prog]'); if (pct) raidRecoProgText(pct, 100); }   // 算完：先顯示 100%，結果接著蓋上
+        const raidRecoBoxMemo = new Map();
         function raidLogRecoBox(name) {
-            if (raidRecoIdleBox && raidRecoIdleBox.name === name && !raidLogRecoOpen.has(name)) return raidRecoIdleBox.el;   // 閒置輪巡：用看不見的暫時框（不動排行榜上的框）
-            return [...document.querySelectorAll('[data-reco-player]')].find(e => e.dataset.recoPlayer === name) || null;
+            if (raidRecoIdleBox && raidRecoIdleBox.name === name && !raidLogRecoOpen.has(name)) return raidRecoIdleBox.el;
+            const cached = raidRecoBoxMemo.get(name);
+            if (cached?.isConnected && cached.dataset.recoPlayer === name) return cached;
+            const box = [...document.querySelectorAll('[data-reco-player]')].find(e => e.dataset.recoPlayer === name) || null;
+            if (box) raidRecoBoxMemo.set(name, box); else raidRecoBoxMemo.delete(name);
+            return box;
         }
         // 標題列的「推薦牌組」按鈕：只開／關推薦牌組，攻擊紀錄收起來（兩個一次只開一個）
         function raidLogRecoHeaderBtn(rIdx) {
@@ -14113,7 +14157,8 @@
             const sig0 = raidRecoStateSig(r);
             if (raidLogRecoHtml.get(r.player) && !raidLogRecoHtml.get(r.player).startsWith(`<!--${sig0}-->`)) { raidRecoStaleKeep(r.player); raidLogRecoHtml.delete(r.player); }   // 狀態變了：舊的先留著顯示
             ttSetHtml(box, raidLogRecoHtml.get(r.player) || raidRecoStaleHtml(r.player, raidRecoProg.get(r.player) && raidRecoProg.get(r.player).shown) || raidRecoWrap(r, quick === 'old' ? '<div style="font-size:12px; color:#5a4a3a;">載入上次的推薦…</div>' : `<div data-prog style="font-size:12px; color:#5a4a3a;">${raidRecoProgLabel(r.player, (raidRecoProg.get(r.player) || {}).shown)}</div>`));   // 重畫時接著顯示目前的進度，不閃回「計算中…」
-            if (raidLogRecoHtml.get(r.player)) raidSimFillRecoDamage(r.player, box);
+            // 有完整舊數字時保留，正式推薦完成後才補算新盤面，避免同時重算兩遍。
+            if (raidLogRecoHtml.get(r.player) && [...box.querySelectorAll('.rl-reco-dmg')].some(e => !e.textContent.trim() || /計算中/.test(e.textContent))) raidSimFillRecoDamage(r.player, box);
             { const shown = raidLogRecoHtml.get(r.player);   // 顯示的是上次算好的、正在重算：0.4 秒還沒算好就標「舊的推薦・重新計算中」
               if (shown) setTimeout(() => { if (raidRecoGen.get(r.player) !== gen || raidRecoWritten.get(r.player) === gen || !raidLogRecoOpen.has(r.player)) return; const bx = raidLogRecoBox(r.player); if (!bx) return; raidLogRecoStale.set(r.player, shown); const h = raidRecoStaleHtml(r.player, (raidRecoProg.get(r.player) || {}).shown); if (h) ttSetHtml(bx, h); }, 400); }   // 存的畫面如果應打還沒補上，馬上補（算過的有快取）
             // 這輪次數用完：照當下部位狀態推薦下一輪的 6 組（下一輪卡片全部可以重新用）
@@ -16338,7 +16383,7 @@
                 const d = Math.min(hp[k], rest/(o.tg.length-i)); rest -= d; return [k,d];
             });
         }
-        function raidJointTargets(groups, hp) {
+        function raidJointTargets(groups, hp, cooperative = false, cancelled = () => false) {
             if(groups.some(g=>!g?.length)) return [];
             const keys=Object.keys(hp), m=keys.length, at=new Map(keys.map((k,i)=>[k,i])), left=Float64Array.from(keys,k=>Math.max(0,hp[k]||0)), path=[];
             // 同一組的分部位傷害向量完全相同，或每個部位都不如先前的打法，則不可能提高任何後續攻擊的合計。
@@ -16353,22 +16398,32 @@
             let best=[], score=-1;
             const prior=Array.from({length:n},()=>new Float64Array(m));
             const upper=i=>{let v=0;for(let k=0;k<m;k++)v+=Math.min(left[k],room[i][k]);return Math.min(v,suffix[i]);};
-            function visit(i,sum){
+            let ticks = 0;
+            function* visit(i,sum){
                 if(i===n){if(sum>score){best=path.slice();score=sum;}return;}
                 if(sum+upper(i)<=score)return;
                 const old=prior[i];old.set(left);
                 for(const row of lists[i]){
+                    if (cooperative && ++ticks % 512 === 0) yield;
                     if(sum+row.v+suffix[i+1]<=score)break;
                     let gain=0;
                     for(let k=0;k<m;k++){const use=Math.min(old[k],row.d[k]);left[k]=old[k]-use;gain+=use;}
-                    if(sum+gain+upper(i+1)>score){path[i]=row;visit(i+1,sum+gain);}
+                    if(sum+gain+upper(i+1)>score){path[i]=row;yield* visit(i+1,sum+gain);}
                     left.set(old);
                 }
             }
-            visit(0,0);
-            // 只在最後最佳葉節點建物件；搜尋中不配置大量 DOM 所需的傷害明細。
-            const remain=Float64Array.from(keys,k=>Math.max(0,hp[k]||0));
-            return best.map(({o,d})=>{let avg=0,cap=0;const partDamage={};for(let k=0;k<m;k++)if(d[k]>0){cap+=remain[k];const u=Math.min(remain[k],d[k]);remain[k]-=u;avg+=u;partDamage[keys[k]]=u;}const scale=o.avg>0?avg/o.avg:0;return {...o,avg,lo:o.lo*scale,hi:Math.min(o.hi*scale,cap),partDamage};});
+            // 同一搜索、同一結果：前景分段讓出主執行緒，資料過期就結束。
+            const finish = () => {
+                const remain=Float64Array.from(keys,k=>Math.max(0,hp[k]||0));
+                return best.map(({o,d})=>{let avg=0,cap=0;const partDamage={};for(let k=0;k<m;k++)if(d[k]>0){cap+=remain[k];const u=Math.min(remain[k],d[k]);remain[k]-=u;avg+=u;partDamage[keys[k]]=u;}const scale=o.avg>0?avg/o.avg:0;return {...o,avg,lo:o.lo*scale,hi:Math.min(o.hi*scale,cap),partDamage};});
+            };
+            const search = visit(0,0);
+            if (cooperative) return (async () => {
+                for (const _ of search) { if (cancelled()) return []; await raidMainYield(); }
+                return cancelled() ? [] : finish();
+            })();
+            for (const _ of search) {}
+            return finish();
         }
         async function raidSimFillRecoDamageInner(name, box) {
             const rows = raidLogRecoRows.get(name);
@@ -16447,7 +16502,8 @@
                 await Promise.all(current.map(async entry => { entry.results = await entry.results; }));
             }
             if (raidLogRecoRows.get(name) !== rows) return;
-            const selected = raidJointTargets(current.map(x => x.results), env.hp);
+            const selected = await raidJointTargets(current.map(x => x.results), env.hp, true, () => raidLogRecoRows.get(name) !== rows);
+            if (raidLogRecoRows.get(name) !== rows) return;
             // 聯合搜尋用輪打估算分配部位，顯示時依出刀順序用剩血重新精算。
             const after = { ...env, board: { ...env.board }, hp: { ...env.hp }, hpA: { ...env.hpA }, hpSim: { ...env.hpSim }, miss: { ...env.miss } };
             for (const [j, { i, cards, plansAt }] of current.entries()) {
@@ -16483,7 +16539,7 @@
             box = raidLogRecoBox(name) || box;
             for (const [i, el] of staged) {
                 const live = box.querySelector('.rl-reco-dmg[data-i="' + i + '"]');
-                if (live) live.replaceChildren(...el.childNodes);
+                if (live && live.innerHTML !== el.innerHTML) live.replaceChildren(...el.childNodes);
             }
             // 補好應打後再存一次畫面：之前存的是還沒補應打的版本，重畫或重開網頁時應打就不見了
             box = raidLogRecoBox(name) || box;
@@ -17892,9 +17948,22 @@
         /* 挑組合（主畫面的搜尋）用：連續算 40ms 才讓畫面喘一口氣（用 MessageChannel，不用 setTimeout：連續的 setTimeout 每次至少 4ms，搜尋每停一次就白等），
            不再「算 50ms 休息 50ms」；Worker 照舊。只影響等多久，算出來的結果一樣 */
         let raidMainYieldAt = 0; const raidMainYieldQ = [], raidMainYieldCh = (() => { try { const ch = new MessageChannel(); ch.port1.onmessage = () => { const f = raidMainYieldQ.shift(); if (f) f(); }; return ch; } catch (e) { return null; } })();
-        function raidMainYield() { const now = performance.now(); if (!raidMainYieldAt || now - raidMainYieldAt > 200) raidMainYieldAt = now; if (now - raidMainYieldAt < 40) return null;
-            return new Promise(r => { const go = () => { raidMainYieldAt = performance.now(); r(); }; if (raidMainYieldCh && !document.hidden) { raidMainYieldQ.push(go); raidMainYieldCh.port2.postMessage(0); } else setTimeout(go, 50); }); }
-        async function raidMainTick() { const now = performance.now(); if (!raidMainSliceAt || now - raidMainSliceAt > 200) raidMainSliceAt = now; if (now - raidMainSliceAt >= 50) { await new Promise(r => setTimeout(r, 50)); raidMainSliceAt = performance.now(); } else await new Promise(r => setTimeout(r, 0)); }
+        function raidMainYield() {
+            const now = performance.now(), interacting = raidUiInteracting();
+            if (!raidMainYieldAt) raidMainYieldAt = now;
+            if (now - raidMainYieldAt < (interacting ? 8 : 20)) return null;
+            // 超過 200ms 絕不能把計時歸零，否則最慢的區塊永遠不讓出畫面。
+            return new Promise(r => { const go = () => { raidMainYieldAt = performance.now(); r(); };
+                if (raidMainYieldCh && !document.hidden && !interacting) { raidMainYieldQ.push(go); raidMainYieldCh.port2.postMessage(0); }
+                else setTimeout(go, document.hidden ? 50 : 0);
+            });
+        }
+        async function raidMainTick() {
+            const now = performance.now(); if (!raidMainSliceAt) raidMainSliceAt = now;
+            const mustYield = now - raidMainSliceAt >= (raidUiInteracting() ? 8 : 20);
+            await new Promise(r => setTimeout(r, mustYield && document.hidden ? 50 : 0));
+            if (mustYield) raidMainSliceAt = performance.now();
+        }
         // 沿用的傷害表照現在的血量重算上限：每種打法的原始傷害（不含上限）不變，上限＝目標部位現在剩的血
         function raidSimRecap(o0, env) {
             const o = { ...o0 }; if (!env || !env.hp) return o;
@@ -18421,13 +18490,13 @@
                 let gains = null, rest = 0;
                 if (hp && best.length === n && need > 1) {
                     gains = scratch[chosen.length].gains; const m = limit(start, need, gains);
-                    if ((ticks += pool.length >> 3) % 15000 < pool.length >> 3) yield;
+                    if ((ticks += pool.length >> 3) % 2048 < pool.length >> 3) yield;
                     if ((total + Math.min(m.all, m.room)) * SLACK <= enough()) return;
                     for (let q = 0; q < need - 1 && q < m.top.length; q++) rest += m.top[q];
                 }
                 for (let i = start; i < pool.length; i++) {
                     if (gains && (gains[i] < 0 || (total + gains[i] + rest) * SLACK <= enough())) continue;
-                    if (++ticks % 15000 === 0) yield;
+                    if (++ticks % 2048 === 0) yield;
                     const o = pool[i];
                     if (chosen.length + pool.length - i < best.length) break;
                     if (best.length === n && total + need * o.avg <= enough()) break;
@@ -21439,7 +21508,8 @@
             const listEl = document.getElementById('raid-recent-list');
             if (!listEl) return;
             if (raidRecentAttacks.length === 0) {
-                listEl.innerHTML = `<div class="raid-recent-empty">${t('raidNoRecentAttacks')}</div>`;
+                const empty = `<div class="raid-recent-empty">${t('raidNoRecentAttacks')}</div>`;
+                if (renderRaidRecentAttacks.last !== empty || !listEl.firstElementChild) { listEl.innerHTML = empty; renderRaidRecentAttacks.last = empty; }
                 return;
             }
             // 沒帶卡片的（/recent-attacks 沒有卡片）用已載入的攻擊紀錄補上
@@ -21889,8 +21959,15 @@
             return { armoredParts, maxBodyPart, maxBodyVal, allBodyDepleted };
         }
 
+        let raidBossHpPaintTimer = null;
+        function raidBossHpSchedulePaint() {
+            if (raidBossHpPaintTimer != null) return;
+            raidBossHpPaintTimer = setTimeout(() => {
+                raidBossHpPaintTimer = null; refreshBossHpIfOpen();
+            }, 120);
+        }
         function renderRaidStatus() {
-            setTimeout(refreshBossHpIfOpen, 0);   // 王血量面板開著就跟著更新
+            raidBossHpSchedulePaint();   // 王血量面板開著就跟著更新
             if (!raidState) return;
             renderRaidCurseTag();
 
@@ -21992,11 +22069,11 @@
             }
 
             const gridEl = document.getElementById('raid-parts-grid');
-            gridEl.innerHTML = '';
-            RAID_LOG_PART_LAYOUT.forEach(rowKeys => {
+            // 保留部位的原 DOM：只有數值或層別有變才局部更新，避免每次同步都閃。
+            RAID_LOG_PART_LAYOUT.forEach((rowKeys, ri) => {
                 const rowEl = document.createElement('div');
                 rowEl.className = 'raid-parts-row';
-                rowKeys.forEach(key => {
+                rowKeys.forEach((key, ci) => {
                     const def = RAID_PARTS.find(d => d.key === key);
                     const p = raidState.parts[key];
                     const isSkeleton = p.armor <= 0 && p.body <= 0;
@@ -22051,9 +22128,16 @@
                             `;
                         }
                     }
-                    rowEl.appendChild(cell);
+                    const oldRow = gridEl.children[ri], oldCell = oldRow?.children[ci], raw = cell.outerHTML;
+                    cell._raw = raw;
+                    if (!oldRow) rowEl.appendChild(cell);
+                    else if (!oldCell) oldRow.appendChild(cell);
+                    else if (oldCell._raw !== raw) {
+                        if (oldCell.dataset.part === key && raidLogPatchHeader(oldCell, cell, oldCell._raw)) oldCell._raw = raw;
+                        else oldCell.replaceWith(cell);
+                    }
                 });
-                gridEl.appendChild(rowEl);
+                if (!gridEl.children[ri]) gridEl.appendChild(rowEl);
             });
 
             document.getElementById('raid-updated-at').textContent =
@@ -23631,6 +23715,6 @@ setInterval(function(){ try { var o = window.opener; if (o && !o.closed && o.rai
     </script>
 
     <script src="raid-en.js?v=24"></script>
-    <script src="dark-theme.js?v=2"></script>
+    <script src="dark-theme.js?v=3"></script>
 </body>
 </html>

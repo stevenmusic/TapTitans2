@@ -17,5 +17,11 @@ const env={curse:{type:'Burst',per:.1},board:{Head:{layer:'armor',cursed:true},C
  assert.equal(res.length,2);assert(res.every(o=>o.provisional&&o.curseLater));assert.notEqual(res[0].reserve,res[1].reserve);
  assert((await ctx.raidCurseReservePool({},env,{},res,6,true)).every(o=>o.final&&!o.provisional));
  assert(!html.includes("noN.add('CrushingVoid')"));
+ const i=html.indexOf('const cursePaid = {};'), j=html.indexOf('const dfs =',i);
+ assert(i>=0&&j>i);
+ const q=vm.createContext({env:{hp:{LegUpperLeft:1190}},left:{LegUpperLeft:1190},popW:()=>1,val:o=>o.avg});
+ vm.runInContext(html.slice(i,j)+'this.take=take;this.untake=untake;',q);
+ const a={avg:819.5,tg:['LegUpperLeft'],reserve:'curse:a',curseLater:true,peakHp:{LegUpperLeft:1190}}, b={...a,avg:609.4,reserve:'curse:b'};
+ const x=q.take(a), y=q.take(b);assert.equal(x.g+y.g,1190);q.untake(y);q.untake(x);assert.equal(q.left.LegUpperLeft,1190);
  console.log('PASS: two attackable curse armors removed, banned curse retained, two distinct burst reserves; no forced Void on current titan');
 })().catch(e=>{console.error(e);process.exitCode=1});

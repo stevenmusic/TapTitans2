@@ -7372,7 +7372,7 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_HTML_VER = '168';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
+        const RAID_RECO_HTML_VER = '169';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
         const RAID_RECO_VER = 196;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
@@ -17999,34 +17999,38 @@
         const raidPickKeys = (o) => o.fk && o.fk.length ? o.cards.concat(o.fk) : o.cards;   // 挑組合時不能重複的東西：卡片＋「集中打某個要保護的部位」的名額（@部位）
         function raidCycleEnv(env, info) { return info?.previewMirror == null ? env : { ...env, mirror: info.previewMirror }; }
         async function raidRecoEnv() { const env = await raidSimEnv(); if (raidSpecialPref === false) return {...env,allIn:true,armorFirst:null}; const g = raidPhaseGuild(), fv=raidFinViable(); return { ...env, finKeep:fv?.ok?fv:null, armorFirst: { voidLeft: g.voidLeft, voidDmg: g.voidDmg, avgDmg: g.avgAll, bossHp: raidState && Number(raidState.currentHp) || 0 } }; }
+        function raidHintLimb(k) { return /^(ArmUpper|Hand|LegUpper)(Left|Right)$/.test(k); }
+        // 順序有意義：單一優先部位保留名稱；相鄰多個四肢合稱四肢，頭肚仍照順序顯示。
+        function raidHintOrder(keys,label) {
+            const out=[];
+            for(let i=0;i<keys.length;){
+                if(!raidHintLimb(keys[i])){out.push(label(keys[i++]));continue;}
+                let j=i+1;while(j<keys.length&&raidHintLimb(keys[j]))j++;
+                out.push(j-i>1?'四肢':label(keys[i]));i=j;
+            }
+            return out.join('→');
+        }
         function raidPhaseInfo(env) {
             const ph = raidPhaseInfo0(env); if (!ph) return ph;
             const keep = raidBodyKeep(env.armorFirst ? env : { ...env, armorFirst: { voidLeft: ph.g ? ph.g.voidLeft : 0, voidDmg: ph.g ? ph.g.voidDmg : 0, avgDmg: ph.g ? ph.g.avgAll : 0, bossHp: raidState && Number(raidState.currentHp) || 0 } });
             const E1 = env.armorFirst ? env : null, core = raidCoreKeep(E1 || { ...env, armorFirst: { avgDmg: ph.g ? ph.g.avgAll : 0, bossHp: raidState && Number(raidState.currentHp) || 0 } });
-            // 只壓縮提示，不改 keep 的 0/1 組限制。兩種限制共用原因；全體可打四肢都受限才合稱四肢。
-            const labels = keys => {
-                const rest = new Set(keys), names = [];
-                for (const [a, b, label] of [['ArmUpperLeft','ArmUpperRight','雙肩'], ['HandLeft','HandRight','雙手'], ['LegUpperLeft','LegUpperRight','雙腳']]) {
-                    if (rest.has(a) && rest.has(b)) { names.push(label); rest.delete(a); rest.delete(b); }
-                }
-                return names.concat([...rest].map(raidPartLabel)).join('、');
-            };
-            const limbs = Object.keys(env.board || {}).filter(k => !RAID_CORE_PARTS.includes(k) && ['armor','body'].includes(env.board[k].layer) && (env.hp || {})[k] > 0);
-            const bodyLimbs = limbs.filter(k => env.board[k].layer === 'body');
+            // 只縮短提示，實際 keep 的 0/1 組限制仍照各部位計算。
             const hint = (isCore, reason) => {
-                const keys = Object.keys(keep).filter(k => (k in core && core[k] === keep[k]) === isCore);
-                const no = keys.filter(k => keep[k] === 0), one = keys.filter(k => keep[k] === 1);
-                if (!no.length && !one.length) return '';
-                const group = !isCore && bodyLimbs.length >= 3 && keys.length === bodyLimbs.length && bodyLimbs.every(k => keys.includes(k));
-                if (group) {
-                    const label = limbs.length === bodyLimbs.length ? '四肢' : '四肢肉體';
-                    return no.length ? `${label}別集中打（${one.length ? labels(one) + '限 1 組，' : ''}${reason}）` : `${label}各限 1 組（${reason}）`;
-                }
-                return [no.length && labels(no) + '別集中打', one.length && labels(one) + '限 1 組'].filter(Boolean).join('，') + `（${reason}）`;
+                const keys=Object.keys(keep).filter(k=>(k in core&&core[k]===keep[k])===isCore);
+                const no=keys.filter(k=>keep[k]===0),one=keys.filter(k=>keep[k]===1);
+                const limbsNo=no.filter(raidHintLimb),limbsOne=one.filter(raidHintLimb),parts=[];
+                if(limbsNo.length)parts.push('四肢別集中打');
+                else if(limbsOne.length)parts.push('四肢各限1組');
+                const otherNo=no.filter(k=>!raidHintLimb(k)),otherOne=one.filter(k=>!raidHintLimb(k));
+                if(otherNo.length)parts.push(otherNo.map(raidPartLabel).join('、')+'別集中打');
+                if(otherOne.length)parts.push(otherOne.map(raidPartLabel).join('、')+'限1組');
+                if(!parts.length)return '';
+                const extra=limbsNo.length&&limbsOne.length?'部分限1組，':'';
+                return parts.join('，')+'（'+extra+reason+'）';
             };
             const fv=raidFinViable();
-            const finHint=fv?.ok ? `${raidPartLabel(fv.big)}留 ${formatNumAlwaysM(fv.reserve)} 給凱旋（${fv.count}人）${fv.ready&&fv.spare<fv.dmg?'，凱旋優先':''}` : '';
-            const L = [ph.line, finHint, hint(true, '頭肚晚破'), hint(false, '留 6 肉體給瘋狂無效')].filter(Boolean);
+            const finHint=fv?.ok ? `${raidPartLabel(fv.big)}留 ${formatNumAlwaysM(fv.reserve)} 給凱旋${fv.ready&&fv.spare<fv.dmg?'，凱旋優先':''}` : '';
+            const L = [ph.line, finHint, hint(true, '頭肚晚破'), hint(false, '留 6 肉給瘋狂無效')].filter(Boolean);
             return { ...ph, keep, finSig:fv?.ok ? [fv.big,fv.count,Math.floor(fv.spare/fv.dmg),fv.canSkel,fv.ready].join(':') : '', line: L.join('；') };
         }
         function raidPhaseInfo0(env) {
@@ -18050,13 +18054,13 @@
                 const share = cu.type === 'Burst' ? g.burstShare : cu.type === 'Body' ? g.bodyShare : g.affShare;   /* 肉體詛咒：之後打在肉體的傷害都被扣，比例用這場打在肉體的傷害佔比（至少 3 成） */
                 const tol = Math.min(0.15, 2 * (cu.per || 0.06) * share);
                 const order = cursed.slice().sort((a, b) => armorQ(a) - armorQ(b));
-                return { phase: 1, order, ok: (k) => cursed.includes(k), tol, big, reserve, g, line: `拆詛咒甲：先打${order.map(lbl).join('→')}（剩血少的先拆）` };
+                return { phase: 1, order, ok: (k) => cursed.includes(k), tol, big, reserve, g, line: `拆詛咒甲：先打${raidHintOrder(order,lbl)}（血少的先拆）` };
             }
             if (body.length < 6 && armor.length) {
                 let cand = armor.slice();
                 if (big && cand.includes(big) && body.length + cand.length - 1 >= 6) cand = cand.filter(k => k !== big);   // 其他全開就夠 6 肉體：最厚的留給凱旋行軍
                 const order = cand.sort((a, b) => armorQ(b) - armorQ(a));
-                return { phase: 2, order, ok: (k) => order.includes(k), tol: 0.05, big, reserve, g, line: `拆盔甲：先打${order.map(lbl).join('→')}（厚的先拆）${big && !order.includes(big) ? `，${lbl(big)}留給凱旋行軍` : ''}` };
+                return { phase: 2, order, ok: (k) => order.includes(k), tol: 0.05, big, reserve, g, line: `拆盔甲：先打${raidHintOrder(order,lbl)}（厚的先拆）` };
             }
             const small = open.filter(k => k !== big), smallBody = small.filter(k => B[k].layer === 'body').reduce((t, k) => t + bodyOf(k), 0);
             /* 某個部位剩血特別多（超過其他部位平均 2 倍）：集中用單體牌組打它（防空算單體），全部位牌組打 9 折（瘋狂無效不折），
@@ -18065,18 +18069,18 @@
                 const extra = hb === big ? hpOf(hb) - reserve * 1.2 : hpOf(hb);
                 if (avgR > 0 && hpOf(hb) > 2 * avgR && extra > avgR) {
                     /* 使用者要求：血最多的部位不犧牲傷害去打（tol 0：推薦照傷害最高的打法，不改打這個部位），這行只當提示 */
-                    return { phase: 5, order: [hb], ok: (k) => k === hb, tol: 0, big, reserve, g, line: `${lbl(hb)}剩血最多（${M(hpOf(hb))}，其他部位平均 ${M(avgR)}）${hb === big ? `，凱旋行軍要留 ${M(reserve)}` : ''}` }; } }
+                    return { phase: 5, order: [hb], ok: (k) => k === hb, tol: 0, big, reserve, g, line: `${lbl(hb)}血最多（${M(hpOf(hb))}，其他平均 ${M(avgR)}）` }; } }
             if (body.length >= 6 && g.voidLeft > 0 && smallBody > g.voidLeft * g.voidDmg) {
                 const bigOk = big && hpOf(big) > reserve * 1.2;
                 const order = open.filter(k => k !== big || bigOk).sort((a, b) => hpQ(b) - hpQ(a));
-                return { phase: 3, order, ok: (k) => order.includes(k), tol: 0.05, big, reserve, g, line: `瘋狂無效時段（還有 ${g.voidLeft} 人沒用）：剩血多的先打，別把小部位打成骨架${big ? `；${lbl(big)}保留 ${M(reserve)} 給凱旋行軍` : ''}` };
+                return { phase: 3, order, ok: (k) => order.includes(k), tol: 0.05, big, reserve, g, line: `瘋狂無效時段：血多的先打，小部位別打成骨架` };
             }
             if (finOK && big) {
                 if (!fvP.ready) {
                     const order = fvP.clears.slice().sort((a, b) => hpQ(a) - hpQ(b));
-                    return { phase: 4, order, ok: (k) => order.includes(k), tol: 0.10, big, reserve, g, line: `凱旋行軍時段：先清小部位湊 ${fvP.canSkel} 個骨架（${order.map(lbl).join('→')}），${lbl(big)}留給凱旋行軍` };
+                    return { phase: 4, order, ok: (k) => order.includes(k), tol: 0.10, big, reserve, g, line: `凱旋時段：先清${raidHintOrder(order,lbl)}（湊 ${fvP.canSkel} 骨架）` };
                 }
-                return { phase: 4, order: [big], ok: () => true, tol: 0, big, reserve, g, line: `凱旋行軍時段：已經 ${fvP.skel} 個骨架，凱旋行軍優先打${lbl(big)}` };
+                return { phase: 4, order: [big], ok: () => true, tol: 0, big, reserve, g, line: `凱旋時段：${fvP.skel} 骨架，優先打${lbl(big)}` };
             }
             return { phase: 0, order: [], ok: () => true, tol: 0, big, reserve, g, line: '' };
         }

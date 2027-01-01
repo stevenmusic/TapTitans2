@@ -1,0 +1,20 @@
+'use strict';
+const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
+const root=process.argv[2]||require('node:path').resolve(__dirname,'..'),h=fs.readFileSync(root+'/index.html','utf8');
+for(const [,s] of h.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi))if(s.trim())new vm.Script(s);
+const cut=(a,b)=>h.slice(h.indexOf(a),h.indexOf(b,h.indexOf(a))),C=vm.createContext({RAID_RECO_WEAK:.7,RAID_ATTACKS_PER_CYCLE:6,RAID_MIRROR_CARD:'MirrorForce',raidMainYield:async()=>{}});
+vm.runInContext(cut('async function raidRecoBalancedPick','// 這個人平常每刀傷害')+cut('async function raidBestSet(pool','async function raidSimPickPool'),C);
+const make=(cards,avg,tg=['p'],ex={})=>({cards,avg,tg,...ex});
+function state(hp){const left={...hp},paid={};return {left,take(o){if(o.reserve&&!o.curseLater)return {g:o.avg,d:{}};const d={};let g=0;for(const k of o.tg){let cap=left[k]||0;if(o.curseLater){const start=hp[k]||0,peak=o.peakHp?.[k]??start,p=paid[k]||0,now=Math.max(0,start-cap-p),removed=Math.max(0,start-peak);cap=Math.max(0,Math.min(cap,peak-p-Math.max(0,now-removed)));}const u=Math.min(cap,o.avg/o.tg.length);g+=u;left[k]-=u;d[k]=u;if(o.curseLater)paid[k]=(paid[k]||0)+u;}return {g,d,c:o.curseLater};},undo(t){for(const [k,u] of Object.entries(t.d)){left[k]+=u;if(t.c)paid[k]-=u;}}};}
+function value(L,hp,floor,needM){const s=state(hp),used=new Set();let sum=0;for(const o of L){if(o.cards.concat(o.fk||[]).some(c=>used.has(c)))return -Infinity;for(const c of o.cards.concat(o.fk||[]))used.add(c);const d=s.take(o);if(d.g<floor)return -Infinity;sum+=d.g;}return !needM||used.has('MirrorForce')?sum:-Infinity;}
+async function solve(L,n,hp,floor,mirror){const s=state(hp),r=await C.raidBestSet(L,n,s.take,s.undo,s.left,mirror,floor);for(const k of Object.keys(hp))assert(Math.abs(s.left[k]-hp[k])<1e-8);return r;}
+function brute(L,n,hp,floor,mirror){let best=[],hi=-Infinity;const p=[];function dfs(i){const s=value(p,hp,floor,mirror);if(Number.isFinite(s)&&(p.length>best.length||p.length===best.length&&s>hi)){hi=s;best=p.slice();}if(p.length===n)return;for(let j=i;j<L.length;j++){if(p.some(o=>o.cards.concat(o.fk||[]).some(c=>L[j].cards.concat(L[j].fk||[]).includes(c))))continue;p.push(L[j]);dfs(j+1);p.pop();}}dfs(0);return {n:best.length,hi};}
+(async()=>{
+const a=make(['a','b','c'],1000),b=make(['d','e','f'],600),c=make(['a','g','h'],650),d=make(['b','d','i'],650),L=[a,c,d,b],hp={p:10000};
+const r=await C.raidRecoBalancedPick(L,2,2,1000,0,false,(L,n,f)=>solve(L,n,hp,f,false));assert.deepEqual(Array.from(r,o=>o.avg),[1000,600]);
+const waits=[make(['a','b','c'],819.5,['p'],{reserve:'curse:a',curseLater:true,peakHp:{p:1190}}),make(['d','e','f'],609.4,['p'],{reserve:'curse:b',curseLater:true,peakHp:{p:1190}})];assert.equal((await solve(waits,2,{p:1190},500,false)).length,1);
+const z=make(['g','h','i'],550,['q'],{reserve:'curse:c',curseLater:true,peakHp:{q:5000}});assert.deepEqual(Array.from(await solve([...waits,z],2,{p:1190,q:5000},500,false),o=>o.avg),[819.5,550]);
+let seed=739;const rand=()=>((seed=Math.imul(seed,1664525)+1013904223|0)>>>0)/2**32;
+for(let t=0;t<60;t++){const hp={p:900,q:1500,r:3000},L=[];for(let j=0;j<30;j++){const x=new Set();while(x.size<3){const i=Math.floor(rand()*29);x.add(i===0?'MirrorForce':'c'+i)}const p=['p','q','r'][j%3],o=make([...x],Math.floor(300+1000*rand()),[p]);if(j%4===0)Object.assign(o,{reserve:'curse:'+j,curseLater:true,peakHp:{[p]:hp[p]-150}});if(j%7===0)Object.assign(o,{reserve:'void',curseLater:false});if(j%11===0)o.fk=['@'+j%2];L.push(o);}L.sort((a,b)=>b.avg-a.avg);const n=t%5===0?5:3,floor=t%2?500:0,mirror=t%3===0;const result=await solve(L,n,hp,floor,mirror),ref=brute(L,n,hp,floor,mirror);assert.equal(result.length,ref.n,'count '+t);if(ref.n)assert(Math.abs(value(result,hp,floor,mirror)-ref.hi)<1e-7,'opt '+t+' '+JSON.stringify({ref,result:result.map(o=>o.avg),value:value(result,hp,floor,mirror)}));}
+console.log(root,'PASS: exact candidate search, floor regression, 60 brute-force cases');
+})().catch(e=>{console.error(e);process.exitCode=1})

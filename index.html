@@ -7372,8 +7372,8 @@
         let raidLogExpandedPlayers = new Set();
         // 攻擊紀錄的畫面狀態（展開的玩家、展開的單刀、打開的推薦）存在手機上：離開再回來、網頁自動更新重新整理後都照原樣還原
         // 推薦計算邏輯的版本：改了推薦的算法就加 1 → 伺服器暫存（reco_vN_）、手機上存的推薦和畫面全部作廢，打開網頁自動重算
-        const RAID_RECO_HTML_VER = '169';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
-        const RAID_RECO_VER = 196;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
+        const RAID_RECO_HTML_VER = '170';   // 存在手機的推薦畫面：版面改了就換（推薦內容不用重算）
+        const RAID_RECO_VER = 197;   // 推薦組數、鏡子力、目標部位與單組傷害門檻共同搜尋
         const RAID_LOG_UI_KEY = 'tt2_raidlog_ui';
         const raidLogOpenDetails = new Set();   // 展開的單刀（攻擊的 key）
         const raidLogUidKey = new Map();        // 畫面上的 id → 攻擊的 key
@@ -16140,11 +16140,58 @@
             // 照傷害高到低依序扣掉部位真正剩下的血（前面的組打掉的，後面的組就打不到），後面的組改挑扣完之後傷害最高的打法
             const left = {}; Object.keys(env.hp).forEach(k => { left[k] = env.hp[k] || 0; });
             const leftA = {}; Object.keys(env.hp).forEach(k => { leftA[k] = (env.hpA || {})[k] || 0; });
-            const morningNow=o=>o.cards?.includes('BarbedMorningstar')&&typeof raidMorningFull==='function'&&raidMorningFull(env.board,o.tg);
-            const finNow=o=>!env.allIn&&env.finKeep?.ready&&o.cards?.includes('FinisherAttack');
-            pick.sort((a, b) => env.allIn ? b.avg - a.avg : (!!a.flakLater - !!b.flakLater) || (Number(finNow(b))-Number(finNow(a))) || (Number(morningNow(b))-Number(morningNow(a))) || (b.raw || b.avg || 0) - (a.raw || a.avg || 0)); pick.forEach((o, j) => { o.depOrder = j; });   // 防空高砲等肉體的組排最後打（跟瘋狂無效一樣放後面）   // 打的順序：強的先打（前面的組先扣部位的血），畫面也照這個順序列
-            pick.forEach(o => {
-                if (o.flakLater) return; // 預留牌組不參與當前盤面扣血
+            // 預設強的先打；只在下一刀確實會降低特殊卡的加成／可打傷害時，才讓受影響的組提前。
+            // 每刀重新檢查剩血，避免兩刀各自安全、加起來卻破壞發揮條件。只做部位加減，不增加模擬次數。
+            const waiting=o=>!!(o.reserve || o.flakLater || o.msLater || o.voidLater || o.finLater || o.curseLater);
+            const special=o=>o.cards.some(c=>['BarbedMorningstar','CrushingVoid','FlakShot','FinisherAttack'].includes(c));
+            const projectOrder=(o,h)=>Object.values(o.partDamage||{}).some(d=>d>0)
+                ? raidProjectedHits(o,h) : o.tg.map(k=>[k,Math.min(Math.max(0,h[k]||0),o.avg/o.tg.length)]);
+            const state=(h,a)=>{
+                const layer={}, count={armor:0,body:0,skeleton:0};let openBody=0;
+                for(const [k,b] of Object.entries(env.board||{})){
+                    const l=b.layer==='banned' ? b.under : (h[k]||0)<=0?'skeleton':(a[k]||0)>0?'armor':'body';
+                    layer[k]=l;if(count[l]!=null)count[l]++;
+                    if(b.layer!=='banned'&&l==='body')openBody++;
+                }
+                return {layer,count,openBody,armor:a};
+            };
+            const bonus=(o,s)=>{
+                const {layer,count,openBody}=s, cs=o.cards;
+                let f=1;
+                if(cs.includes('BarbedMorningstar')) f*=o.tg.reduce((v,k)=>v+(layer[k]==='armor'?1+.15*Math.min(5,count.body):layer[k]==='body'?1+.15*Math.min(5,count.armor):0),0)/o.tg.length;
+                if(cs.includes('CrushingVoid')) f*=1+.4703*Math.min(6,count.body);
+                if(cs.includes('FinisherAttack')) f*=1+.1841*Math.min(6,count.skeleton);
+                if(cs.includes('FlakShot')) f*=o.tg.filter(k=>layer[k]==='armor').length/o.tg.length*(openBody>0?2:1);
+                return f;
+            };
+            const threatened=(o,before,after,h)=>{
+                if(waiting(o)||!special(o))return false;
+                const v=bonus(o,before);if(!(v>0))return false;
+                if(bonus(o,after)<v-1e-9)return true;
+                // 即使下一刀沒有完全破甲，也可能讓晨星／防空這一刀提早破甲而失去傷害。
+                if(o.cards.includes('BarbedMorningstar')||o.cards.includes('FlakShot')){
+                    const hit=new Map(projectOrder(o,left));
+                    for(const k of o.tg){
+                        const dmg=hit.get(k)||0, armorLoss=Math.min(dmg,leftA[k]||0)-Math.min(dmg,after.armor[k]||0);
+                        if(armorLoss>1e-6&&before.layer[k]==='armor'&&
+                            (o.cards.includes('FlakShot')||Math.min(5,before.count.body)>Math.min(5,after.count.armor)))return true;
+                    }
+                }
+                // 含未點擊的擴散／彈射傷害；只有可打傷害真的下降才提前。
+                const cap=x=>projectOrder(o,x).reduce((s,[,d])=>s+d,0);
+                return cap(h)<cap(left)-1e-6;
+            };
+            pick.sort((a,b)=>(env.allIn?0:Number(waiting(a))-Number(waiting(b)))||b.avg-a.avg);
+            pick.forEach((o,j) => {
+                if(!env.allIn&&!waiting(o)&&pick.slice(j+1).some(x=>!waiting(x)&&special(x))){
+                    const afterHp={...left},afterA={...leftA};
+                    for(const [k,d] of projectOrder(o,left)){afterHp[k]=Math.max(0,(left[k]||0)-d);afterA[k]=Math.max(0,(leftA[k]||0)-d);}
+                    const before=state(left,leftA),after=state(afterHp,afterA);
+                    const ix=pick.findIndex((x,i)=>i>j&&threatened(x,before,after,afterHp));
+                    if(ix>j){o=pick.splice(ix,1)[0];pick.splice(j,0,o);}
+                }
+                o.depOrder=j;
+                if (waiting(o)) return; // 預留牌組不參與當前盤面扣血
                 const raw0 = o.raw || o.avg; o.preAvg = o.avg;
                 const original = o.tg.join(), parts = o.partDamage;
                 const hasParts = Object.values(parts || {}).some(d => d > 0);
@@ -16621,7 +16668,7 @@
               if (nf.length) { const fr = await raidSimParallel(P, nf.map(([o]) => ({ kind: 'f', runs: RAID_SIM_FINAL_RUNS, base: raidSimBase(env, me, o.cards), o: { cards: o.cards, tg: o.tg, plan: o.plan, cap: o.cap != null ? o.cap : env.hp ? o.tg.reduce((t, k) => t + (env.hp[k] || 0), 0) : undefined } })));
                 nf.forEach(([o, i], j) => { const f = fr && fr[j] ? fr[j] : raidSimFinal(P, env, me, { cards: o.cards, tg: o.tg, plan: o.plan, cap: o.cap }); pick[i] = { ...o, ...f, cards: o.cards, tg: o.tg }; }); } }
             await raidCurseSharedRecalc(P,env,me,pick,curseO);
-            const rows = pick.map(o => ({ cards: byPartOrderCards(o.cards), rawCards: o.cards, targets: o.tg.map(k => ({ part: k, layer: env.board[k].layer === 'body' ? 'body' : 'armor', cursed: !!env.board[k].cursed })), allParts: o.tg.length >= 2 && o.tg.length >= env.open.length, simDmg: o, flakLater: !!o.flakLater, finTag:!allIn&&raidFinCurrentReady(env)&&o.cards.includes('FinisherAttack') }));
+            const rows = pick.map(o => ({ cards: byPartOrderCards(o.cards), rawCards: o.cards, targets: o.tg.map(k => ({ part: k, layer: env.board[k].layer === 'body' ? 'body' : 'armor', cursed: !!env.board[k].cursed })), allParts: o.tg.length >= 2 && o.tg.length >= env.open.length, simDmg: o, flakLater: !!o.flakLater, msNow:!allIn&&!o.flakLater&&o.cards.includes('BarbedMorningstar')&&raidMorningFull(o.hpAt?raidSimProjectedEnv(env,o.hpAt).board:env.board,o.tg), finTag:!allIn&&raidFinCurrentReady(env)&&o.cards.includes('FinisherAttack') }));
             // 顯示的應打乘上牌組校正（挑選時沒用）
             const scaleShow = (o) => { const f = showF(o.cards); if (f === 1) return; const cp = (x) => o.leftAt ? raidSimCapParts(x * f, o.leftAt) : x * f; o.avg = cp(o.avg); if (o.lo != null) o.lo = cp(o.lo); if (o.hi != null) o.hi = cp(o.hi); };
             pick.forEach(scaleShow); reservedO().forEach(scaleShow);

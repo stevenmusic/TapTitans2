@@ -6166,7 +6166,7 @@
         function renderRaidCurseTag() {
             const el = document.getElementById('raid-curse-tag');
             if (!el) return;
-            if (!raidState) { el.style.display = 'none'; return; }
+            if (!raidState || raidBossIsDead()) { el.style.display = 'none'; return; }
             updateCurseInfo();
             if (raidCurseInfo.length === 0) { el.style.display = 'none'; return; }
             const cursedNow = Object.values(raidState.parts || {}).filter(p => p.armor > 0 && p.cursed).length;
@@ -6272,6 +6272,11 @@
             // 新一場突襲開始了、網頁還開著：場次清單還是舊的，即時攻擊會被記到上一場（輪次、已用卡也跟著算錯）。
             // 先在本機補一筆新場次當「最新一場」，這場的攻擊紀錄從空的開始；完整資料下次跟伺服器同步時會補齊
             const rsa = payload && typeof payload.raid_started_at === 'string' ? payload.raid_started_at : null;
+            if (rsa && raidLiveInfo?.startedAt && Date.parse(rsa)<Date.parse(raidLiveInfo.startedAt)) return;
+            if (rsa && raidLiveInfo?.startedAt && Date.parse(rsa)>Date.parse(raidLiveInfo.startedAt)) { raidConfirmedEnd=null;raidState=null;apiCurrentEnemyId=null;apiHasReceivedAttack=false;raidPreview=null; }
+            if (rsa && raidConfirmedEnd && (rsa===raidConfirmedEnd.startedAt || (!raidConfirmedEnd.startedAt && Date.parse(rsa)<=raidConfirmedEnd.at))) return; // 同一場結束後的靜態快照不能復活王
+            if (rsa && raidConfirmedEnd) { raidConfirmedEnd=null;raidState=null;apiCurrentEnemyId=null;apiHasReceivedAttack=false;raidPreview=null; }
+            if (rsa) raidLiveInfo={startedAt:rsa,ended:false};
             if (rsa && serverSessionsSummary[0] && serverSessionsSummary[0].startedAt !== rsa
                 && Date.parse(rsa) > Date.parse(serverSessionsSummary[0].startedAt) && !serverSessionsSummary.some(x => x.startedAt === rsa)) {
                 serverSessionsSummary = [{ startedAt: rsa, levelTier: null, buffType: null, attackCount: 0 }, ...serverSessionsSummary];
@@ -6502,6 +6507,7 @@
             } else {
                 raidState.currentHp = sumBodyHp(raidState.parts);
             }
+            if (raidConfirmedEnd?.reason==='end' && ordinal===apiBossTotal) raidState.currentHp=0;
             raidState.updatedAt = Date.now();
 
             // 每個部位「三層」各自的傷害（跟伺服器 watcherHandleAttack 算法一致，一次攻擊
@@ -6790,6 +6796,7 @@
 
         // 把伺服器回傳的「目前王狀態」套用到畫面上，heavy（fetchServerRaidData）跟
         // light（fetchRaidLiveEssentials）兩條路徑共用同一份邏輯
+        let raidConfirmedEnd = null;   // 本場即時結束事件，防止較舊的輪詢結果覆蓋
         let raidLiveInfo = null;   // 伺服器說的「這場開始時間、有沒有結束」：新的一輪還沒人出刀時，靠這個知道已經進到下一輪
         // 現在是這場的第幾輪（照時間算）；這場已經結束、有下一場預告、或不是正在打的這場就回 0
         function raidLiveRoundNow(startedAt) {
@@ -6850,18 +6857,41 @@
             if (!silent) renderRaidStatus();
             if (typeof renderRaidLogQueryResult === 'function' && raidLogPanelShown()) renderRaidLogQueryResult();
         }
+        function raidBossIsDead(state=raidState) {
+            return !!state && typeof state.currentHp === 'number' && state.currentHp <= 0 && !state.predicted;
+        }
+        function raidMarkEnded(reason, payload) {
+            if (raidSimActive || raidPreview) return;
+            const startedAt=payload?.raid_started_at || raidLiveInfo?.startedAt || serverSessionsSummary?.[0]?.startedAt || null;
+            if(startedAt && raidLiveInfo?.startedAt && Date.parse(startedAt)<Date.parse(raidLiveInfo.startedAt)) return;
+            raidConfirmedEnd={startedAt,reason,at:Date.now()};
+            raidLiveInfo={startedAt,ended:true,reason};
+            if(reason==='end' && raidState && raidState.bossOrdinal===apiBossTotal){
+                raidState.currentHp=0; raidState.updatedAt=Date.now(); apiHasReceivedAttack=true;
+            }
+            renderRaidStatus();
+        }
         function applyCurrentBossPayload(cb, silent) {
-            if (cb && !cb.preview && 'raidStartedAt' in cb) raidLiveInfo = { startedAt: cb.raidStartedAt || null, ended: !!cb.raidEnded };
-            if (raidSimActive) return;
+            if (!cb || raidSimActive) return;
+            if (!cb.preview && cb.raidStartedAt && raidLiveInfo?.startedAt && Date.parse(cb.raidStartedAt)<Date.parse(raidLiveInfo.startedAt)) return;
+            if (cb.preview || cb.starting || (cb.raidStartedAt && raidConfirmedEnd && Date.parse(cb.raidStartedAt)>(raidConfirmedEnd.startedAt?Date.parse(raidConfirmedEnd.startedAt):raidConfirmedEnd.at))) raidConfirmedEnd=null;
+            const confirmed = !cb.preview && !cb.starting && raidConfirmedEnd && (!cb.raidStartedAt || !raidConfirmedEnd.startedAt || cb.raidStartedAt===raidConfirmedEnd.startedAt);
+            const endReason = cb.raidEndReason || (confirmed && raidConfirmedEnd.reason) || null;
+            const ended = !cb.preview && !cb.starting && (!!cb.raidEnded || !!confirmed);
+            const killed = !cb.preview && !cb.starting && ((ended && endReason==='end' && cb.ordinal>0 && cb.ordinal===cb.total) || (typeof cb.bossCurrentHp==='number' && cb.bossCurrentHp<=0 && (cb.hasReceivedAttack || ended)));
+            if (ended && endReason && !raidConfirmedEnd) raidConfirmedEnd={startedAt:cb.raidStartedAt||raidLiveInfo?.startedAt||null,reason:endReason,at:Date.now()};
+            if (!cb.preview && 'raidStartedAt' in cb) raidLiveInfo = { startedAt: cb.raidStartedAt || raidLiveInfo?.startedAt || null, ended, reason:endReason };
+            if(killed && (!cb.parts || !Object.keys(cb.parts).length) && raidState && raidState.bossOrdinal===cb.ordinal && (!cb.enemyId || cb.enemyId===apiCurrentEnemyId)){
+                raidState.currentHp=0;apiHasReceivedAttack=true;renderRaidStatus();return;
+            }
             // 剛開打還沒人出刀：伺服器還沒有王的部位血量，先用 seed 的第一隻王（開場狀態）顯示，推薦按鈕才按得到；第一刀進來就換成即時資料
             /* 伺服器說「已經有人出刀」，但這一場其實還沒有任何攻擊紀錄（伺服器重開後留著上一場最後一隻王的狀態，M-54 開打時顯示 M-52 的 Terro、推薦以為王死了）：一樣當成剛開打 */
             const sNow = cb && cb.raidStartedAt && (serverSessionsSummary || []).find(x => x.startedAt === cb.raidStartedAt);
             const staleStart = !!(cb && cb.hasReceivedAttack && cb.raidStartedAt && !apiHasReceivedAttack && sNow && !(sNow.attackCount > 0) && Date.now() - Date.parse(cb.raidStartedAt) < 3 * 3600 * 1000
                 && !(Array.isArray(serverAttackLogCache) ? serverAttackLogCache : []).some(a => a && !a.placeholder && a.raidStartedAt === cb.raidStartedAt));
-            if (cb && !cb.preview && cb.raidStartedAt && !cb.raidEnded && (!cb.hasReceivedAttack || staleStart) && !apiHasReceivedAttack) { raidSeedOpening(cb, silent); return; }
-            if (!cb || !cb.hasReceivedAttack || !cb.parts || Object.keys(cb.parts).length === 0) return;
-            // 最後一隻王打死了、下一場還沒開啟：換成預估的下一場（算不出來才照原本顯示打死的王）
-            if (!cb.preview && typeof cb.bossCurrentHp === 'number' && cb.bossCurrentHp <= 0 && cb.ordinal && cb.total && cb.ordinal === cb.total && raidNextLevelPredict()) { raidPredictOpening(silent); return; }
+            if (cb && !cb.preview && cb.raidStartedAt && !ended && !killed && (!cb.hasReceivedAttack || staleStart) && !apiHasReceivedAttack) { raidSeedOpening(cb, silent); return; }
+            if ((!cb.hasReceivedAttack && !killed && !ended) || !cb.parts || Object.keys(cb.parts).length === 0) return;
+            // 已擊殺的王保留到官方下一場預告到達，不拿預估盤面或舊血量覆蓋。
             if (raidState && raidState.predicted && !cb.preview) raidPreview = null;   // 預估的下一場：真的資料進來就換回來
             // 如果王已經換了（enemyId 不同），或是本來就還沒有任何資料，直接套用伺服器最新狀態；
             // 就算王沒換，也定期把血量/部位更新成伺服器最新的，避免畫面卡住不動
@@ -6887,17 +6917,18 @@
                 if (!raidBannedFromTarget()) restoreBannedPartsCache();
                 updateCurseInfo();
             }
+            const terminalChanged=killed && (!raidBossIsDead() || !apiHasReceivedAttack);
             raidState = {
                 bossIndex: RAID_BOSS_NAMES.indexOf(cb.name),
                 bossName: cb.name || '—',
                 bossOrdinal: cb.ordinal || 1,
                 parts: cb.parts,
                 maxHp: cb.killMaxHp,
-                currentHp: typeof cb.bossCurrentHp === 'number' ? cb.bossCurrentHp : sumBodyHp(cb.parts),
+                currentHp: killed ? 0 : typeof cb.bossCurrentHp === 'number' ? cb.bossCurrentHp : sumBodyHp(cb.parts),
                 killMaxHp: cb.killMaxHp,
                 updatedAt: Date.now()
             };
-            if (!silent) renderRaidStatus();
+            if (!silent || terminalChanged) renderRaidStatus();
         }
 
         // 背景定期同步「一定」要走這支輕量版：只跟伺服器要王血量狀態＋最近幾筆攻擊，
@@ -20969,12 +21000,12 @@
                 const banned = now && raidBannedParts && raidBannedParts.length ? raidBannedParts : (t ? bannedOf(t) : []);
                 const f = fullOf(t, banned);
                 let left;
-                if (no < cur) left = 0;
+                if (no < cur || (now && raidBossIsDead())) left = 0;
                 else if (now && raidState && raidState.parts) left = Object.keys(raidState.parts).filter(k => !banned.includes(k)).reduce((x, k) => x + Math.max(0, Number(raidState.parts[k].armor) || 0), 0) + Math.max(0, typeof raidState.currentHp === 'number' ? raidState.currentHp : 0);
                 else left = f.armor + f.kill;
                 sumFull += f.armor + f.kill; sumLeft += left;
                 const banTip = '';   // 禁打建議只放在門票試算（開打前決定）
-                return { no, name, ...f, banned, now, done: no < cur, left, banTip };
+                return { no, name, ...f, banned, now, done: no < cur || (now && raidBossIsDead()), left, banTip };
             });
             const td = 'padding:6px 3px; border-top:1px solid #eadfcb; text-align:right; white-space:nowrap;';
             const th = 'padding:4px 3px; text-align:right;';
@@ -21855,8 +21886,8 @@
             raidSocket.on('raid:cycle_reset', (p) => { captureRaidDebugPayload('cycle_reset', p); handleApiRaidStart(p); });
             raidSocket.on('raid:attack', (p) => { captureRaidDebugPayload('attack', p); handleApiAttack(p); });
             raidSocket.on('raid:target', (p) => { captureRaidDebugPayload('target', p); handleApiTarget(p); });
-            raidSocket.on('raid:end', () => setRaidConnectStatus('本次突襲已結束', 'ok'));
-            raidSocket.on('raid:retire', () => setRaidConnectStatus('突襲已提前結束', 'ok'));
+            raidSocket.on('raid:end', p => { setRaidConnectStatus('本次突襲已結束', 'ok'); raidMarkEnded('end',p); fetchRaidLiveEssentials(relayUrl).catch(()=>{}); });
+            raidSocket.on('raid:retire', p => { setRaidConnectStatus('突襲已提前結束', 'ok'); raidMarkEnded('retire',p); fetchRaidLiveEssentials(relayUrl).catch(()=>{}); });
             raidSocket.on('raid:unsub_clan', () => setRaidConnectStatus('訂閱已被取消（Player Token 可能已失效）', ''));
             raidSocket.on('raid:debug_any', ({ eventName, payload }) => {
                 // 保險機制：這裡會收到「所有」從 GameHive 傳來的原始事件，
@@ -22454,6 +22485,7 @@
             let maxBodyPart = null;
             let maxBodyVal = -1;
             let allBodyDepleted = true;
+            if (raidBossIsDead()) return {armoredParts,maxBodyPart,maxBodyVal,allBodyDepleted};
             Object.keys(raidState.parts).forEach(key => {
                 const p = raidState.parts[key];
                 // 幹部已經標記「打叉／禁打」的部位，不建議大家去打，即使還有盔甲也跳過
@@ -22491,7 +22523,7 @@
             document.getElementById('raid-boss-name').textContent = raidState.bossName;
             const unconfirmedHintEl = document.getElementById('raid-unconfirmed-hint');
             if (unconfirmedHintEl) {
-                const showHint = !raidDemoTimer && !apiHasReceivedAttack && !raidSimActive && !(raidState && raidState.predicted);   // 預估的下一場：不顯示「尚未收到真實攻擊資料」
+                const showHint = !raidDemoTimer && !apiHasReceivedAttack && !raidSimActive && !raidBossIsDead() && !(raidState && raidState.predicted);   // 預估的下一場：不顯示「尚未收到真實攻擊資料」
                 unconfirmedHintEl.style.display = showHint ? 'block' : 'none';
             }
             const ordinalEl = document.getElementById('raid-boss-ordinal');
@@ -22515,7 +22547,7 @@
             document.getElementById('raid-boss-armor-hp-text').textContent =
                 `${formatNum(armorSum)} / ${formatNum(armorMaxSum)} (${armorPct.toFixed(1)}%)`;
             document.getElementById('raid-boss-body-hpbar-fill').style.width = bodyPct.toFixed(1) + '%';
-            document.getElementById('raid-boss-body-hp-text').textContent = bodySum <= 0 && bodyMaxSum > 0
+            document.getElementById('raid-boss-body-hp-text').textContent = raidBossIsDead()
                 ? `已擊殺 / ${formatNum(bodyMaxSum)}` : `${formatNum(bodySum)} / ${formatNum(bodyMaxSum)} (${bodyPct.toFixed(1)}%)`;
 
             const target = computeRaidTarget();
@@ -22541,8 +22573,8 @@
             const exposedBodyCount = parts.filter(p => p.armor <= 0 && p.body > 0).length;
             const skeletonCount = parts.filter(p => p.armor <= 0 && p.body <= 0).length;
             let skillReminder = 'none';
-            if (exposedBodyCount >= 6) skillReminder = 'frenzy';
-            else if (skeletonCount >= 6) skillReminder = 'march';
+            if (!raidBossIsDead() && exposedBodyCount >= 6) skillReminder = 'frenzy';
+            else if (!raidBossIsDead() && skeletonCount >= 6) skillReminder = 'march';
 
             if (skillReminder !== 'none') {
                 const now = Date.now();
@@ -22584,10 +22616,11 @@
                 rowKeys.forEach((key, ci) => {
                     const def = RAID_PARTS.find(d => d.key === key);
                     const p = raidState.parts[key];
-                    const isSkeleton = p.armor <= 0 && p.body <= 0;
+                    const defeated=raidBossIsDead();
+                    const isSkeleton = defeated || (p.armor <= 0 && p.body <= 0);
                     const isPriorityArmor = target.armoredParts.includes(key);
                     const isFocusBody = (key === target.maxBodyPart && target.armoredParts.length === 0 && p.armor <= 0 && p.body > 0);
-                    const isBanned = raidBannedParts.includes(key);
+                    const isBanned = !defeated && raidBannedParts.includes(key);
                     let cellCls = '';
                     if (isBanned) cellCls = 'is-banned';
                     else if (isPriorityArmor || isFocusBody) cellCls = 'is-target';
@@ -22596,13 +22629,13 @@
                     const cell = document.createElement('div');
                     cell.className = 'raid-part-cell ' + cellCls;
                     cell.dataset.part = key;
-                    cell.onclick = () => (raidSimActive ? raidSimPaint(key) : byPartHomeCellClick(key)); // 模擬模式：點部位套用狀態；平常：跳出這個部位可以用哪些牌組
-                    cell.style.cursor = 'pointer';
+                    cell.onclick = () => { if (!raidBossIsDead() || raidSimActive) return raidSimActive ? raidSimPaint(key) : byPartHomeCellClick(key); }; // 模擬模式：點部位套用狀態；平常：跳出這個部位可以用哪些牌組
+                    cell.style.cursor = defeated ? 'default' : 'pointer';
                     if (isSkeleton) {
                         // 盔甲、肉體都已破壞 = 骨架，該部位無法再造成傷害
                         cell.innerHTML = `
                             <div class="raid-part-name">${raidPartLabel(def.key)}</div>
-                            <div class="raid-part-skeleton-note">🦴 ${t('raidLayerSkeleton')}（${t('raidPartCannotAttack')}）</div>
+                            <div class="raid-part-skeleton-note">${defeated ? '已擊殺' : '🦴 ' + t('raidLayerSkeleton')}（${t('raidPartCannotAttack')}）</div>
                         `;
                     } else {
                         // 只顯示目前有效的那一層：盔甲還沒破就只顯示盔甲，盔甲破了才顯示肉體。
@@ -22914,7 +22947,7 @@ setInterval(function(){ try { var o = window.opener; if (o && !o.closed && o.rai
             const contentEl = doc.getElementById('raid-pip-content');
             if (!contentEl) return;
             const target = computeRaidTarget();
-            const targetHtml = target.armoredParts.length > 0
+            const targetHtml = raidBossIsDead() ? '已擊殺' : target.armoredParts.length > 0
                 ? `🛡️ ${target.armoredParts.map(raidPartLabel).join('、')}`
                 : (!target.allBodyDepleted ? `💧 ${raidPartLabel(target.maxBodyPart)}` : `🦴 ${t('raidLayerSkeleton')}`);
             const bannedHtml = raidBannedParts.length > 0
@@ -22932,8 +22965,8 @@ setInterval(function(){ try { var o = window.opener; if (o && !o.closed && o.rai
             const exposedBodyCount = parts.filter(p => p.armor <= 0 && p.body > 0).length;
             const skeletonCount = parts.filter(p => p.armor <= 0 && p.body <= 0).length;
             let skillIconHtml = '';
-            if (exposedBodyCount >= 6) skillIconHtml = '<div style="font-size:16px; margin-top:6px;">🟣 Frenzy</div>';
-            else if (skeletonCount >= 6) skillIconHtml = '<div style="font-size:16px; margin-top:6px;">🟤 March</div>';
+            if (!raidBossIsDead() && exposedBodyCount >= 6) skillIconHtml = '<div style="font-size:16px; margin-top:6px;">🟣 Frenzy</div>';
+            else if (!raidBossIsDead() && skeletonCount >= 6) skillIconHtml = '<div style="font-size:16px; margin-top:6px;">🟤 March</div>';
 
             contentEl.innerHTML = `
                 <div style="font-size:15px; font-weight:800; margin-bottom:8px;">${raidState.bossName}</div>

@@ -920,8 +920,9 @@ let watcherBossChangedAt = 0;
 let watcherLastSkillReminder = 'none';
 let watcherLastSkillReminderAt = 0;
 let watcherLastCycle = null;
-let watcherRaidEndedFor = null;   // 收到 end／retire 的那一場（開始時間）：網頁看到就不再依時間推進輪數
-let watcherCurrentRaidStartedAt = null; // 這場突襲的開始時間，用來把攻擊紀錄依「場次」分組
+let watcherRaidEndedFor = savedBossState?.raidEndedFor || null;
+let watcherRaidEndReason = savedBossState?.raidEndReason || null;
+let watcherCurrentRaidStartedAt = savedBossState?.raidStartedAt || null; // 這場突襲的開始時間，用來把攻擊紀錄依「場次」分組
 let watcherCurrentRaidLevel = null; // 這場突襲的等級（畫面顯示成 M-62 這種格式）
 
 function saveCycleSummaries() { writeJsonSafe(CYCLE_SUMMARIES_PATH, cycleSummaries); }
@@ -930,7 +931,8 @@ function currentBossStateSnapshot() {
   return {
     bossTotal: watcherBossTotal, currentEnemyId: watcherCurrentEnemyId, bossName: watcherBossName,
     bossOrdinal: watcherBossOrdinal, killMaxHp: watcherKillMaxHp, bossCurrentHp: watcherBossCurrentHp,
-    partStatus: watcherPartStatus, hasReceivedAttack: watcherHasReceivedAttack
+    partStatus: watcherPartStatus, hasReceivedAttack: watcherHasReceivedAttack,
+    raidStartedAt: watcherCurrentRaidStartedAt, raidEndedFor: watcherRaidEndedFor, raidEndReason: watcherRaidEndReason
   };
 }
 function saveCurrentBossState() {
@@ -976,12 +978,13 @@ async function restoreBossStateFromDb() {
     watcherBossCurrentHp = s.bossCurrentHp || 0;
     watcherHasReceivedAttack = s.hasReceivedAttack || false;
     watcherPartStatus = s.partStatus || {};
+    if (!watcherCurrentRaidStartedAt) { watcherCurrentRaidStartedAt=s.raidStartedAt||null;watcherRaidEndedFor=s.raidEndedFor||null;watcherRaidEndReason=s.raidEndReason||null; }
     console.log('[restore] 從資料庫還原王的狀態：', watcherBossName);
   } catch (e) {
     console.error('從資料庫還原王狀態失敗:', e.message);
   }
 }
-restoreBossStateFromDb();
+const bossStateRestore = restoreBossStateFromDb();
 
 const VAPID_PUBLIC_KEY = config.VAPID_PUBLIC_KEY || '';
 const VAPID_PRIVATE_KEY = config.VAPID_PRIVATE_KEY || '';
@@ -1648,7 +1651,8 @@ function watcherHandleRaidSnapshot(payload, event) {
   if (payload && typeof payload.raid_started_at === 'string') {
     // 換了新場次：上一場最後一隻王的 enemy_id 可能跟這一場第一隻同名同 id，
     // 不歸零的話 watcherHandleAttack 會當成「同一隻王」，沿用上一場的詛咒甲位置
-    if (watcherRaidEndedFor && watcherRaidEndedFor !== payload.raid_started_at) watcherRaidEndedFor = null;
+    if (watcherCurrentRaidStartedAt && Date.parse(payload.raid_started_at)<Date.parse(watcherCurrentRaidStartedAt)) return;
+    if (watcherRaidEndedFor && watcherRaidEndedFor !== payload.raid_started_at) { watcherRaidEndedFor = null; watcherRaidEndReason=null; }
     if (watcherCurrentRaidStartedAt && watcherCurrentRaidStartedAt !== payload.raid_started_at) {
       watcherCurrentEnemyId = null;
       watcherPartStatus = {};
@@ -1692,7 +1696,7 @@ function watcherHandleRaidSnapshot(payload, event) {
       const titan = titans.find(t => t.enemy_id === watcherCurrentEnemyId);
       if (titan && titan.total_hp) {
         watcherKillMaxHp = titan.total_hp;
-        if (!watcherBossCurrentHp) watcherBossCurrentHp = watcherKillMaxHp;
+        if (!watcherBossCurrentHp && !watcherHasReceivedAttack && !watcherRaidEndedFor) watcherBossCurrentHp = watcherKillMaxHp;
         if (!watcherBossName || watcherBossName === '—') watcherBossName = titan.enemy_name || watcherBossName;
         // 這種情況代表重啟後第一個進來的是 attack 事件（見上面的說明），
         // watcherPartStatus 當時只靠攻擊事件建出來，沒有盔甲/肉體上限跟詛咒狀態，
@@ -1749,6 +1753,7 @@ function watcherHandleAttack(payload) {
   if (rs.current && typeof rs.current.current_hp === 'number') {
     watcherBossCurrentHp = rs.current.current_hp;
   }
+  if(watcherRaidEndReason==='end' && watcherRaidEndedFor && watcherRaidEndedFor===watcherCurrentRaidStartedAt && watcherBossTotal>0 && watcherBossOrdinal===watcherBossTotal) watcherBossCurrentHp=0;
   try { checkSkillConditionsAndNotify(); saveCurrentBossState(); } catch (e) { console.error('[watcher] 更新王狀態失敗（攻擊照樣記）:', e.message); }   // 這裡出錯不能讓這一刀沒記到
 
   const playerName = (payload.player && payload.player.name) || '?';
@@ -1848,9 +1853,13 @@ function handleWatcherRaidEnd(reason) {
     const totalDamage = summary.reduce((s, p) => s + (p.total_damage || 0), 0);
     const totalAttacks = summary.reduce((s, p) => s + (p.num_attacks || 0), 0);
     console.log(`[watcher] 突襲${reason}：總傷害 ${totalDamage}，總攻擊次數 ${totalAttacks}`);
-    watcherRaidEndedFor = watcherCurrentRaidStartedAt;
+    const startedAt=payload?.raid_started_at || watcherCurrentRaidStartedAt;
+    if(startedAt && watcherCurrentRaidStartedAt && startedAt!==watcherCurrentRaidStartedAt) return;
+    if(startedAt) { watcherRaidEndedFor=startedAt;watcherRaidEndReason=reason; }
+    if(reason==='end' && watcherBossTotal>0 && watcherBossOrdinal===watcherBossTotal){ watcherBossCurrentHp=0; watcherHasReceivedAttack=true; }
+    saveCurrentBossState();
     cycleSummaries.push({
-      ts: Date.now(), reason, cycle: watcherLastCycle, totalDamage, totalAttacks,
+      ts: Date.now(), reason, raidStartedAt: startedAt, cycle: watcherLastCycle, totalDamage, totalAttacks,
       players: summary.map(p => ({ name: p.name, playerCode: p.player_code, numAttacks: p.num_attacks || 0, totalDamage: p.total_damage || 0 }))
     });
     saveCycleSummaries();
@@ -1949,6 +1958,24 @@ function startWatcher() {
 // 跟還原回來的歷史資料用同一個 dedupKey 去重，同時進行不會重複。
 (async () => {
   await hydrateAttacksCacheFromDb();
+  await bossStateRestore;
+  // 舊版只記錄 end／retire 原始事件，沒有保存結束狀態。只回復最新場次的事件，不用殘血猜測擊殺。
+  try {
+    const snapshots=await db.execute("SELECT started_at FROM raid_snapshots ORDER BY started_at DESC LIMIT 1");
+    let latest=watcherCurrentRaidStartedAt || null;
+    const newer=x=>{if(x && (!latest || Date.parse(x)>Date.parse(latest))) latest=x;};
+    newer(snapshots.rows[0]?.started_at);
+    for(const a of attacksByDedupKey.values()) newer(a.raidStartedAt);
+    if(latest && (!watcherCurrentRaidStartedAt || watcherCurrentRaidStartedAt===latest)){
+      const events=await db.execute({sql:"SELECT event FROM raid_event_samples WHERE started_at=? AND event IN ('end','retire') ORDER BY captured_at DESC LIMIT 1",args:[latest]});
+      const reason=events.rows[0]?.event;
+      if(reason==='end'||reason==='retire'){
+        watcherCurrentRaidStartedAt=latest;watcherRaidEndedFor=latest;watcherRaidEndReason=reason;
+        if(reason==='end'&&watcherBossTotal>0&&watcherBossOrdinal===watcherBossTotal){watcherBossCurrentHp=0;watcherHasReceivedAttack=true;}
+        saveCurrentBossState();
+      }
+    }
+  }catch(e){console.error('[restore] 突襲結束狀態:',e.message);}
   startWatcher();
   await restoreAttackLogFromGitHubBackup();
   if (githubBackupEnabled) {
@@ -1973,6 +2000,7 @@ function buildCurrentBossPayload() {
     bossCurrentHp: watcherBossCurrentHp, hasReceivedAttack: watcherHasReceivedAttack,
     // 這場的開始時間、是否已結束：新的一輪還沒人出刀時，網頁靠這個知道已經進到下一輪（缺打名單照時間推進）
     raidStartedAt: watcherCurrentRaidStartedAt, raidEnded: !!watcherRaidEndedFor && watcherRaidEndedFor === watcherCurrentRaidStartedAt,
+    raidEndReason: watcherRaidEndedFor && watcherRaidEndedFor===watcherCurrentRaidStartedAt ? watcherRaidEndReason : null,
     titanTarget: watcherTitanTarget   // 每隻王的禁打
   };
 }
